@@ -23,7 +23,7 @@ and the [drop list](pass/drop-list.md).
 
 [Starting work](pass/starts.md), [candidate admission](pass/admission.md),
 [top-down discovery](pass/discovery.md) and its scan bounds, the
-[change-driven pull request walk](pass/change-walk.md),
+[change-driven pull request walk](pass/change-walk.md), [public state](pass/public-state.md),
 [the request budget](pass/request-budget.md), [persisting conditional responses](pass/conditional-responses.md),
 [the state store](pass/state-store.md), [lean reads](pass/lean-reads.md),
 [GraphQL item reuse](pass/graphql-reuse.md), [pool routing](pass/pools.md),

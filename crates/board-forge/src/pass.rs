@@ -841,6 +841,9 @@ pub struct Config {
     pub cost: Option<crate::cost::Publish>,
     /// The poll's response cache, which only an applying pass writes.
     pub state: Option<String>,
+    /// Persist only the PR walk's position, as a number ([`public_state`]).
+    #[serde(default)]
+    pub public_state: bool,
     /// Off unless set: the SQLite store ([`crate::store`]) an applying pass
     /// records its dispatch records, triage verdicts, plans and holds in.
     pub store: Option<String>,
@@ -1500,6 +1503,42 @@ impl Config {
             ensure!(
                 !others.into_iter().flatten().any(|other| other == store),
                 "store must differ from state and livingStatus"
+            );
+        }
+        if config.public_state {
+            ensure!(
+                config.state.as_ref().is_some_and(|path| !path.is_empty()),
+                "publicState needs state"
+            );
+            ensure!(
+                config.store.is_none(),
+                "publicState cannot be used with store: it exports only walk positions; keep state and store private for this pass"
+            );
+            ensure!(
+                !config.notifications
+                    && !config.issue_intake
+                    && config.maintain.is_none()
+                    && config.holds.is_none(),
+                "publicState cannot be used with notifications, issueIntake, maintain or holds, which need private state"
+            );
+            ensure!(
+                !config.pr.poll.action_first,
+                "publicState cannot be used with pr.actionFirst, which has its own discovery cursor"
+            );
+            ensure!(
+                sources.is_empty()
+                    && !config.follow.is_empty()
+                    && config
+                        .follow
+                        .iter()
+                        .all(|repo| !repo.bytes().any(|b| b.is_ascii_uppercase()))
+                    && config.midstream.is_none()
+                    && config.authored.is_none(),
+                "publicState needs a fixed follow list of lowercase repository names"
+            );
+            ensure!(
+                config.follow.iter().collect::<BTreeSet<_>>().len() == config.follow.len(),
+                "publicState needs unique follow repositories"
             );
         }
         if sources.is_empty() {
@@ -4624,6 +4663,9 @@ pub struct Report {
     /// `state` for the next pass to resume after; none at the walk's end,
     /// and the last pass's where this one scanned nothing.
     pub scan_cursor: Option<String>,
+    /// Whether stage 2's PR walk ran, which `publicState`'s turn counts
+    /// ([`public_state::Position::after`]).
+    pub followed: bool,
     /// `leanReads`' holds for the next pass to carry ([`lean`]), where stage
     /// 4 walked its candidates; none keeps the last pass's.
     pub carried_holds: Option<BTreeMap<String, lean::Carried>>,
@@ -4814,6 +4856,10 @@ pub async fn run_with_response_cache<C: Rest + Transport + crate::github::GraphQ
             "a separate response cache requires pass state"
         );
         ensure!(bytes > 0, "response cache bytes must be positive");
+        ensure!(
+            !config.public_state,
+            "publicState cannot be used with a separate response cache"
+        );
     }
     run_pass(
         client,
@@ -4827,7 +4873,7 @@ pub async fn run_with_response_cache<C: Rest + Transport + crate::github::GraphQ
     .await
 }
 
-/// Preview a GitHub recording from empty pass state, optionally attributing
+/// Preview a GitHub recording from fresh pass state, optionally attributing
 /// its charged REST root reads. This diagnostic has no live or apply mode.
 pub async fn run_replay(
     replay: &Replay,
@@ -4889,6 +4935,11 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
     bounds: &Bounds,
 ) -> Result<Report> {
     config.check_pace(now)?;
+    // Record and replay deliberately start cold. Use the same first position
+    // as a live public pass with no saved file, not the sorted private walk.
+    if config.public_state && state.public.is_none() {
+        state = public_state::state(public_state::Position::default(), &config.follow);
+    }
     ensure!(
         !config.cleanup_history || config.living_status.is_some(),
         "cleanupHistory requires livingStatus"
@@ -4901,12 +4952,18 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         store.read_only = matches!(mode, Mode::Preview);
         *bounds.living.borrow_mut() = Some(store);
     }
-    bounds.cache_enabled.set(config.state.is_some());
+    bounds
+        .cache_enabled
+        .set(config.state.is_some() && !config.public_state);
     *bounds.publication_pending.borrow_mut() = state.holds_pending.clone();
     *bounds.publication_summary_cursor.borrow_mut() = state.holds_summary_cursor.clone();
     // No context means no persistent shared cache (including recordings and
     // transports without an authenticated identity). The old poll stays usable.
-    let context = config.state.as_ref().and_then(|_| client.cache_context());
+    let context = config
+        .state
+        .as_ref()
+        .filter(|_| !config.public_state)
+        .and_then(|_| client.cache_context());
     let reuse_graphql_items = config.reuse_graphql_items;
     let scope = context.as_ref().map(|context| {
         format!(
@@ -6958,6 +7015,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             .failed_operations
             .extend(outcome.failed_operations);
         self.report.state = Some(outcome.state);
+        self.report.followed = true;
         self.reviewing = outcome.reviewing;
         self.progressed += outcome.merged;
         self.followed = Some((outcome.waits, outcome.undecided));
@@ -11642,6 +11700,7 @@ pub mod next;
 mod pat;
 pub(crate) mod pressure;
 pub mod promote;
+pub mod public_state;
 mod pull_links;
 mod resets;
 pub mod revisit;

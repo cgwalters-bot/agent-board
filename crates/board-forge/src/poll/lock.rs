@@ -490,6 +490,7 @@ mod tests {
             evicted: 0,
             remaining: 1 + ITEM_REQUESTS,
             cut: None,
+            rotation: None,
             apply: None,
             dispatched: 0,
             stalled_heads_reported: 0,

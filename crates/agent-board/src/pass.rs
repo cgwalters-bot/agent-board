@@ -367,6 +367,14 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
         args.pull.is_none() || config.forgejo_board().is_none(),
         "unsupported_capability: --pull: GitHub-only"
     );
+    ensure!(
+        !config.public_state || !args.apply || args.pull.is_none(),
+        "publicState cannot be used with --apply --pull"
+    );
+    ensure!(
+        !config.public_state || args.cache.is_none(),
+        "publicState cannot be used with --cache, which keeps private responses"
+    );
     config.pull = args.pull.clone();
     if !args.check_config {
         eprintln!("{}", config.off_feature_summary());
@@ -537,8 +545,13 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                             lost.join("; ")
                         );
                     }
-                    // Only an applying pass writes the cache; a preview reads it.
-                    let mut state = config.state.as_deref().map(load_state).unwrap_or_default();
+                    // Only an applying pass writes state; a preview reads it.
+                    let mut state = match config.state.as_deref() {
+                        Some(path) if config.public_state => public_start(path, &config.follow),
+                        Some(path) => load_state(path, None),
+                        None => State::default(),
+                    };
+                    let public = state.public;
                     let cache_bytes = args.cache_bytes.unwrap_or(ResponseCache::DEFAULT_BYTES);
                     if let Some(path) = &args.cache {
                         ResponseCache::restore(path, cache_bytes, &mut state);
@@ -564,7 +577,11 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                         args.cache.as_ref().map(|_| cache_bytes),
                     ))?;
                     let mut cache = None;
-                    if let (true, Some(state_path), Some(state)) =
+                    if let (true, Some(state_path), Some(public)) =
+                        (args.apply, &config.state, public)
+                    {
+                        save_public_state(state_path, public, &report)?;
+                    } else if let (true, Some(state_path), Some(state)) =
                         (args.apply, &config.state, &mut report.state)
                     {
                         cache = args.cache.as_ref().and_then(|_| ResponseCache::take(state));
@@ -641,7 +658,7 @@ fn gh_token(mut command: std::process::Command) -> Result<String> {
 
 /// This file is supplied only by the trusted previous pass in the chain.
 /// Missing, oversized or unreadable state costs requests, not availability.
-fn load_state(path: &str) -> State {
+fn load_state(path: &str, public_follow: Option<&[String]>) -> State {
     let load = || -> Result<State> {
         use std::io::Read;
         let file = std::fs::File::open(path)?;
@@ -651,7 +668,11 @@ fn load_state(path: &str) -> State {
             bytes.len() as u64 <= pass::STATE_BYTES,
             "pass state is too large"
         );
-        State::from_json(&serde_json::from_slice(&bytes)?)
+        if let Some(follow) = public_follow {
+            pass::public_state::decode(&bytes, follow)
+        } else {
+            State::from_json(&serde_json::from_slice(&bytes)?)
+        }
     };
     match load() {
         Ok(state) => state,
@@ -660,6 +681,30 @@ fn load_state(path: &str) -> State {
             State::default()
         }
     }
+}
+
+/// Where a `publicState` pass starts, from the first position where the file
+/// is missing or not a public one. Nothing writes the file before the pass
+/// has validated its inputs and run, so a rejected configuration cannot
+/// clobber a file the state path aliases.
+fn public_start(path: &str, follow: &[String]) -> State {
+    let position = load_state(path, Some(follow)).public.unwrap_or_default();
+    pass::public_state::state(position, follow)
+}
+
+/// Written once the pass has validated its inputs and run, whatever failures
+/// it reports; the caller uploads it by its format (docs/pass/public-state.md#public-state).
+/// As with private state, a pass that leaves none, such as one deferred by a
+/// zero request budget, writes nothing.
+fn save_public_state(
+    path: &str,
+    public: pass::public_state::Position,
+    report: &Report,
+) -> Result<()> {
+    if report.state.is_none() {
+        return Ok(());
+    }
+    pass::public_state::save(path.as_ref(), public.after(report))
 }
 
 /// The changes watermarks in the store, read only, for stage 0; none where
@@ -853,22 +898,23 @@ mod next_tests {
             std::process::id()
         ));
         let name = path.to_str().unwrap();
-        assert_eq!(load_state(name), State::default());
+        assert_eq!(load_state(name, None), State::default());
         std::fs::write(&path, b"not JSON").unwrap();
-        assert_eq!(load_state(name), State::default());
+        assert_eq!(load_state(name, None), State::default());
         let state = State {
             interval_seconds: board_forge::poll::MIN_INTERVAL_SECONDS,
             ..State::default()
         };
         std::fs::write(&path, serde_json::to_vec(&state.to_json()).unwrap()).unwrap();
-        assert_eq!(load_state(name), state);
+        assert_eq!(load_state(name, None), state);
+        assert_eq!(load_state(name, Some(&[])), State::default());
         std::fs::OpenOptions::new()
             .write(true)
             .open(&path)
             .unwrap()
             .set_len(pass::STATE_BYTES + 1)
             .unwrap();
-        assert_eq!(load_state(name), State::default());
+        assert_eq!(load_state(name, None), State::default());
         std::fs::remove_file(path).unwrap();
     }
 
@@ -888,6 +934,43 @@ mod next_tests {
                 format!("--cache must differ from {path}")
             );
         }
+    }
+
+    #[test]
+    fn public_state_starts_from_the_saved_position_without_writing() {
+        let follow = ["o/a", "o/b", "o/c"].map(str::to_owned);
+        let dir =
+            std::env::temp_dir().join(format!("agent-board-public-state-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let name = path.to_str().unwrap();
+        let legacy = State {
+            share_cursor: Some("o/b#7".into()),
+            holds_pending: vec!["o/private#1".into()],
+            ..State::default()
+        };
+        let legacy = serde_json::to_vec(&legacy.to_json()).unwrap();
+        std::fs::write(&path, &legacy).unwrap();
+        // A legacy file is not decoded, and only the pass's save replaces it.
+        let first = public_start(name, &follow);
+        assert_eq!(first.share_cursor.as_deref(), Some("o/a"));
+        assert_eq!(first.scan_cursor, None);
+        assert_eq!(std::fs::read(&path).unwrap(), legacy);
+        // A deferred pass leaves no state, so it writes nothing either.
+        let mut report = Report::default();
+        report.followed = true;
+        save_public_state(name, first.public.unwrap(), &report).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), legacy);
+        report.state = Some(State::default());
+        save_public_state(name, first.public.unwrap(), &report).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), br#"{"turn":1}"#);
+        let next = first.public.unwrap().next(true);
+        let second = public_start(name, &follow);
+        assert_eq!(second.share_cursor.as_deref(), Some("o/b"));
+        assert_eq!(second.public, Some(next));
+        let missing = dir.join("missing").join("state.json");
+        assert_eq!(public_start(missing.to_str().unwrap(), &follow), first);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[derive(Parser)]
