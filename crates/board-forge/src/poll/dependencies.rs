@@ -332,6 +332,13 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             action = "blocked";
             held.reason = format!("dependencies satisfied; branch update held: {why}");
         }
+        // A review stop expires only on a ready PR: one this hold would draft
+        // or update waits on the request, as it did before the stop expired.
+        if !ready && let Some(hold) = review_hold(self.config, pull) {
+            let marker = find_marker(comments, &self.config.bot);
+            let reason = hold.reason(pull, &marker);
+            return Ok(Some(self.person_skip(repo, number, false, pull, &reason)));
+        }
         let changed = previous.as_ref().is_none_or(|(_, old)| old != &held);
         let caps = self.caps;
         let planned = changed
@@ -344,11 +351,14 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         let capped = caps.and_then(|c| c.check(Kind::Write));
         let before = self.writes;
         let allowed = self.config.ours(repo) && self.config.writes_in(repo);
+        let mut renewed = None;
         let written = (|| -> Result<()> {
             if self.apply.is_some() && capped.is_none() && allowed {
                 self.rest.start_kind(action);
                 let (owner, name) = repo.split_once('/').context("repository")?;
                 let current = self.read_pull(owner, name, number)?;
+                let marker = find_marker(comments, &self.config.bot);
+                let expired = review_hold(self.config, pull).is_some();
                 ensure!(
                     current["state"] == "OPEN"
                         && current["headRefOid"] == pull["headRefOid"]
@@ -363,9 +373,18 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                         && is_harness(&current, self.config)
                         && !is_held(&current)
                         && !labelled(&current)
-                        && review_hold(self.config, &current).is_none(),
+                        && (expired || review_hold(self.config, &current).is_none()),
                     "dependency PR changed or held before write"
                 );
+                // A request renewed since admission waits on the operator, as
+                // on the ordinary write path.
+                if expired
+                    && let Some(hold) =
+                        self.recheck_review_hold(repo, number, &current, &marker, true)?
+                {
+                    renewed = Some(hold.reason(&current, &marker));
+                    return Ok(());
+                }
                 let id = previous.as_ref().map(|(id, _)| *id);
                 // Persist the update reservation before the mutation. Ready is
                 // recorded afterwards: a retry sees a ready PR and only records it.
@@ -437,6 +456,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             caps.count(Kind::Write);
         }
         written?;
+        if let Some(reason) = renewed {
+            return Ok(Some(self.person_skip(repo, number, false, pull, &reason)));
+        }
         if update && self.apply.is_none() && capped.is_none() && allowed {
             self.updated
                 .insert((repo.to_owned(), text(pull, "/baseRefName").to_owned()));

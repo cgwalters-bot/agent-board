@@ -436,25 +436,32 @@ A pass with `assignHolds: true` (off by default) requests the operator's PR
 review instead of adding `needs-human` when it stops on a ready PR. GitHub
 rejects review requests on drafts, so draft stops keep their existing label
 hold; the poll never marks unfinished work ready to request review. The request precedes the
-stop marker, so an interrupted write still holds the PR. While that review is
-requested, no poll work runs on the PR; a missing or truncated reviewer list
-also holds it. Submitting a review or removing the request releases the stop
-and permits fresh rounds. Comments alone do not release a review-request hold;
+stop marker, so an interrupted write still holds the PR. A pending request
+holds the PR unless it is released; a missing or truncated reviewer list also
+holds it. Submitting a review as the requested reviewer or removing the request
+releases the stop and permits fresh rounds. Comments alone do not release a review-request hold;
 `operatorAnswers` and `staleDays` still apply only to labelled stops. Existing
 labels remain holds and are not automatically migrated. A standalone poll
 takes the same top-level `assignHolds` in its `agent-board.json`, so a pass and
 a standalone poll of the same PR hold it alike.
 
-The hold diagnostic says `operator review pending; requester unknown`: the
-requested reviewer is not evidence of who asked. Bot-created requests still
-hold. When the existing authenticated bot marker records a stop, the diagnostic
-also names that recorded pass stop, links its comment where available, and
-distinguishes the current head from an older head (or an unknown recorded head).
-This is stop evidence, not attribution of the review request. A request written
-before an interrupted stop-marker write still holds without recorded-stop
-evidence. Missing or truncated reviewer reads retain their incomplete-read hold.
-No timeline reads or additional settings are used; labels, release/reset rules,
-and typed operator-wait/status routing are unchanged.
+If the bot's stop names an older head and the new head has a verdict that
+counts (the operator's, or the review job's from its own run; anyone else's
+review does not), the poll checks a bounded tail of review-request events. If
+the pending request is the bot's own, the poll resumes normal follow-up with
+fresh fix rounds. A draft keeps the hold, and so does a ready PR that a
+dependency hold would draft or update. If a review on the head or its base
+has changed at the reread just before the step's first write, the step is not
+taken. Before a fix
+round or branch update it takes past the stop, the poll writes a queue marker naming the
+stop, once pacing and holds admit the round; only that receipt lets later passes follow a new head before it has a
+verdict, except the stopped head itself, which a branch reset can bring back.
+Other markers prove nothing: an operator-directed round runs while the stop
+holds, and its push waits for a verdict. A failed read keeps the hold, and
+under `openPrCap` pressure keeps the stopped PR parked. The poll does not remove the request on GitHub: removal is by
+reviewer and could erase a concurrent human request. A request from a person
+or of unknown origin, a current-head stop, and label holds still hold. The stop
+marker alone is not evidence of who requested the review.
 
 A stop is added after its label or review request, and
 `--apply` reads the comments before the label and without the response cache,

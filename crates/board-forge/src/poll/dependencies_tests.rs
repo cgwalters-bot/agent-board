@@ -89,6 +89,66 @@ fn dependency_holds_are_opt_in_bounded_and_repeatable() {
 }
 
 #[test]
+fn expired_review_stop_releases_only_ready_dependency_prs() {
+    // A hold that would draft the PR, and an owned draft, keep waiting on the
+    // request; only a ready PR is released, unless the operator asks again.
+    for (name, draft, satisfied, late, expected) in [
+        ("blocked", false, false, false, "skip"),
+        ("owned draft", true, true, false, "skip"),
+        ("ready", false, true, false, "dependency-ready"),
+        ("renewed before write", false, true, true, "skip"),
+    ] {
+        let (mut fake, mut cfg) = dependency_fixture();
+        cfg.policy.assign_holds = true;
+        let operator = &cfg.operator;
+        let p = fake.pulls.get_mut(&470).unwrap();
+        p["isDraft"] = draft.into();
+        // A satisfied dependency is released only from a recorded hold.
+        let recorded = draft || satisfied;
+        if recorded {
+            p["labels"]["nodes"] = json!([{"name":"blocked"}]);
+        }
+        p["reviews"]["nodes"] = json!([review("CHANGES_REQUESTED", job(), HEAD, "VERDICT: CHANGES")]);
+        p["reviewRequests"] = json!({"nodes": [{"requestedReviewer": user(operator)}], "pageInfo": {"hasNextPage": false}});
+        p["timelineItems"] = json!({"nodes": [{
+            "__typename": "ReviewRequestedEvent", "actor": user(BOT),
+            "requestedReviewer": user(operator), "createdAt": "2026-10-12T01:10:00Z"
+        }]});
+        let stop = json!({"rounds": FIX_ROUNDS, "stopped": true, "sha": "old"});
+        let body = marker_body(&stop, &format!(
+            "The poll stopped following this pull request: rounds exhausted. {}", review_stop_release(operator),
+        ));
+        let mut comments = vec![json!({"id": 5, "user": {"login": BOT}, "body": body, "created_at": "2026-10-12T01:10:01Z"})];
+        if recorded {
+            let held = json!({"update_head":"","owns_draft":true,"released":false,"reason":"blocked by other/repo#12"});
+            comments.push(json!({"id": 77, "user": {"login": BOT}, "body": format!("<!-- agent-board-dependencies: {held} -->")}));
+        }
+        fake.page(&format!("repos/{REPO}/issues/470/comments?per_page=100"), None, None, json!(comments));
+        if satisfied {
+            fake.page("repos/other/repo/pulls/12", None, None, json!({"number":12,"state":"closed","merged":true}));
+            fake.page(&format!("repos/{REPO}/compare/main...{HEAD}"), None, None, json!({"status":"ahead"}));
+        }
+        if late {
+            fake.late_review_hold_timeline = Some(json!({"nodes": [{
+                "__typename": "ReviewRequestedEvent", "actor": user(operator),
+                "requestedReviewer": user(operator), "createdAt": "2026-10-12T03:10:00Z"
+            }]}));
+        }
+        let out = dependency_pass(&fake, &cfg, true, None);
+        assert_eq!(out.errors, 0, "{name}: {:?}", out.lines);
+        assert_eq!(out.steps[0].action, expected, "{name}: {:?}", out.lines);
+        let writes = fake.writes.borrow();
+        assert!(!writes.iter().any(|(url, _)| url.contains("convertPullRequestToDraft")
+            || url.contains("markPullRequestReadyForReview")
+            || url.contains("updatePullRequestBranch")), "{name}: {writes:?}");
+        if expected == "skip" {
+            assert_eq!(out.steps[0].waiting, WaitReason::Person, "{name}: {:?}", out.lines);
+            assert!(writes.is_empty(), "{name}: {writes:?}");
+        }
+    }
+}
+
+#[test]
 fn dependency_release_is_once_and_updates_are_not_retried() {
     for released in [false, true] {
         let (mut fake, cfg) = dependency_fixture();
@@ -254,8 +314,8 @@ fn dependency_work_path(action: &'static str) {
         let marker = Marker::default();
         let why = match action {
             "continue" | "rebase" => pass.start_fix(REPO, pull, &checks,
-                (&marker, &[]), 1, action, None).unwrap(),
-            "update" => pass.update(REPO, pull, "not rebased: ").unwrap(),
+                (&marker, &[]), 1, action, (None, None)).unwrap(),
+            "update" => pass.update(REPO, pull, "not rebased: ", None).unwrap(),
             "merge" => pass.take(REPO, pull, &checks, (&marker, &[]),
                 &step("merge", "approved and green"), None).unwrap().unwrap(),
             _ => unreachable!(),
@@ -299,7 +359,7 @@ fn dependency_deferred_review_uses_fresh_body() {
             marker: Marker::default(), comments: vec![], action,
             run: Some((7, None)), line: String::new(), at: (0, None),
         };
-        let (done, ran) = pass.take_review(&review).unwrap();
+        let (done, ran, _) = pass.take_review(&review).unwrap();
         assert!(!ran);
         assert!(done.unwrap().contains("blocked by other/repo#12"));
         assert!(fake.writes.borrow().is_empty());
