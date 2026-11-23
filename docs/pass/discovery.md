@@ -43,14 +43,33 @@ pace, WIP, runner availability and optional `--max-*` overrides still apply.
 No new option, read, write permission or dispatch authority is added.
 
 When the request/time budget stops the walk, `state.scan_cursor` keeps the last
-visited candidate. The next pass resumes after it, with focus children still
-first and earlier candidates last. An interrupted candidate rotates to the
-end and is retried when the walk wraps: one candidate too expensive for the
-current headroom must not indefinitely block cheaper ready work. A completed
-walk or capacity stop clears the cursor so the
-next pass reconsiders priority order; a pass that visits
-nothing preserves it. A stale cursor starts in order. Without `state`, every
-pass starts in order. The cursor affects ordering only, never admission.
+candidate whose consideration began. The next pass rotates after it, across
+priority tiers if needed, but still considers focus children before other work.
+An interrupted candidate waits for the walk to wrap rather than blocking cheaper
+ready work. With `shuffleWalk`, `state.scan_seed` keeps the original scheduling
+order across the cut; each fresh scan shuffles peers within priority tiers.
+
+A completed walk or capacity stop within the walk clears the continuation. A
+pass that does not reach the walk, or runs out of budget before attempting a
+candidate, keeps a valid continuation. A stale cursor or a change of shuffle
+mode starts a fresh scan. Without `state`, every pass starts fresh. The cursor
+affects ordering only, never admission.
+
+With `shuffleWalk: true` (GitHub, off by default), the pass draws one seed and
+shuffles scheduling candidates within their existing priority tiers, so the
+same early candidates do not always spend the budget before their peers get a
+turn. Repository walks (followed and authored repositories) keep their cursor
+and clock rotation, which bound how many passes cover every repository; a
+fresh shuffle each pass would not. There is no change to admission, request or
+action caps.
+
+The `summary:` line includes `seed N` when shuffling. A GitHub `--record`
+keeps it; `--replay` uses it only while the config enables `shuffleWalk`, and
+`--replay FILE --seed N` explicitly selects a seed even if the config leaves the
+shuffle off. A legacy recording without a seed uses seed 0 if the setting is on.
+A different seed may ask for reads the recording did not capture. Replay starts
+without the live pass's saved cursors; the seed reproduces the shuffle for the
+same inputs, not a stateful live walk.
 
 Caller migration: in `cgwalters-forge/tracker`, `.github/pass.json`, delete
 the `scan` key, retaining the existing `requestShare` and `state` settings.

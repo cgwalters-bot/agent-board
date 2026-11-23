@@ -2192,6 +2192,8 @@ pub struct State {
     /// scan resumes after it, so that the stops of a few passes cover the
     /// board. None scans in order. Losing it only starts the scan over.
     pub scan_cursor: Option<String>,
+    /// Seed of the unfinished scheduling scan, absent for a clock-ordered scan.
+    pub scan_seed: Option<u64>,
     /// The pass's `leanReads` ([`crate::pass::lean`]): stage 4's holds held
     /// again while the board shows their candidates unchanged, by issue key,
     /// at most [`crate::pass::lean::CARRY_LIMIT`]. They hold and never
@@ -2310,6 +2312,7 @@ impl State {
                     "action_first_cursor",
                     "action_first_positions",
                     "scan_cursor",
+                    "scan_seed",
                     "carried_holds",
                     "issue_intake",
                     "holds_pending",
@@ -2515,6 +2518,14 @@ impl State {
                     .context("poll state scan_cursor is not an issue")
             })
             .transpose()?;
+        let scan_seed = object
+            .get("scan_seed")
+            .map(|seed| seed.as_u64().context("poll state scan_seed is not a u64"))
+            .transpose()?;
+        ensure!(
+            scan_seed.is_none() || scan_cursor.is_some(),
+            "poll state scan_seed requires scan_cursor"
+        );
         let carried_holds = crate::pass::lean::from_json(object.get("carried_holds"))?;
         let authored_cursor = cursor("authored_cursor")?;
         let issue_intake: BTreeMap<String, String> = object
@@ -2582,6 +2593,7 @@ impl State {
             action_first_cursor,
             action_first_positions,
             scan_cursor,
+            scan_seed,
             carried_holds,
             issue_intake,
             holds_pending,
@@ -2660,6 +2672,9 @@ impl State {
         }
         if let Some(cursor) = &self.scan_cursor {
             state["scan_cursor"] = cursor.as_str().into();
+            if let Some(seed) = self.scan_seed {
+                state["scan_seed"] = seed.into();
+            }
         }
         if !self.carried_holds.is_empty() {
             state["carried_holds"] = json!(self.carried_holds);
@@ -12578,6 +12593,7 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
         action_first_positions,
         // The pass's, kept by the pass ([`crate::pass::run`]).
         scan_cursor: None,
+        scan_seed: None,
         carried_holds: BTreeMap::new(),
         issue_intake: BTreeMap::new(),
         holds_pending: Vec::new(),
@@ -16182,6 +16198,13 @@ mod tests {
         assert_eq!(state.authored_cursor.as_deref(), Some("u/r"));
         assert_eq!(state.scan_cursor.as_deref(), Some("o/r#12"));
         assert_eq!(state.to_json(), with_cursor);
+        let mut seeded = with_cursor.clone();
+        seeded["scan_seed"] = json!(0);
+        let state = State::from_json(&seeded).unwrap();
+        assert_eq!(state.scan_seed, Some(0));
+        assert_eq!(state.to_json(), seeded);
+        seeded["scan_seed"] = json!("0");
+        assert!(State::from_json(&seeded).is_err());
         // An older cache's `authored_priority` is accepted and dropped.
         let mut older = with_cursor.clone();
         older["authored_priority"] = json!(["u/p", "u/r"]);
@@ -16222,6 +16245,7 @@ mod tests {
             ("authored_cursor", json!("not a repository")),
             ("scan_cursor", json!("o/r")),
             ("scan_cursor", json!("o/r#0")),
+            ("scan_seed", json!(0)),
             ("carried_holds", json!([])),
             (
                 "carried_holds",
