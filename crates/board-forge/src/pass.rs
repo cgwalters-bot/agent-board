@@ -648,6 +648,9 @@ pub struct Config {
     /// epics name, which it follows first, and never merges in those it
     /// adds ([`authored`]).
     pub authored: Option<usize>,
+    /// Off by default: shuffle GitHub scheduling candidates within priority tiers.
+    #[serde(default)]
+    pub shuffle_walk: bool,
     /// Off unless set: hold new implements at this many open bot PRs in
     /// their destination repository, and land overlapping PRs oldest first.
     pub open_pr_cap: Option<usize>,
@@ -2980,6 +2983,37 @@ fn candidates_line(
 /// is last.
 pub type Rank = (usize, usize, OffsetDateTime, String, u64);
 
+/// A reproducible permutation by identity, independent of listing order or
+/// earlier stages' reads. This only orders already bounded candidates.
+pub(crate) fn shuffle_key(seed: u64, repository: &str, number: Option<u64>) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(seed.to_le_bytes());
+    hash.update(repository.to_ascii_lowercase());
+    if let Some(number) = number {
+        hash.update([0]);
+        hash.update(number.to_le_bytes());
+    }
+    hash.finalize().into()
+}
+
+/// Keep top-down epic grouping, then item priority, within each epic priority.
+fn schedule_tier(
+    rank: &Rank,
+    facts: &Facts,
+    board: &BoardRead,
+    top_down: bool,
+) -> (usize, bool, Option<(OffsetDateTime, String)>, usize) {
+    let group = facts.parent.as_ref().filter(|_| top_down).map(|p| {
+        let parent = key(&p.issue);
+        let created = board
+            .items
+            .get(&parent)
+            .map_or(OffsetDateTime::UNIX_EPOCH, |e| e.created);
+        (created, parent)
+    });
+    (rank.0, top_down && group.is_none(), group, rank.1)
+}
+
 /// What decides, just before a start, whether an issue is held: [`hold`],
 /// or for a revisit [`revisit::revisit_hold`].
 type HoldRule = fn(&Facts, &BTreeMap<String, String>, &[&str]) -> Option<Hold>;
@@ -3075,6 +3109,7 @@ type ByStage = [usize; Stage::ALL.len()];
 /// What a pass may still spend, in requests and in time, both stages
 /// together, and what it spent.
 struct Bounds {
+    shuffle_seed: Cell<Option<u64>>,
     /// Per-item handoff notices, deduplicated across board reads and rechecks.
     handoff_notices: RefCell<BTreeSet<String>>,
     pull_link_candidates: RefCell<BTreeMap<String, Facts>>,
@@ -3164,6 +3199,7 @@ struct Bounds {
 impl Bounds {
     fn new(limit: usize, admit_by: Instant) -> Self {
         Self {
+            shuffle_seed: Cell::new(None),
             handoff_notices: RefCell::default(),
             pull_link_candidates: RefCell::default(),
             publication_reads: RefCell::default(),
@@ -4659,15 +4695,17 @@ pub struct Report {
     /// The poll's receipt data keyed by its decision line's index in `lines`.
     pub stalled_heads: BTreeMap<usize, Value>,
     pub summary: String,
+    pub shuffle_seed: Option<u64>,
     pub spent: Spent,
     /// Stage 4's candidates it screened out or read and did not start, by
     /// their hold kind's name, or [`NOT_READY_ERROR`] where their
     /// consideration failed: why nothing was startable (agent-board#864).
     pub not_ready: BTreeMap<String, usize>,
-    /// The last candidate stage 4 visited before a budget stop, kept in
-    /// `state` for the next pass to resume after; none at the walk's end,
-    /// and the last pass's where this one scanned nothing.
+    /// The budget cut stage 4 keeps in `state`: the last candidate attempted.
+    /// None at the walk's end; unchanged if the walk could not advance.
     pub scan_cursor: Option<String>,
+    /// The scheduling seed at that cut, not necessarily this pass's seed.
+    scan_seed: Option<u64>,
     /// Whether stage 2's PR walk ran, which `publicState`'s turn counts
     /// ([`public_state::Position::after`]).
     pub followed: bool,
@@ -4873,7 +4911,7 @@ pub async fn run_with_response_cache<C: Rest + Transport + crate::github::GraphQ
         state,
         (mode, limits),
         now,
-        (false, cache_bytes),
+        (false, cache_bytes, None),
     )
     .await
 }
@@ -4885,7 +4923,9 @@ pub async fn run_replay(
     config: &Config,
     limits: Limits,
     attribute_root: bool,
+    seed: Option<u64>,
 ) -> Result<Report> {
+    let seed = seed.or_else(|| config.shuffle_walk.then_some(0));
     run_pass(
         replay,
         replay,
@@ -4893,7 +4933,7 @@ pub async fn run_replay(
         State::default(),
         (Mode::Preview, limits),
         replay.now,
-        (attribute_root, None),
+        (attribute_root, None, seed),
     )
     .await
 }
@@ -4905,7 +4945,7 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
     state: State,
     (mode, limits): (Mode<'_>, Limits),
     now: OffsetDateTime,
-    (attribute_root, separate_limit): (bool, Option<usize>),
+    (attribute_root, separate_limit, seed): (bool, Option<usize>, Option<u64>),
 ) -> Result<Report> {
     ensure!(
         config.forgejo_board().is_none(),
@@ -4914,6 +4954,7 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
     let admit_by = Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT);
     let bounds = Bounds::new(PASS_REQUEST_LIMIT, admit_by);
     bounds.shared_responses.borrow_mut().separate_limit = separate_limit;
+    bounds.shuffle_seed.set(seed);
     if attribute_root {
         *bounds.root_reads.borrow_mut() = Some(RootReads::default());
     }
@@ -4944,6 +4985,11 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
     // as a live public pass with no saved file, not the sorted private walk.
     if config.public_state && state.public.is_none() {
         state = public_state::state(public_state::Position::default(), &config.follow);
+    }
+    if config.shuffle_walk && bounds.shuffle_seed.get().is_none() {
+        let mut bytes = [0; 8];
+        getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("pass shuffle seed: {e}"))?;
+        bounds.shuffle_seed.set(Some(u64::from_le_bytes(bytes)));
     }
     ensure!(
         !config.cleanup_history || config.living_status.is_some(),
@@ -5091,6 +5137,10 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
     }
     bounds.collapse(&mut report);
     report.summary = caps.summary();
+    report.shuffle_seed = bounds.shuffle_seed.get();
+    if let Some(seed) = report.shuffle_seed {
+        report.summary.push_str(&format!(", seed {seed}"));
+    }
     report.spent = bounds.spent();
     if let Some(root) = bounds.root_reads.borrow().as_ref() {
         report.lines.push(root.line());
@@ -5121,6 +5171,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         }
         state.pass_responses = bounds.next_responses.take();
         state.scan_cursor = report.scan_cursor.clone();
+        state.scan_seed = report.scan_seed;
         state.issue_intake = report.issue_intake.clone();
         state.holds_pending = bounds.publication_pending.take();
         state.holds_summary_cursor = bounds.publication_summary_cursor.take();
@@ -5149,9 +5200,11 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         Mode::Actions(own) => (true, Some(own), "actions"),
         Mode::Local => (true, None, "local"),
     };
+    let same_scan_mode = state.scan_seed.is_some() == bounds.shuffle_seed.get().is_some();
     let mut report = Report {
-        // Kept as it was by a pass whose stage 4 scans nothing.
-        scan_cursor: state.scan_cursor.clone(),
+        // A pass that scans nothing keeps a same-mode continuation.
+        scan_cursor: state.scan_cursor.clone().filter(|_| same_scan_mode),
+        scan_seed: state.scan_seed.filter(|_| same_scan_mode),
         issue_intake: state.issue_intake.clone(),
         ..Report::default()
     };
@@ -5212,7 +5265,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         unconsidered: 0,
         unread: 0,
         budget_stop: None,
-        scan_cursor: state.scan_cursor.clone(),
+        scan_order: None,
         lean: RefCell::new(lean::Lean::new(state.carried_holds.clone(), now)),
         ended: RefCell::new(BTreeMap::new()),
         kept: RefCell::default(),
@@ -5946,9 +5999,8 @@ struct Scheduler<'a, C> {
     /// ([`epics::Scheduler::replan_held`]), whose start spends what the stop
     /// kept for one.
     budget_stop: Option<BudgetStop>,
-    /// Where the last pass's scan stopped ([`poll::State::scan_cursor`]):
-    /// this pass's scan resumes after it ([`Self::start`]).
-    scan_cursor: Option<String>,
+    /// The seed [`Self::candidates`] ordered this scan by, which a cut saves.
+    scan_order: Option<u64>,
     /// `leanReads`' carried holds ([`lean`]).
     lean: RefCell<lean::Lean>,
     /// Whether each `in_progress` run looked at has ended, by id ([`Self::ended`]).
@@ -7455,8 +7507,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         // A completed walk clears the cursor; a pass that visits nothing
         // preserves it. No candidate-count or per-candidate request cap.
         let children = self.focus.children;
-        let resume = self.scan_cursor.take().and_then(|cursor| {
-            let at = (candidates.iter()).position(|(_, f)| f.issue.display() == cursor)?;
+        let resume = self.report.scan_cursor.as_ref().and_then(|cursor| {
+            let at = candidates
+                .iter()
+                .position(|(_, f)| f.issue.display() == *cursor)?;
             Some((cursor, at + 1))
         });
         let order: Vec<usize> = match &resume {
@@ -7475,7 +7529,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
         let mut last: Option<String> = None;
         let mut budget_stopped = false;
-        for (visited, n) in order.into_iter().enumerate() {
+        for (visited, &n) in order.iter().enumerate() {
             let (_, facts) = &candidates[n];
             let left = candidates.len() - visited;
             if free == 0 {
@@ -7642,8 +7696,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
         if !budget_stopped {
             self.report.scan_cursor = None;
+            self.report.scan_seed = None;
         } else if let Some(last) = last {
             self.report.scan_cursor = Some(last);
+            self.report.scan_seed = self.scan_order;
         }
         self.lean_report();
         if taken == 0
@@ -8266,28 +8322,26 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             );
             self.candidates_deferred(deferred.len());
         }
-        ranked.sort_by(|a, b| a.0.cmp(&b.0));
-        if config.top_down {
-            // Finish one epic before opening another at the same Priority.
-            // Unparented items follow the epics at their own Priority.
-            let group = |facts: &Facts| {
-                facts.parent.as_ref().map(|p| {
-                    let epic = board.items.get(&key(&p.issue));
-                    (
-                        epic.map(|e| e.created)
-                            .unwrap_or(OffsetDateTime::UNIX_EPOCH),
-                        key(&p.issue),
-                    )
-                })
-            };
-            ranked.sort_by(|a, b| {
-                a.0.0
-                    .cmp(&b.0.0)
-                    .then_with(|| a.1.parent.is_none().cmp(&b.1.parent.is_none()))
-                    .then_with(|| group(a.1).cmp(&group(b.1)))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-        }
+        // Keep the same peer order until the scan completes. Re-shuffling
+        // behind a saved cut can move unread peers back into the tried prefix.
+        // A cursor deferred by partial discovery is not stale. One missing
+        // from this read orders a fresh scan, but stays saved until `start`
+        // attempts a candidate: incomplete discovery must not drop the cut.
+        let continued = self.report.scan_cursor.as_ref().is_some_and(|cursor| {
+            let mut issues = (ranked.iter().map(|(_, facts)| &facts.issue))
+                .chain(deferred.iter().map(|facts| &facts.issue));
+            issues.any(|issue| issue.display() == *cursor)
+        });
+        let saved = self.report.scan_seed.filter(|_| continued);
+        let seed = saved.or(self.client.bounds.shuffle_seed.get());
+        self.scan_order = seed;
+        ranked.sort_by_cached_key(|(rank, facts)| {
+            (
+                schedule_tier(rank, facts, board, config.top_down),
+                seed.map(|seed| shuffle_key(seed, &rank.3, Some(rank.4))),
+                rank.clone(),
+            )
+        });
         self.report.tally.1.candidates = Some(ranked.len());
         let line = candidates_line(config, ranked.len(), (visitors, outside.len(), unparented));
         self.line(line);
@@ -11389,7 +11443,14 @@ impl<'a, C> Recorder<'a, C> {
     /// The fixture: the clock and every request with its answer, one
     /// request to a line, so that a re-recording diffs by request.
     pub fn fixture(&self, now: OffsetDateTime) -> Result<String> {
-        let head = json!({"schema": REPLAY_SCHEMA, "now": now.format(&Rfc3339)?});
+        self.fixture_with_seed(now, None)
+    }
+
+    pub fn fixture_with_seed(&self, now: OffsetDateTime, seed: Option<u64>) -> Result<String> {
+        let mut head = json!({"schema": REPLAY_SCHEMA, "now": now.format(&Rfc3339)?});
+        if let Some(seed) = seed {
+            head["shuffleSeed"] = json!(seed);
+        }
         Ok(fixture_text(&head, &self.entries.borrow()))
     }
 }
@@ -11510,6 +11571,10 @@ pub struct Replay {
 
 impl Replay {
     pub fn from_json(value: &Value) -> Result<Self> {
+        Self::from_json_with_seed(value).map(|(replay, _)| replay)
+    }
+
+    pub fn from_json_with_seed(value: &Value) -> Result<(Self, Option<u64>)> {
         ensure!(
             value["schema"] == REPLAY_SCHEMA,
             "not a pass replay (expected {REPLAY_SCHEMA})"
@@ -11524,7 +11589,11 @@ impl Replay {
             .as_array()
             .context("replay has no requests")?
             .clone();
-        Ok(Self { now, requests })
+        let shuffle_seed = value
+            .get("shuffleSeed")
+            .map(|seed| seed.as_u64().context("replay shuffleSeed is not a u64"))
+            .transpose()?;
+        Ok((Self { now, requests }, shuffle_seed))
     }
 
     fn answer(&self, request: &Value) -> Result<&Value> {
