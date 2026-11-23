@@ -36,3 +36,21 @@ persists. Treat these findings as important unless the evidence meets a
 blocker rule above. The base side is the base branch's tip, not the merge base, so a
 head behind it shows the branch's own pass changes too: say so rather than
 attribute them.
+
+## PR text blocker
+
+A title or body that claims more than the diff delivers is reworded, not
+blocked, and gets no declaration. Declare only when your sole blocker already
+meets the shared task's blocker definition and lies wholly in the title or
+body, so no change to the branch alone can resolve it: for example, a closing
+directive that would close an unfinished issue on merge. Then end your comment
+with a single unindented `PR text blocker: ` line after a blank line, outside
+any code fence, list, or quote. After the prefix, copy a distinctive
+contiguous excerpt of that text verbatim from one line of the title or body
+(8–500 UTF-8 bytes, excluding surrounding whitespace); use a shorter excerpt
+if the line is too long. Close all code fences before the declaration,
+including the decision diff, and do not start narrative lines with raw HTML
+or `<` outside fences. The publisher adds its own footer after your comment.
+For a declaration, return only the verdict comment: do not submit inline
+comments or use the reserved `### Inline findings` heading. Put any
+follow-ups above the declaration. Give no declaration with any other blocker.
