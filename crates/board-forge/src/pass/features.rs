@@ -72,6 +72,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         "reserveOperator",
         "assignHolds",
         "readFreeHolds",
+        "scheduleRestReads",
         "leanReads",
         "reuseGraphqlItems",
         "bodyPlans",
