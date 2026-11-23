@@ -39,6 +39,7 @@ pub mod pace;
 mod publication;
 pub mod quiet;
 mod recovery;
+mod recurring_blockers;
 pub mod report;
 mod reviews;
 pub mod stale;
@@ -679,6 +680,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stackRecovery",
     "fixRounds",
     "stalledHeadReports",
+    "holdRecurringBlockers",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -858,6 +860,8 @@ pub struct PollPolicy {
     /// `stalledHeadReports`: maximum public fix-limit log receipts per pass;
     /// zero disables them. This does not start research.
     pub stalled_head_reports: usize,
+    /// Pause automatic fixes for a repeated PR metadata blocker.
+    pub hold_recurring_blockers: bool,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -1350,6 +1354,8 @@ pub struct PrOptions {
     pub stale_days: u64,
     #[serde(default)]
     pub fix_rounds: Option<u64>,
+    #[serde(default)]
+    pub hold_recurring_blockers: bool,
 }
 
 fn maintainer_names<'de, D: serde::Deserializer<'de>>(
@@ -1548,6 +1554,7 @@ impl PrOptions {
             stale_days,
             fix_rounds,
             stalled_head_reports,
+            hold_recurring_blockers,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1582,6 +1589,7 @@ impl PrOptions {
         policy.stale_days = stale_days;
         policy.fix_rounds = fix_rounds;
         policy.stalled_head_reports = stalled_head_reports;
+        policy.hold_recurring_blockers = hold_recurring_blockers;
     }
 }
 
@@ -1743,6 +1751,7 @@ impl PollPolicy {
             stale_days: 0,
             fix_rounds: None,
             stalled_head_reports: 0,
+            hold_recurring_blockers: false,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,
@@ -4693,6 +4702,8 @@ pub struct Decision {
     pub empty_run: bool,
     /// This decision came from exhausting the ordinary fix-round budget.
     pub fix_limit: bool,
+    /// Exhaustion of a review fix, not of a rebase, continuation or queue retry.
+    fix_exhausted: bool,
 }
 
 /// Wait semantics decided by the poll, independent of diagnostic wording.
@@ -4767,6 +4778,7 @@ fn step(action: &'static str, reason: impl Into<String>) -> Decision {
         infrastructure: None,
         empty_run: false,
         fix_limit: false,
+        fix_exhausted: false,
     }
 }
 
@@ -5161,6 +5173,7 @@ pub fn decide(
                     infrastructure: None,
                     empty_run: false,
                     fix_limit: false,
+                    fix_exhausted: false,
                 };
                 let refits = !config.policy.agent_recovery
                     && config.policy.unstall
@@ -5199,6 +5212,7 @@ pub fn decide(
                     infrastructure: None,
                     empty_run: false,
                     fix_limit: false,
+                    fix_exhausted: false,
                 };
             }
         }
@@ -5274,6 +5288,7 @@ pub fn decide(
                 infrastructure: None,
                 empty_run: false,
                 fix_limit: false,
+                fix_exhausted: false,
             };
         }
         // The diagnostic round is one more, counted in `rounds` as the next
@@ -5294,6 +5309,7 @@ pub fn decide(
                 infrastructure: None,
                 empty_run: false,
                 fix_limit: false,
+                fix_exhausted: false,
             };
         }
         if marker.rounds >= rounds || marker.diagnosed {
@@ -5307,6 +5323,7 @@ pub fn decide(
             };
             return Decision {
                 fix_limit: marker.fix_limit(config),
+                fix_exhausted: review == Some(Review::ChangesRequested),
                 ..recovery::exhausted(
                     config,
                     format!("{used} used and {} still fails ({why})", short(head)),
@@ -5330,6 +5347,7 @@ pub fn decide(
             infrastructure: None,
             empty_run: false,
             fix_limit: false,
+            fix_exhausted: false,
         };
     }
     let unwritten = undescribed(pull);
@@ -5994,6 +6012,9 @@ fn operator_wait(config: &Config, pull: &Value, decision: &Decision) -> Option<&
         }
         "wait" if decision.reason == PROMOTE_WAIT => Some("promote"),
         "wait" if decision.reason == UNTESTED_WAIT => Some("untested"),
+        "wait" if decision.reason.starts_with(recurring_blockers::WAIT_PREFIX) => {
+            Some("needs-human")
+        }
         _ => None,
     }
 }
@@ -10605,6 +10626,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let queue_stop = removal
             .as_ref()
             .is_some_and(|(removal, _)| matches!(removal, Removal::Stop(_)));
+        let queue_repair = !matches!(&removal, None | Some((Removal::None, _)));
         // Not for a labelled pull request or a stop, which do not read it: an
         // unreadable run must not keep a person from taking the label off.
         let fix_run = match marker.run {
@@ -10961,6 +10983,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 )
             };
         }
+        // Recovery can replace an exhausted fix with a fresh decision. Keep
+        // its origin until the pass has planned and scoped that next step.
+        let fix_exhausted = decision.fix_exhausted;
         if self.config.policy.agent_recovery
             && !missing_data
             && !queue_stop
@@ -11011,6 +11036,25 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if let Some(why) = &left {
             answer.clear();
             decision = step("skip", format!("{LEFT_TO_OPERATOR}{why}"));
+        }
+        if self.config.policy.hold_recurring_blockers
+            && (decision.action == "fix"
+                || fix_exhausted
+                    && match decision.action {
+                        "triage" | "triage-grant" => true,
+                        "needs-human" => !self.config.policy.agent_recovery,
+                        _ => false,
+                    })
+            && checks.failed.is_empty()
+            && pull["mergeable"] == "MERGEABLE"
+            && pull["mergeStateStatus"] != "DIRTY"
+            && !placeholder_commits(&pull)
+            && !queue_repair
+            && !promoted
+            && self.config.held_in(repo).is_none()
+            && let Some(reason) = self.recurring_blocker(repo, &pull, &marker, review_run.as_ref())
+        {
+            decision = step("wait", reason);
         }
         if decision.action == "update"
             && self
@@ -13075,6 +13119,7 @@ mod tests {
     include!("poll/dependencies_tests.rs");
     include!("poll/report_tests.rs");
     include!("poll/recovery_tests.rs");
+    include!("poll/recurring_blockers_tests.rs");
     include!("poll/publication_tests.rs");
 
     /// A marker as a pass with the default attribution posts it.
