@@ -17,8 +17,10 @@ The repository must be in the trusted followed set (explicit `follow` or resolve
 midstream topic membership); selection does not enroll authored repositories.
 Unknown or closed targets and issue numbers are refused, as are unsupported
 forges. Selection skips rotation, activity, intake, maintenance, epic planning,
-scheduling, Status and publication. It still reads other PRs' paths and runs when
-needed for overlap and the full review-run census. Those reads authorize no steps
+scheduling, Status and publication, including a promoted fork PR's hand-over
+(`promote.followUpstream`): until a scheduled pass hands it over, neither that
+fork PR nor its upstream PR moves under selection. It still reads other PRs'
+paths and runs when needed for overlap and the full review-run census. Those reads authorize no steps
 on other PRs. Existing pacing (from the published usage snapshot), budget, WIP,
 leases, current-head reviews, fix bounds and request/time/dispatch/write caps
 remain in force. It never releases a human hold or resets round budgets. Local

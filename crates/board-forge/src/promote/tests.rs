@@ -3532,6 +3532,106 @@ fn publication_rebases_and_signs_independently_of_dco() {
                     assert_eq!(notices.len(), 1);
                     assert!(notices[0].contains("live upstream handoff identity mismatch"));
                     assert_eq!(items[&key].promotion, Some(crate::pass::Promotion::Unknown));
+                    // A receipt that records its hand-over under
+                    // followUpstream (agent-board#1205), edited by the bot
+                    // alone, lets the upstream PR's own rounds move its head
+                    // on the recorded branch, but not off it nor off the
+                    // published commits, even once the setting is off and
+                    // someone closed the fork PR. Without that record, a
+                    // closed fork PR still needs the published head.
+                    for entry in &mut replay.requests {
+                        if entry["request"]["get"]
+                            .as_str()
+                            .is_some_and(|p| p.ends_with("/pulls/34"))
+                        {
+                            entry["answer"]["body"]["state"] = json!("closed");
+                        }
+                    }
+                    let receipt = comments(&mut replay)[0].clone();
+                    let record = handoff::decode(receipt["body"].as_str().unwrap())
+                        .unwrap()
+                        .unwrap();
+                    let head_repo = forge.fresh["head"]["repo"]["full_name"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let compare = json!({"get": format!(
+                        "{API}repos/{head_repo}/compare/{}...{}?per_page=1",
+                        record.published_oid,
+                        "d".repeat(40)
+                    )});
+                    let published = record.published_oid.clone();
+                    let handed = handoff::Published {
+                        upstream: Value::Null,
+                        record,
+                        receipt: 99,
+                    }
+                    .handover()
+                    .unwrap()
+                    .1;
+                    const LATER: &str = "2026-10-23T01:00:00Z";
+                    replay
+                        .requests
+                        .push(json!({"request": compare, "answer": {}}));
+                    for (handed_over, branch, editor, status, open) in [
+                        (true, rewrite::branch(HEAD), "cgwalters-bot", "ahead", true),
+                        // The branch was replaced with unrelated commits.
+                        (
+                            true,
+                            rewrite::branch(HEAD),
+                            "cgwalters-bot",
+                            "diverged",
+                            false,
+                        ),
+                        (true, "other".into(), "cgwalters-bot", "ahead", false),
+                        // Someone else wrote the record into the receipt.
+                        (true, rewrite::branch(HEAD), "visitor", "ahead", false),
+                        (
+                            false,
+                            rewrite::branch(HEAD),
+                            "cgwalters-bot",
+                            "ahead",
+                            false,
+                        ),
+                    ] {
+                        let entry = replay
+                            .requests
+                            .iter_mut()
+                            .find(|e| e["request"] == compare)
+                            .unwrap();
+                        let base = if status == "ahead" { &published } else { HEAD };
+                        entry["answer"] = json!({"status": 200, "body": {
+                            "status": status,
+                            "behind_by": if status == "ahead" { 0 } else { 1 },
+                            "merge_base_commit": {"sha": base},
+                        }});
+                        let mut thread = receipt.clone();
+                        if handed_over {
+                            thread["body"] = json!(handed);
+                            thread["updated_at"] = json!(LATER);
+                        }
+                        *comments(&mut replay) = json!([thread]);
+                        sync_metadata(&mut replay);
+                        if handed_over {
+                            let node = &mut comment_metadata(&mut replay)[0];
+                            node["lastEditedAt"] = json!(LATER);
+                            node["editor"] = json!({"login": editor});
+                        }
+                        let config = handoff_scenario().1;
+                        body(&mut replay, "/pulls/70")["head"]["ref"] = json!(branch);
+                        items.get_mut(&key).unwrap().promotion = None;
+                        let notices = handoff::enrich(&replay, &config, &mut items).unwrap();
+                        assert_eq!(
+                            notices.is_empty(),
+                            open,
+                            "{handed_over} {branch} {editor} {status}: {notices:?}"
+                        );
+                        assert_eq!(
+                            matches!(&items[&key].promotion, Some(crate::pass::Promotion::Open(p)) if p.number == 70),
+                            open,
+                            "{handed_over} {branch} {editor} {status}"
+                        );
+                    }
                 }
             }
         }

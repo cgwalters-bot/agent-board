@@ -630,7 +630,8 @@ work, without weakening the current-head authorization boundary.
   base requirements within the existing poll request budget. Red upstream CI
   feeds the original fork PR's bounded fix rounds, even when its approved head
   and branch differ from the publication head and branch. Fixes target the
-  fork PR, never write upstream, and retain its existing holds and round ledger.
+  fork PR, never write upstream, and retain its existing holds and round ledger,
+  unless `promote.followUpstream` hands the fork PR over (below).
   Upstream check reruns are not attempted through the fork's retry machinery.
    Missing or pending upstream CI does not start a repair or certify success.
    A repaired fork head supersedes its old receipt: polling waits for renewed
@@ -670,9 +671,33 @@ work, without weakening the current-head authorization boundary.
   ambiguous POST failure is not retried in the same invocation: the next
   invocation observes existing upstream PRs first, and never creates a second
   one intentionally. Concurrent invocations still need caller serialization;
-  GitHub does not offer an atomic create-if-absent status comment. Nothing
-  except the PR is posted upstream. Fork PRs remain open: capped, recoverable
-  fork closure requires separate acceptance after the handoff replay proof.
+  GitHub does not offer an atomic create-if-absent status comment. Publication
+  posts nothing upstream except the PR. Fork PRs remain open. With
+  `promote.followUpstream` (agent-board#1205), stage 2, finding a fork PR's
+  rewritten publication (on its own `bot/promote/<oid>` branch, which a
+  republished repair keeps) current and open upstream, and finding that its
+  upstream PR passes the checks of that PR's own turns (its repository
+  followed and not handed to its maintainers, its head the bot's fork's or a
+  `pr.headOwners` repository's, no hold, unread labels, operator review hold
+  or draft review, no fix plans routing, and the fix bounds, owner-branches opt-in
+  and shared heads admitting a round), comments on the source issue and
+  records the hand-over in the receipt (`handed_over`). Both PRs are read
+  again before the comment and before the receipt edit; a hold, unread
+  labels, the operator's pending review on the fork PR, a push or a close on
+  either stops the step, and a `--pull` selection never takes it. The
+  receipt is the hand-over: the fork PR stays open, so its stacked children and its
+  source's open-work hold see no change, and its turn only reports the
+  hand-over from then on, whatever the setting says later; publication no
+  longer updates that publication. Until a receipt records it, a bot PR on a
+  promotion branch gets no round or branch update when an open fork PR's
+  receipt, or its pending republication's previous record, names it, since moving it off the published head would refuse the
+  hand-over: stage 2 finds the fork PRs whose receipts may name it among the
+  cross-references the receipt's link leaves, reading only the bot's own
+  references from its own open PRs, at most four. A bot PR that no
+  receipt names gets what it gets without the setting. The upstream PR then
+  takes stage 2's ordinary rounds on its publication branch, within the fix
+  bounds, without another approval; those rounds keep their round-ledger
+  comments on it.
   No unsigned head is published: sign-off completeness is checked independently
   of DCO detection before publication. Live publication and bot-fork staging
   verification remain unverified by the offline fixtures.
@@ -712,7 +737,12 @@ The answers to the brief's open questions:
     its source or conflict with the next slice. These refusals reuse the existing
     unknown-promotion hold, not a new state store. Start rechecks
    use the same verifier. Fork closure is **not delivered**: it needs its own
-   capped, recoverable acceptance after replay proof. Caller rollout and
+   capped, recoverable acceptance after replay proof. An upstream PR may move
+   on from the published head on the recorded branch only when its fork PR's
+   authenticated receipt records the hand-over (`promote.followUpstream`),
+   with or without the setting, and only to a head that GitHub's comparison
+   in the head repository shows still descends from the published one: a
+   replaced or rebased branch refuses the pair. Caller rollout and
    staging acceptance remain tracker#1464, separately approved; no live
    promotion or bot-fork acceptance is claimed by edited response scenarios.
 2. **`--human-text`.** Only the operator's command carries the marker; the
