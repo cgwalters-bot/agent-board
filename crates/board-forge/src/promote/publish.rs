@@ -441,6 +441,12 @@ fn prepare<C: Rest + Transport>(
         Some(r) => read_receipt(client, config, repo, number, r, comments.len())?,
         None => Receipt::Opaque,
     };
+    // Its upstream PR's own rounds own the branch now; publishing to it
+    // again would overwrite their work.
+    hold!(
+        !matches!(&recorded, Receipt::Confirmed(record) if record.handed_over),
+        "handed over to its upstream PR; nothing to publish"
+    );
     let branch_of = |branch: &str| {
         ensure!(
             branch == original_branch || publication_branch(branch),
@@ -973,6 +979,12 @@ fn decode_pending(body: &str) -> Result<Option<Promoting>> {
 /// Pending publication is a hold, never permission to fall back to fork CI.
 pub(super) fn pending(body: &str) -> Result<bool> {
     Ok(decode_pending(body)?.is_some())
+}
+
+/// A pending publication's confirmed record of the PR it updates, if any:
+/// none when `body` is no pending receipt, `Some(None)` for a first one.
+pub(super) fn pending_previous(body: &str) -> Result<Option<Option<handoff::Record>>> {
+    Ok(decode_pending(body)?.map(|record| record.previous))
 }
 
 /// A branch's head in `repo`, or none when the branch does not exist.
