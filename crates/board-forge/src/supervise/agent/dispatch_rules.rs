@@ -26,9 +26,9 @@ const SNAPSHOT_UNREADABLE: &str = "Pass snapshots could not be read";
 /// The oldest holds snapshot used: two of the pass's renewals missed.
 const HOLDS_MAX_AGE_MS: i64 = 2 * holds::HOLDS_REFRESH_HOURS as i64 * 60 * 60 * 1000;
 
-/// The most lease refs one listing page proves complete: a full page may
-/// have more.
-const LEASE_PAGE: usize = 100;
+/// The most lease refs there can be, one per slot: the pass's `wip` bound.
+/// GitHub lists matching refs unpaged.
+const LEASE_SLOTS: usize = pass::WIP_LIMIT as usize;
 
 pub(super) struct Check {
     pass: pass::Config,
@@ -404,17 +404,19 @@ fn snapshot_comment<'a>(comments: &'a [Value], bot: &str, marker: &str) -> Resul
 
 /// The unexpired leases in `repo` at `now`, as the pass reads them. A lease
 /// whose run has ended holds until the pass reaps it: more slots counted,
-/// never fewer.
+/// never fewer. As the pass's own listing does, it admits up to
+/// [`LEASE_SLOTS`] refs: a reaped lease advances its ref rather than
+/// deleting it, so a namespace once full stays full.
 fn live_leases(api: &dyn Api, repo: &str, now: i64) -> Result<Vec<lease::Held>> {
     let refs = api
         .get(&format!(
-            "/repos/{repo}/git/matching-refs/{}/?per_page={LEASE_PAGE}",
+            "/repos/{repo}/git/matching-refs/{}/",
             lease::LEASE_REFS
         ))
         .context("listing leases")?;
     let refs = refs.as_array().context("Malformed lease listing")?;
     ensure!(
-        refs.len() < LEASE_PAGE,
+        refs.len() <= LEASE_SLOTS,
         "Lease listing is too long to check"
     );
     let mut live = Vec::new();

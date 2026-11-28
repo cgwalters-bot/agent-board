@@ -350,6 +350,7 @@ impl Api for Fake {
             change(self);
         }
         if path.starts_with(LEASES) {
+            // Every ref, as GitHub lists them, whatever page is asked for.
             let (refs, _) = &*self.git.borrow();
             let refs = (refs.iter())
                 .map(|(name, sha)| json!({"ref": format!("refs/{name}"), "object": {"sha": sha}}));
@@ -602,6 +603,10 @@ fn dispatch_pass_rules_choose_and_log_the_pool_or_refuse_before_writes() {
         ("published wip", "wip: held by the pass"),
         ("no leases", "needs leases on"),
         ("expired lease", "claude"),
+        // Every slot's ref, each lease expired, which stay once reaped: a
+        // dispatch still finds a slot. One ref more is too many to check.
+        ("full leases", "claude"),
+        ("lease overflow", "Lease listing is too long to check"),
         ("leased item", "in-flight: held now"),
         ("second holds", "claude"),
         ("live in-flight", "in-flight: held now"),
@@ -832,6 +837,18 @@ fn dispatch_pass_rules_choose_and_log_the_pool_or_refuse_before_writes() {
             let (refs, commits) = &mut *fake.git.borrow_mut();
             refs.insert("agent-board/leases/0".into(), "abc".into());
             commits.insert("abc".into(), lease.to_string());
+        }
+        if matches!(case, "full leases" | "lease overflow") {
+            let lease = json!({"run": 0, "item": "example/project#42", "pool": "claude",
+                "taken_at": NOW, "expires_at": "2026-10-16T11:59:00Z"});
+            let (refs, commits) = &mut *fake.git.borrow_mut();
+            for slot in 0..100 {
+                refs.insert(format!("agent-board/leases/{slot}"), "old".into());
+            }
+            if case == "lease overflow" {
+                refs.insert("agent-board/leases/stray".into(), "old".into());
+            }
+            commits.insert("old".into(), lease.to_string());
         }
         let census = "/repos/example/operator/issues/7/comments?since=";
         let late: Option<Late> = match case {
