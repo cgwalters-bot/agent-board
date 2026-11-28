@@ -351,8 +351,12 @@ dispatch caller (step 2) and the review caller (step 4); each says so.
    matching admission to the identity that calls the broker.
 
 4. **Install review independently.** This step also still copies a workflow:
-   each reviewed repository needs its own review caller and its bounds and
-   task files. Follow agentic-job's review
+   each reviewed repository needs its own review caller and its bounds. Its
+   `workflow/review.md` holds only additions, such as its merge policy and
+   repository-specific checks: the organization wrapper prepends tracker's
+   shared [review task](https://github.com/cgwalters-forge/tracker/blob/main/workflow/review.md)
+   at the commit it pins, so do not copy it. The owner's
+   `.github/agentic-job/merge.toml` states whether an approval merges. Follow agentic-job's review
    [Another repository](https://github.com/cgwalters-forge/agentic-job/blob/main/docs/review.md#another-repository)
    and [Configuration](https://github.com/cgwalters-forge/agentic-job/blob/main/docs/review.md#configuration);
    [actions#129](https://github.com/cgwalters-forge/actions/issues/129) plans
