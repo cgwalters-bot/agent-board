@@ -931,11 +931,21 @@ impl Checked {
                         .as_deref()
                         .or(p.agent.tracker.as_deref())
                         .context("No tracker")?;
-                    let receipt = api.send(
-                        "POST",
-                        &format!("/repos/{repo}/issues"),
-                        &json!({"title": title, "body": body}),
-                    )?;
+                    let mut issue = json!({"title": title, "body": body});
+                    // A failing pass is a harness repair: the pass starts its
+                    // fix past `openPrCap`, as the backlog cannot land meanwhile.
+                    // The label only speeds the fix, so its setup never blocks
+                    // filing the bug.
+                    if repository.is_some() {
+                        let label = crate::pass::HARNESS_REPAIR_LABEL;
+                        match ensure_label(api, repo, label, "Repairs the board's own harness") {
+                            Ok(()) => issue["labels"] = json!([label]),
+                            Err(error) => {
+                                eprintln!("Filing the bug in {repo} without {label}: {error:#}")
+                            }
+                        }
+                    }
+                    let receipt = api.send("POST", &format!("/repos/{repo}/issues"), &issue)?;
                     if let Some(epic) = p.agent.bug_epic.filter(|_| repository.is_none()) {
                         let id = receipt["id"].as_u64().context("Created bug has no ID")?;
                         api.send(
@@ -1086,6 +1096,29 @@ impl Checked {
         }
         Ok(receipt)
     }
+}
+
+/// Creates the executor's own `label` in `repo` unless it is there, before
+/// an issue is filed with it. GitHub label names, like the pass's matching,
+/// ignore case.
+fn ensure_label(api: &dyn Api, repo: &str, label: &str, description: &str) -> Result<()> {
+    match api.get(&format!("/repos/{repo}/labels/{label}")) {
+        Ok(found) => ensure!(
+            found["name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(label)),
+            "Unexpected {label} label"
+        ),
+        Err(error) if error.is::<crate::github::NotFound>() => {
+            api.send(
+                "POST",
+                &format!("/repos/{repo}/labels"),
+                &json!({"name": label, "color": "d93f0b", "description": description}),
+            )?;
+        }
+        Err(error) => return Err(error).with_context(|| format!("Read the {label} label")),
+    }
+    Ok(())
 }
 
 fn valid_signature(signature: &str) -> bool {

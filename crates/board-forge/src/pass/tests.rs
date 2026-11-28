@@ -19011,16 +19011,22 @@ fn open_pr_cap_candidate_matrix() {
     }
 }
 
-/// The cap is advice: the coordinator's `past_cap`, the board's top
-/// Priority or the epic focus starts an implementation at the cap, or with
+/// The cap is advice: the coordinator's `past_cap`, a harness repair, the
+/// board's top Priority or the epic focus starts an implementation at the cap, or with
 /// its count unread, anyway, and its start line says why. Anything else is
 /// held, another epic's child under a focus too.
 #[test]
 fn open_pr_cap_is_passed_with_a_logged_reason() {
     const ISSUE: &str = "cgwalters-forge/tracker#446";
     type Edit = fn(&mut Replay, &mut Value);
-    let cases: [(&str, bool, Edit, Option<&str>); 5] = [
+    let cases: [(&str, bool, Edit, Option<&str>); 6] = [
         ("no reason", false, |_, _| {}, None),
+        (
+            "a harness repair",
+            false,
+            |r, _| label_446(r, "Harness-Repair"),
+            Some("it is labelled harness-repair"),
+        ),
         (
             "another epic's child under the focus",
             true,
@@ -19111,6 +19117,22 @@ fn prioritize_446(replay: &mut Replay, priority: &str) {
         for node in nodes.into_iter().flatten() {
             if node["content"]["number"] == 446 {
                 node["priority"]["name"] = priority.into();
+            }
+        }
+    }
+}
+
+/// Adds `label` to tracker#446 on the board.
+fn label_446(replay: &mut Replay, label: &str) {
+    for entry in &mut replay.requests {
+        let nodes = (entry["answer"].pointer_mut("/data/repositoryOwner/projectV2/items/nodes"))
+            .and_then(Value::as_array_mut);
+        for node in nodes.into_iter().flatten() {
+            let content = &mut node["content"];
+            if content["number"] == 446 {
+                let labels = content["labels"]["nodes"].as_array_mut().unwrap();
+                labels.push(json!({"name": label}));
+                content["labels"]["totalCount"] = labels.len().into();
             }
         }
     }

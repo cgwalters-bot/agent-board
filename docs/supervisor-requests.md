@@ -354,7 +354,12 @@ not agent prose. It reserves the attempt with a bot-authored
 for that open bug is refused even after a failed/ambiguous dispatch or completed
 run; an operator must investigate before removing a reservation. Executors must
 remain serialized. Pools come from the current kind/tier eligibility, not a
-default provider. Resulting PRs follow normal review and merge; the supervisor
+default provider. The executor's dispatches never wait on the pass's
+[`openPrCap`](pass/pr-backpressure.md#repository-pr-backpressure). It files pass-code bugs
+labelled `harness-repair`, creating the label if it is missing, so that an
+implementation the pass starts from such a bug's plan goes past that cap too.
+If the label cannot be set up, the bug is filed without it.
+Resulting PRs follow normal review and merge; the supervisor
 neither merges nor changes configuration. A newly filed bug is dispatched on a
 subsequent pass, once its real number is known, never a guessed number in the
 creation batch.
