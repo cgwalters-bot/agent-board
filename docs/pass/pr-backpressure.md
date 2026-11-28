@@ -13,12 +13,18 @@ The summary shows the cap and observed open bot PR counts by repository.
 The cap is advice to the coordinator, not a stop it cannot get past
 ([#1020](https://github.com/cgwalters-forge/agent-board/issues/1020)). An
 implementation starts at the cap anyway when its plan says why in
-[`past_cap`](../job-plans.md#format), its issue is at the board's top Priority, or
-it is a child of the live [`epics.focus`](../pass.md#scheduling). Its start or rerun line
-then carries `past open-pr-cap (…): REASON`, giving the count and the reason;
-the hold of any other start names `past_cap`. An unread
-count is overridden the same way, and the start line says the count was unread.
-Every other limit and check still applies to such a start.
+[`past_cap`](../job-plans.md#format), its issue is labelled `harness-repair`, is
+at the board's top Priority, or is a child of the live [`epics.focus`](../pass.md#scheduling).
+Its start or rerun line then carries `past open-pr-cap (…): REASON`, giving
+the count and the reason; the hold of any other start names `past_cap`. An
+unread count is overridden the same way, and the start line says the count was
+unread. Every other limit and check still applies to such a start.
+
+The `harness-repair` label marks a repair of the harness that runs the board,
+such as a failing pass operation: while the harness is broken, the PRs the cap
+waits on cannot land (tracker#1973). The supervisor's
+[pass-failure bugs](../supervisor-requests.md#opt-in-pass-failure-recovery)
+carry it. Anyone who can label issues can apply it, as they can set Priority.
 
 Counts include drafts and all open PRs authored by the configured bot, not other
 authors or only board-linked PRs. Followed repositories reuse their complete

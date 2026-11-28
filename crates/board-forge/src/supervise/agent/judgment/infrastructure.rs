@@ -225,16 +225,12 @@ pub(super) fn apply(
     let number = match existing {
         Some(number) => number,
         None => {
-            match api.get(&format!("/repos/{owner}/labels/{BUG_LABEL}")) {
-                Ok(label) => ensure!(
-                    label["name"] == BUG_LABEL,
-                    "Unexpected infrastructure label"
-                ),
-                Err(error) if error.is::<crate::github::NotFound>() => {
-                    api.send("POST", &format!("/repos/{owner}/labels"), &json!({"name":BUG_LABEL,"color":"d93f0b","description":"Framework failures tracked by the supervisor"}))?;
-                }
-                Err(error) => return Err(error).context("Read infrastructure label"),
-            }
+            ensure_label(
+                api,
+                owner,
+                BUG_LABEL,
+                "Framework failures tracked by the supervisor",
+            )?;
             // The held item's audience may not be the owner's: keep its run's
             // excerpt out of the new issue.
             let reason = held

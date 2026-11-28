@@ -259,6 +259,11 @@ const TRIAGE_REPLANS_LIMIT: u64 = 10;
 /// be: a week, past which a draft nobody moves holds nothing anyway.
 pub const STALE_DRAFT_HOURS: u64 = 4;
 pub const STALE_DRAFT_HOURS_LIMIT: u64 = 7 * 24;
+/// An issue repairing the harness that runs the board, such as a failing
+/// pass operation, starts past `openPrCap`: the backlog it would wait on
+/// cannot land while the harness is broken. The supervisor files pass
+/// failures with it.
+pub const HARNESS_REPAIR_LABEL: &str = "harness-repair";
 /// `overlap.staleHours` when the key is left out, a day, and the most it
 /// may be, a week: how long a pull request that holds work by overlap may
 /// stand still before it gets a needs-you card ([`blockers`]).
@@ -9666,7 +9671,8 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
 
     /// Why the candidate `facts`' `plan` starts past `openPrCap`, if it
     /// does: the coordinator's own reason in the plan, or work that outranks
-    /// landing, at the board's top Priority or under the epic focus.
+    /// landing, a harness repair, at the board's top Priority or under the
+    /// epic focus.
     fn past_cap(&self, facts: &Facts, board: &BoardRead, plan: &plan::JobPlan) -> Option<String> {
         self.past_cap_of(facts, board, plan.past_cap.as_deref())
     }
@@ -9675,6 +9681,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     fn past_cap_of(&self, facts: &Facts, board: &BoardRead, said: Option<&str>) -> Option<String> {
         if let Some(why) = said {
             return Some(format!("the plan says {why:?}"));
+        }
+        let repair = HARNESS_REPAIR_LABEL;
+        if facts.labels.iter().any(|l| l.eq_ignore_ascii_case(repair)) {
+            return Some(format!("it is labelled {repair}"));
         }
         if let Some(p) = facts.priority.as_ref().filter(|_| at_top(facts, board)) {
             return Some(format!("it is at {p}"));

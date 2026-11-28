@@ -9,6 +9,8 @@ struct Recovery {
     comments: RefCell<Vec<Value>>,
     dispatches: std::cell::Cell<usize>,
     fail_dispatch: bool,
+    /// Whether the `harness-repair` label exists.
+    label: std::cell::Cell<bool>,
 }
 
 impl Api for Recovery {
@@ -35,6 +37,12 @@ impl Api for Recovery {
         if path == "/repos/example/project/issues/7/comments?per_page=100&page=1" {
             return Ok(json!(*self.comments.borrow()));
         }
+        if path == "/repos/example/project/labels/harness-repair" {
+            if !self.label.get() {
+                return Err(crate::github::NotFound.into());
+            }
+            return Ok(json!({"name": "harness-repair"}));
+        }
         bail!("unrecorded read {path}")
     }
 
@@ -51,7 +59,13 @@ impl Api for Recovery {
 
     fn send(&self, _: &str, path: &str, body: &Value) -> Result<Value> {
         match path {
+            "/repos/example/project/labels" => {
+                ensure!(!self.label.replace(true), "label created twice");
+                Ok(json!({}))
+            }
             "/repos/example/project/issues" => {
+                // The pass starts its fix past openPrCap.
+                ensure!(self.label.get() && body["labels"] == json!(["harness-repair"]));
                 let bug = json!({"number":7,"state":"open","labels":[],"user":{"login":"worker"},"body":body["body"]});
                 *self.bug.borrow_mut() = Some(bug.clone());
                 Ok(bug)
@@ -128,6 +142,8 @@ fn three_failed_passes_file_one_owner_bug_and_request_only_one_fix() {
 struct Forge {
     issues: Value,
     held: bool,
+    /// The `harness-repair` label lookup's response; null fails the read.
+    label: Value,
     calls: RefCell<Vec<(String, Value)>>,
 }
 
@@ -145,6 +161,9 @@ impl Api for Forge {
             return Ok(
                 json!([{"event":"labeled", "label":{"name":"epic"}, "actor":{"login":"owner"}}]),
             );
+        }
+        if path == "/repos/example/project/labels/harness-repair" && !self.label.is_null() {
+            return Ok(self.label.clone());
         }
         bail!("unexpected GET {path}")
     }
@@ -209,31 +228,41 @@ fn pass_bugs_route_only_to_the_opted_in_owner_without_tracker_placement() {
     s.agent.as_mut().unwrap().pass_failure_repository = Some("example/project".into());
     let p = Policy::new(&s, &pools).unwrap().unwrap();
     assert!(parse_batch(&line("evil/repo"), &p).is_err());
-    let api = Forge {
-        issues: json!([]),
-        ..Forge::default()
-    };
-    let mut requests = parse_batch(&line("example/project"), &p).unwrap();
-    requests[0].preflight(&api, &p, 0).unwrap();
-    let run = Run {
-        profile_commit: None,
-        source: Source::Comment(String::new()),
-        run_url: String::new(),
-        default_branch: "main".into(),
-        attempt: 1,
-        now: 0,
-    };
-    let receipt = requests[0].apply(&api, &p, &run).unwrap();
-    assert_eq!(
-        requests[0].link(&p, Some(&receipt)),
-        "https://github.com/example/project/issues/7"
-    );
-    let calls = api.calls.borrow();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "POST /repos/example/project/issues");
-    assert!(!crate::input::is_supervisor_note(
-        calls[0].1["body"].as_str().unwrap()
-    ));
+    // A failed or unexpected label lookup still files the bug, unlabelled.
+    for (label, labels) in [
+        (json!({"name": "harness-repair"}), json!(["harness-repair"])),
+        (json!({"name": "Harness-Repair"}), json!(["harness-repair"])),
+        (json!({"name": "other"}), Value::Null),
+        (Value::Null, Value::Null),
+    ] {
+        let api = Forge {
+            issues: json!([]),
+            label: label.clone(),
+            ..Forge::default()
+        };
+        let mut requests = parse_batch(&line("example/project"), &p).unwrap();
+        requests[0].preflight(&api, &p, 0).unwrap();
+        let run = Run {
+            profile_commit: None,
+            source: Source::Comment(String::new()),
+            run_url: String::new(),
+            default_branch: "main".into(),
+            attempt: 1,
+            now: 0,
+        };
+        let receipt = requests[0].apply(&api, &p, &run).unwrap();
+        assert_eq!(
+            requests[0].link(&p, Some(&receipt)),
+            "https://github.com/example/project/issues/7"
+        );
+        let calls = api.calls.borrow();
+        assert_eq!(calls.len(), 1, "{label}");
+        assert_eq!(calls[0].0, "POST /repos/example/project/issues");
+        assert_eq!(calls[0].1["labels"], labels, "{label}");
+        assert!(!crate::input::is_supervisor_note(
+            calls[0].1["body"].as_str().unwrap()
+        ));
+    }
 }
 
 #[test]
