@@ -269,6 +269,39 @@ fn caller_workflow(text: &str) -> Result<serde_yaml_ng::Value> {
     Ok(value)
 }
 
+/// The `wrappers` workflows a wrappers workflow calls from the commit it is
+/// read at: locally or at `FOLLOWED_BRANCH`. A call at a tag, a commit or
+/// into another repository is an error, as what it runs may call back into
+/// the wrappers at `FOLLOWED_BRANCH` unseen.
+fn followed_calls(text: &str, wrappers: &str) -> Result<BTreeSet<String>> {
+    let workflow = caller_workflow(text)?;
+    let jobs = workflow
+        .get("jobs")
+        .and_then(serde_yaml_ng::Value::as_mapping);
+    let mut calls = BTreeSet::new();
+    for job in jobs.into_iter().flat_map(|jobs| jobs.values()) {
+        let Some(uses) = job.get("uses").and_then(serde_yaml_ng::Value::as_str) else {
+            continue;
+        };
+        // Owner and repository names are case-insensitive, paths are not.
+        let remote = uses
+            .split_at_checked(wrappers.len())
+            .filter(|(repo, _)| repo.eq_ignore_ascii_case(wrappers))
+            .and_then(|(_, rest)| rest.strip_prefix('/'))
+            .and_then(|rest| {
+                rest.strip_suffix(&format!("@{FOLLOWED_BRANCH}"))
+                    .or_else(|| rest.strip_suffix(&format!("@refs/heads/{FOLLOWED_BRANCH}")))
+            });
+        let path = uses.strip_prefix("./").or(remote);
+        ensure!(
+            path.is_some_and(workflow_file),
+            "it calls {uses}, which is not followed"
+        );
+        calls.extend(path.map(str::to_owned));
+    }
+    Ok(calls)
+}
+
 fn set_caller_pins(
     value: &mut serde_yaml_ng::Value,
     wrappers: &Target,
@@ -1402,6 +1435,11 @@ struct Pass<'a> {
     /// Once checked, why callers at `FOLLOWED_BRANCH` may not run the merged
     /// wrappers bump, if they may not.
     followed: Option<Option<String>>,
+    /// The `FOLLOWED_BRANCH` head and its and the bump's workflows trees, if
+    /// both exist and differ.
+    followed_head: Option<(String, String, String)>,
+    /// The wrapper paths callers follow at `FOLLOWED_BRANCH`.
+    following: BTreeSet<String>,
     /// While discovering callers, the step it is at, for a budget error.
     discovering: Option<String>,
 }
@@ -1453,6 +1491,8 @@ pub fn pass_with_cache(
         public: BTreeSet::new(),
         forkless: BTreeMap::new(),
         followed: None,
+        followed_head: None,
+        following: BTreeSet::new(),
         discovering: None,
     }
     .run();
@@ -1633,7 +1673,7 @@ impl Pass<'_> {
                     .collect();
                 for (wrapper, pin) in records {
                     if pin == FOLLOWED_BRANCH {
-                        self.follow(merge)?;
+                        self.follow(merge, &wrapper)?;
                     } else {
                         has_pin = true;
                     }
@@ -1747,8 +1787,10 @@ impl Pass<'_> {
     /// in its place; otherwise the train stalls, as no caller edit can fix
     /// it. Ancestry would not show a later revert, so the branch head's
     /// workflows, all a caller or nested reusable workflow can run from
-    /// it, must be the bump's; otherwise the train cannot close.
-    fn follow(&mut self, merge: &str) -> Result<()> {
+    /// it, must be the bump's; otherwise the train cannot close, unless
+    /// [`Self::followed_change`] narrows the difference to unreached files.
+    fn follow(&mut self, merge: &str, wrapper: &str) -> Result<()> {
+        self.following.insert(wrapper.to_owned());
         if self.followed.is_some() {
             return Ok(());
         }
@@ -1774,11 +1816,95 @@ impl Pass<'_> {
         )?;
         ensure!(full_sha(&head), "invalid {FOLLOWED_BRANCH} head for {repo}");
         self.log(&format!("wrappers {repo}@{FOLLOWED_BRANCH} {head}"))?;
-        let changed = head != merge && !self.same_workflows(&repo, &head, merge)?;
+        let (now, then) = if head == merge {
+            (None, None)
+        } else {
+            let now = self.workflows(&repo, &head)?;
+            let then = match now {
+                Some(_) => self.workflows(&repo, merge)?,
+                None => None,
+            };
+            (now, then)
+        };
+        let changed = head != merge && (now.is_none() || now != then);
         self.followed = Some(changed.then(|| format!(
             "callers follow {repo}@{FOLLOWED_BRANCH}, whose workflows at {head} differ from the wrappers' pin bump {merge}; if they still run this release, close this issue instead"
         )));
+        if let (true, Some(now), Some(then)) = (changed, now, then) {
+            self.followed_head = Some((head, now, then));
+        }
         Ok(())
+    }
+
+    /// Why callers at `FOLLOWED_BRANCH` `head`, whose workflows tree `now`
+    /// differs from the bump `merge`'s `then`, may not run the bump, if they
+    /// may not: a followed wrapper, or a wrappers workflow it calls (see
+    /// [`followed_calls`]), transitively, differs from its entry at `merge`.
+    /// Identical files make identical calls, so other workflow files cannot
+    /// change what callers run. Anything else there, such as a script a step
+    /// may run from a checkout, must be the bump's too, mode included.
+    fn followed_change(
+        &mut self,
+        (head, now, then): &(String, String, String),
+        merge: &str,
+    ) -> Result<Option<String>> {
+        let repo = self.config.wrappers.repository.clone();
+        let (now, then) = (
+            self.workflow_entries(&repo, now)?,
+            self.workflow_entries(&repo, then)?,
+        );
+        let other = |(path, _): &(&String, &(String, String))| !workflow_file(path);
+        if now.iter().filter(other).ne(then.iter().filter(other)) {
+            return Ok(Some(format!(
+                "callers follow {repo}@{FOLLOWED_BRANCH}, whose .github/workflows at {head} differ from the wrappers' pin bump {merge} beyond its workflow files; if they still run this release, close this issue instead"
+            )));
+        }
+        let mut pending: Vec<String> = self.following.iter().cloned().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let blob = now.get(&path);
+            if blob.is_none() || blob != then.get(&path) {
+                return Ok(Some(format!(
+                    "callers follow {repo}@{FOLLOWED_BRANCH}, whose reachable {path} at {head} differs from the wrappers' pin bump {merge}; if they still run this release, close this issue instead"
+                )));
+            }
+            let text = self.discovery_contents(&repo, head, &path)?;
+            match followed_calls(&text, &repo) {
+                Ok(calls) => pending.extend(calls),
+                Err(e) => {
+                    return Ok(Some(format!(
+                        "callers follow {repo}@{FOLLOWED_BRANCH}, whose reachable {path} at {head} cannot be followed ({e:#}); if they still run this release, close this issue instead"
+                    )));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The mode and object of each entry in `repo`'s `.github/workflows`
+    /// tree `tree`, by path.
+    fn workflow_entries(
+        &mut self,
+        repo: &str,
+        tree: &str,
+    ) -> Result<BTreeMap<String, (String, String)>> {
+        ensure!(full_sha(tree), "invalid workflows tree for {repo}");
+        let listing = self.get(&format!("/repos/{repo}/git/trees/{tree}"))?;
+        ensure!(
+            listing["truncated"] == false,
+            "truncated workflows tree for {repo}"
+        );
+        let mut entries = BTreeMap::new();
+        for entry in list(&listing["tree"])? {
+            entries.insert(
+                format!(".github/workflows/{}", string(entry, "/path")?),
+                (string(entry, "/mode")?, string(entry, "/sha")?),
+            );
+        }
+        Ok(entries)
     }
 
     /// The tree of `repo`'s `.github/workflows` at commit `at`, or `None` if
@@ -2148,9 +2274,9 @@ impl Pass<'_> {
                 !pins.is_empty(),
                 "{repo}:{path} no longer pins a configured wrapper"
             );
-            for (at, len, _) in pins {
+            for (at, len, wrapper) in pins {
                 match &content[at..at + len] {
-                    FOLLOWED_BRANCH => self.follow(merge)?,
+                    FOLLOWED_BRANCH => self.follow(merge, &wrapper)?,
                     pin => current &= !self.caller_pin_moves_forward(merge, repo, path, pin)?,
                 }
             }
@@ -2584,6 +2710,15 @@ impl Pass<'_> {
                         ));
                     }
                     facts.callers.push((caller.repository, pr));
+                }
+                // Only done waits on the followers, so read what they reach
+                // only then, never from pinned callers' request budget.
+                let all_merged = facts
+                    .callers
+                    .iter()
+                    .all(|(_, pr)| pr.as_ref().is_some_and(Pull::merged));
+                if let Some(trees) = self.followed_head.clone().filter(|_| all_merged) {
+                    self.followed = Some(self.followed_change(&trees, merge)?);
                 }
                 let followed = self.followed.clone().flatten();
                 let all: Vec<_> = followed.iter().chain(self.held.keys()).cloned().collect();

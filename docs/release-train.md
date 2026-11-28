@@ -102,8 +102,15 @@ with only such callers needs no fork. The train stalls unless `main` is the
 wrappers' default branch and has no same-named tag, which GitHub would run in
 its place. Pinned callers still get their PRs, but the train stalls instead of
 closing while the wrappers' `.github/workflows` at `main` differ from the
-merged wrappers bump's, as a later commit may have reverted it; any workflow
-change there counts, so check what they run and close the issue by hand. The output
+merged wrappers bump's, as a later commit may have reverted it. Once all
+callers are current, a difference only in workflow files the followed wrappers
+cannot reach no longer holds it: a followed wrapper, and each wrappers workflow
+it calls locally or at `main`, transitively, must be the same blob as at the
+bump, and so must every other entry there, mode included, such as a scripts
+directory. Even a comment edit in a reached file holds it. So does a reached
+call at a tag, a commit or into another repository, as what that runs could
+call back into `main`. Any other change counts, so check what they run and
+close the issue by hand. The output
 is sorted by repository, file, wrapper path and current pin. Multiple files
 and different pins in one repository produce one PR. Already-current files
 need no edit or PR.

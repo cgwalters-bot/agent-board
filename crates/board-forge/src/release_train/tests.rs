@@ -1377,17 +1377,164 @@ fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
     let followed = "cgwalters-forge/actions/.github/workflows/cgwalters-review.yml@main";
     let ahead = "4".repeat(40);
     let (bumped, reverted) = ("5".repeat(40), "6".repeat(40));
-    let differ = "whose workflows at";
-    for (main, workflows, tag, base, current, expected) in [
-        (WRAPPER_MERGE, &reverted, None, "main", true, "v0.6.4: done"),
-        (&ahead, &bumped, None, "main", true, "v0.6.4: done"),
-        // Ahead of the bump, but a later commit reverted it.
-        (&ahead, &reverted, None, "main", true, differ),
-        // Pinned callers still get their PRs meanwhile.
-        (&ahead, &reverted, None, "main", false, "v0.6.4: callers"),
+    let differ = "whose reachable .github/workflows/";
+    let review = ".github/workflows/cgwalters-review.yml";
+    let agent = ".github/workflows/agent.yml";
+    let ci = ".github/workflows/ci.yml";
+    let scripts = ".github/workflows/scripts";
+    let helper = ".github/workflows/helper.sh";
+    // What the followed wrapper calls at main ahead of the bump.
+    let local = "jobs:\n  agent:\n    uses: ./.github/workflows/agent.yml\n";
+    let remote =
+        "jobs:\n  agent:\n    uses: cgwalters-forge/Actions/.github/workflows/agent.yml@main\n";
+    let remote_ref = remote.replace("@main", "@refs/heads/main");
+    let tagged =
+        "jobs:\n  agent:\n    uses: cgwalters-forge/actions/.github/workflows/agent.yml@v1\n";
+    let pinned = tagged.replace("@v1", &format!("@{}", "a".repeat(40)));
+    let none = "jobs:\n  review:\n    steps: [{run: 'true'}]\n";
+    // Main's workflows tree, the wrappers workflows whose blobs differ from
+    // the bump's there, and the followed wrapper's text at main.
+    for (main, workflows, changed, text, tag, base, current, expected) in [
         (
             WRAPPER_MERGE,
+            &reverted,
+            &[review][..],
+            none,
+            None,
+            "main",
+            true,
+            "v0.6.4: done",
+        ),
+        (
+            &ahead,
             &bumped,
+            &[],
+            none,
+            None,
+            "main",
+            true,
+            "v0.6.4: done",
+        ),
+        // Ahead of the bump, but a later commit reverted it.
+        (
+            &ahead,
+            &reverted,
+            &[review],
+            none,
+            None,
+            "main",
+            true,
+            differ,
+        ),
+        // Unreached workflows may change; reached ones may not.
+        (
+            &ahead,
+            &reverted,
+            &[agent],
+            none,
+            None,
+            "main",
+            true,
+            "v0.6.4: done",
+        ),
+        (
+            &ahead,
+            &reverted,
+            &[ci],
+            local,
+            None,
+            "main",
+            true,
+            "v0.6.4: done",
+        ),
+        // Other entries, such as scripts, may be run from a checkout.
+        (
+            &ahead,
+            &reverted,
+            &[scripts],
+            none,
+            None,
+            "main",
+            true,
+            "beyond its workflow files",
+        ),
+        (
+            &ahead,
+            &reverted,
+            &[agent],
+            &remote_ref,
+            None,
+            "main",
+            true,
+            differ,
+        ),
+        (
+            &ahead,
+            &reverted,
+            &[agent],
+            local,
+            None,
+            "main",
+            true,
+            differ,
+        ),
+        (
+            &ahead,
+            &reverted,
+            &[agent],
+            remote,
+            None,
+            "main",
+            true,
+            differ,
+        ),
+        (
+            &ahead,
+            &reverted,
+            &[helper],
+            none,
+            None,
+            "main",
+            true,
+            "beyond its workflow files",
+        ),
+        // What a call at a tag or commit runs may call back into main.
+        (
+            &ahead,
+            &reverted,
+            &[],
+            tagged,
+            None,
+            "main",
+            true,
+            "which is not followed",
+        ),
+        (
+            &ahead,
+            &reverted,
+            &[],
+            &pinned,
+            None,
+            "main",
+            true,
+            "which is not followed",
+        ),
+        (
+            &ahead,
+            &reverted,
+            &[],
+            "jobs: [",
+            None,
+            "main",
+            true,
+            "cannot be followed",
+        ),
+        // Pinned callers still get their PRs meanwhile.
+        (
+            &ahead,
+            &reverted,
+            &[review],
+            none,
             None,
             "main",
             false,
@@ -1396,6 +1543,18 @@ fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
         (
             WRAPPER_MERGE,
             &bumped,
+            &[],
+            none,
+            None,
+            "main",
+            false,
+            "v0.6.4: callers",
+        ),
+        (
+            WRAPPER_MERGE,
+            &bumped,
+            &[],
+            none,
             Some("refs/tags/main"),
             "main",
             true,
@@ -1404,6 +1563,8 @@ fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
         (
             WRAPPER_MERGE,
             &bumped,
+            &[],
+            none,
             Some("refs/tags/main-old"),
             "main",
             true,
@@ -1412,6 +1573,8 @@ fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
         (
             WRAPPER_MERGE,
             &bumped,
+            &[],
+            none,
             None,
             "trunk",
             true,
@@ -1443,6 +1606,28 @@ fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
                     {"name": "dependabot.yml", "type": "file", "sha": "7".repeat(40)},
                     {"name": "workflows", "type": "dir", "sha": tree}
                 ]);
+                // A changed helper changes only its mode, like a lost
+                // executable bit; other changed entries change their blob.
+                let entries: Vec<_> = [review, agent, ci, scripts, helper]
+                    .into_iter()
+                    .map(|path| {
+                        let ahead = at != WRAPPER_MERGE && changed.contains(&path);
+                        let blob = if ahead && path != helper { "8" } else { "9" };
+                        let mode = match path {
+                            _ if path == scripts => "040000",
+                            _ if path == helper && !ahead => "100755",
+                            _ => "100644",
+                        };
+                        let name = path.strip_prefix(".github/workflows/").unwrap();
+                        json!({"path": name, "mode": mode, "sha": blob.repeat(40)})
+                    })
+                    .collect();
+                r[format!("{wrappers}/git/trees/{tree}")] =
+                    json!({"tree": entries, "truncated": false});
+            }
+            for (path, text) in [(review, text), (agent, none)] {
+                r[format!("{wrappers}/contents/{path}?ref={ahead}")] =
+                    json!({"encoding": "base64", "content": base64(text)});
             }
             let out = replay(&f, apply).unwrap();
             assert!(out.contains(expected), "{out}");
@@ -1774,6 +1959,8 @@ fn inventories_paginate_and_never_accept_partial_coverage() {
         public: BTreeSet::new(),
         forkless: BTreeMap::new(),
         followed: None,
+        followed_head: None,
+        following: BTreeSet::new(),
         discovering: None,
     };
     assert!(
