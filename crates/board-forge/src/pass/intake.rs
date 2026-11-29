@@ -6,6 +6,19 @@ use crate::github::field_writes;
 const PAGE: usize = 100;
 const SHARE: usize = 15;
 const LOOKBACK_DAYS: i64 = 2;
+/// The shortest [`Config::intake_lookback_days`], which only widens
+/// [`LOOKBACK_DAYS`].
+pub(super) const MIN_LOOKBACK_DAYS: u16 = LOOKBACK_DAYS as u16 + 1;
+/// The longest [`Config::intake_lookback_days`].
+pub(super) const MAX_LOOKBACK_DAYS: u16 = 365;
+/// With [`Config::intake_lookback_days`], the most issues older than
+/// [`LOOKBACK_DAYS`] one pass adds, so that a backfill leaves `--max-writes`
+/// to the later stages; the rest wait under the retained watermark.
+const BACKFILL_PER_PASS: usize = 10;
+/// Backfill adds no card to a board with this many open issues, half of
+/// what [`Scheduler::board`] reads, so that it cannot push the board past
+/// the read that every later pass needs.
+const BACKFILL_BOARD_LIMIT: usize = BOARD_PAGES * 100 / 2;
 const DONE: &str = "Done";
 
 pub(super) fn query(assigned: bool) -> String {
@@ -27,6 +40,14 @@ pub(super) fn query(assigned: bool) -> String {
     }}
     {facts}"#
     )
+}
+
+/// Whether `value` is a timestamp at or after `since`.
+fn at_or_after(value: &Value, since: OffsetDateTime) -> bool {
+    value
+        .as_str()
+        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+        .is_some_and(|at| at >= since)
 }
 
 impl<'a, C: Rest + Transport> Scheduler<'a, C> {
@@ -86,17 +107,17 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             .collect::<Vec<_>>();
         self.report.issue_intake.retain(|r, _| repos.contains(r));
         if self.apply {
-            let initial = (self.now - time::Duration::days(LOOKBACK_DAYS)).format(&Rfc3339)?;
             for repo in &repos {
-                self.report
-                    .issue_intake
-                    .entry(repo.clone())
-                    .or_insert_with(|| initial.clone());
+                if !self.report.issue_intake.contains_key(repo) {
+                    let initial = self.initial(repo).format(&Rfc3339)?;
+                    self.report.issue_intake.insert(repo.clone(), initial);
+                }
             }
         }
         repos.sort_by_key(|r| self.report.issue_intake.get(r).cloned());
         let mut added = Vec::new();
         let mut skipped = Vec::new();
+        let mut backfilled = 0;
         for repo in repos {
             if self.client.bounds.share_spent() {
                 break;
@@ -106,7 +127,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 .issue_intake
                 .get(&repo)
                 .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
-                .unwrap_or(self.now - time::Duration::days(LOOKBACK_DAYS))
+                .unwrap_or_else(|| self.initial(&repo))
                 .min(self.now);
             if self.apply {
                 self.report
@@ -118,7 +139,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 (project, fields),
                 &repo,
                 since,
-                (&mut board, &mut added, &mut skipped),
+                (&mut board, &mut added, &mut skipped, &mut backfilled),
             );
             // Where the repository stops, its watermark stays and the skipped
             // issues are read again.
@@ -159,10 +180,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         (project, fields): (&str, &[Value]),
         repo: &str,
         since: OffsetDateTime,
-        (board, added, skipped): (
+        (board, added, skipped, backfilled): (
             &mut BoardRead,
             &mut Vec<String>,
             &mut Vec<(String, anyhow::Error)>,
+            &mut usize,
         ),
     ) -> Result<OffsetDateTime> {
         let (owner, name) = repo.split_once('/').context("intake repository")?;
@@ -206,14 +228,47 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             // retrying would stall every later issue of its repository.
             // Being older than the watermark then, it is not enrolled later.
             let issue = facts.issue.display();
-            let (mut facts, member) = match self.enrollment(node, facts, since, project, board) {
-                Ok(Some(found)) => found,
-                Ok(None) => continue,
-                Err(error) => {
-                    skipped.push((issue, error));
+            // The lookback widens discovery only: an existing card keeps the
+            // default window, so that it cannot reset a Status set since.
+            let window = (self.now - time::Duration::days(LOOKBACK_DAYS)).max(since);
+            let backfilling =
+                self.config.intake_lookback_days.is_some() && self.config.works_in(repo);
+            let card_since = if backfilling { window } else { since };
+            let (mut facts, member) =
+                match self.enrollment(node, facts, (since, card_since), project, board) {
+                    Ok(Some(found)) => found,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        skipped.push((issue, error));
+                        continue;
+                    }
+                };
+            // A backfilled add: an issue of a work repository created, and not
+            // reopened, within the default window or since the watermark.
+            let backfill = backfilling
+                && member.is_none()
+                && !at_or_after(&node["timelineItems"]["nodes"][0]["createdAt"], window)
+                && facts.created < window;
+            if backfill {
+                // The watermark passes it: waiting would hold the repository
+                // until the board shrinks.
+                if board.items.len() >= BACKFILL_BOARD_LIMIT {
+                    skipped.push((
+                        issue,
+                        anyhow::anyhow!(
+                            "backfill stops at {BACKFILL_BOARD_LIMIT} open issues on the board"
+                        ),
+                    ));
                     continue;
                 }
-            };
+                // The watermark stays; the next pass skips the cards added,
+                // which have a Status ([`Self::enrollment`]).
+                ensure!(
+                    *backfilled < BACKFILL_PER_PASS,
+                    "intake backfill limit of {BACKFILL_PER_PASS} issue(s) a pass reached"
+                );
+                *backfilled += 1;
+            }
             let existing = board.items.get(&key(&facts.issue));
             let kept_priority = existing.and_then(|f| f.priority.as_ref());
             let priority = board.options.iter().find(|p| {
@@ -279,14 +334,26 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
     }
 
+    /// Where `repo`'s first listing starts: [`LOOKBACK_DAYS`] ago, or in a
+    /// work repository [`Config::intake_lookback_days`] ago where set.
+    fn initial(&self, repo: &str) -> OffsetDateTime {
+        let days = match self.config.intake_lookback_days {
+            Some(days) if self.config.works_in(repo) => i64::from(days),
+            _ => LOOKBACK_DAYS,
+        };
+        self.now - time::Duration::days(days)
+    }
+
     /// The listed issue `node`, with its `facts`, and its membership of the
     /// board, where intake enrolls it or repairs its card; an error where
-    /// its labels or memberships are incomplete or unreadable.
+    /// its labels or memberships are incomplete or unreadable. An issue
+    /// without a card counts from `since`, an existing card from
+    /// `card_since`.
     fn enrollment<'n>(
         &self,
         node: &'n Value,
         facts: Facts,
-        since: OffsetDateTime,
+        (since, card_since): (OffsetDateTime, OffsetDateTime),
         project: &str,
         board: &BoardRead,
     ) -> Result<Option<(Facts, Option<&'n Value>)>> {
@@ -311,17 +378,13 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             "intake membership is incomplete"
         );
         let member = members_on_board.first().copied();
-        let since_at = |value: &Value| {
-            value
-                .as_str()
-                .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
-                .is_some_and(|at| at >= since)
-        };
-        let reopened = since_at(&node["timelineItems"]["nodes"][0]["createdAt"]);
+        let since_at = |value: &Value| at_or_after(value, card_since);
+        let reopened_at = &node["timelineItems"]["nodes"][0]["createdAt"];
+        let reopened = since_at(reopened_at);
         let enrolled = match (member, board.items.get(&key(&facts.issue))) {
             // Only new or reopened issues: an update to an older one, or
             // to one whose card someone removed, does not enroll it.
-            (None, None) => facts.created >= since || reopened,
+            (None, None) => facts.created >= since || at_or_after(reopened_at, since),
             // Only the bot's own card added since the watermark, which a
             // failed write retains, is an interrupted enrollment: a Status
             // cleared by hand, or on an older card, is left alone.

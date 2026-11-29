@@ -102,6 +102,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         "authored",
         "openPrCap",
         "overlapRecoveryHours",
+        "intakeLookbackDays",
         "triageFollowUpDays",
         "triageReplans",
         "replanAfterDays",

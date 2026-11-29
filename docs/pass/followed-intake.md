@@ -42,6 +42,30 @@ boundary reports timestamp overflow for a person instead of silently skipping
 issues. Preview writes nothing and advances no
 watermarks. Losing state repeats discovery, not recorded triage dispatches.
 
+`intakeLookbackDays: N` (3 to 365, off by default, needs `issueIntake`)
+backfills open issues that predate intake. The first listing of a
+`workRepositories` member without a saved watermark looks back N days instead
+of two, so the issues created since then are enrolled as above; followed-only
+repositories keep two days, and a saved watermark is never moved back. The
+concrete risks are a backfill taking most of `--max-writes` from the later
+stages, and pushing the board past the 2,000 open issues every pass reads.
+So a pass adds at most 10 backfilled issues (in a work repository, created
+and not reopened in the last two days or since the watermark), up to 30 writes;
+the next one stops the repository with an `intake warning: repo: ...;
+watermark retained` line, as an exhausted cap does, and its newer issues wait
+until the backfill catches up, a few issues per pass, since cards already
+added are skipped. Once the board has 1,000 open issues a backfilled issue is
+skipped with an `intake warning: repo#n: ...; skipped` line and the watermark
+passes it, so that no repository waits for the board to shrink; it needs
+adding by hand. While the option is set, these limits also apply to a work
+repository whose saved watermark fell more than two days behind. The lookback
+only finds missing issues: a card already on the board is judged from the last
+two days or the watermark, whichever is later, so that a long lookback cannot
+reset a Status set since; an older reopening of a Done card, or an older
+interrupted enrollment, is left for the operator. Issues created before the
+lookback, and closed ones, are not enrolled. Backfilled issues opened by the
+operator or the bot enter scheduling as below.
+
 In work repositories, enrolled issues opened by the operator or the bot enter
 normal scheduling, even outside the `triage.scope: epics` scope. Issues opened
 by anyone else are enrolled for the operator to see but stay visitors, never
@@ -57,5 +81,6 @@ Followed repositories outside `workRepositories` can be enrolled, but this does
 not grant permission to start work there.
 
 Caller activation: in `cgwalters-forge/tracker`, `.github/pass.json`, set
-`issueIntake` to `true` after updating the agent-board revision. No deployed
-configuration is changed here.
+`issueIntake` to `true` after updating the agent-board revision, and
+`intakeLookbackDays` to backfill on its first pass. No deployed configuration
+is changed here.

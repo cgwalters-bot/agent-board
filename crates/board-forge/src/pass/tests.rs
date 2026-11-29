@@ -13,6 +13,11 @@ const BOARD: &str = include_str!("../../../../fixtures/pass/board-2026-10-23.jso
 /// Move an existing unplanned issue out of the project and into the next
 /// incremental repository listing. Its existing comment fixture is unchanged.
 fn intake_fixture() -> Replay {
+    intake_fixture_since(2)
+}
+
+/// [`intake_fixture`] for a first listing that looks back `days`.
+fn intake_fixture_since(days: i64) -> Replay {
     let mut replay = without_epics(replay());
     let mut fresh = Value::Null;
     for entry in &mut replay.requests {
@@ -34,7 +39,7 @@ fn intake_fixture() -> Replay {
     fresh["updatedAt"] = fresh["createdAt"].clone();
     fresh["projectItems"] = json!({"nodes":[],"pageInfo":{"hasNextPage":false}});
     let variables = json!({"owner":"cgwalters-forge","name":"tracker",
-        "since": (replay.now - time::Duration::days(2)).format(&Rfc3339).unwrap()});
+        "since": (replay.now - time::Duration::days(days)).format(&Rfc3339).unwrap()});
     replay.requests.push(json!({"request":graphql_key(&intake::query(false), &variables),
         "answer":{"data":{"repository":{"issues":{"nodes":[fresh],"pageInfo":{"hasNextPage":false}}}}}}));
     for path in ["events?per_page=100", "pulls?state=open&per_page=100"] {
@@ -231,6 +236,150 @@ fn issue_intake_state_round_trips_and_rejects_bad_watermarks() {
     }
 }
 
+/// `intakeLookbackDays` widens only a work repository's first listing, adds
+/// at most ten older issues a pass, retaining the watermark for the rest, and
+/// none to a board with 1,000 open issues; reopened issues are not backfill.
+#[test]
+fn issue_intake_lookback_backfills_work_repositories_in_bounded_steps() {
+    let cfg = |work: &str| {
+        config(
+            json!({"issueIntake":true,"intakeLookbackDays":30,"state":"state.json",
+            "triage":{},"follow":["cgwalters-forge/tracker"],"workRepositories":[work],
+            "pr":{"fixPools":["claude"]}}),
+        )
+    };
+    let limit = "intake warning: cgwalters-forge/tracker: intake backfill limit of 10";
+    let full = "intake warning: cgwalters-forge/tracker#459: backfill stops at 1000";
+    let tracker = "cgwalters-forge/tracker";
+    // (case, work repository, listing lookback, older issues listed, when
+    // reopened, open issues on the board, summary, warning)
+    for (name, work, days, older, reopened, on_board, summary, warning) in [
+        (
+            "work repository",
+            tracker,
+            30,
+            1,
+            None,
+            0,
+            "intake: 1 new issue(s) (cgwalters-forge/tracker#459)",
+            None,
+        ),
+        (
+            "past the pass's backfill",
+            tracker,
+            30,
+            11,
+            None,
+            0,
+            "intake: 10 new issue(s)",
+            Some(limit),
+        ),
+        (
+            "reopened",
+            tracker,
+            30,
+            11,
+            Some(time::Duration::hours(1)),
+            0,
+            "intake: 11 new issue(s)",
+            None,
+        ),
+        (
+            "reopened before the default window",
+            tracker,
+            30,
+            11,
+            Some(time::Duration::days(5)),
+            0,
+            "intake: 10 new issue(s)",
+            Some(limit),
+        ),
+        (
+            "full board",
+            tracker,
+            30,
+            1,
+            None,
+            1000,
+            "intake: 0 new issue(s)",
+            Some(full),
+        ),
+        (
+            "followed only",
+            "cgwalters-forge/other",
+            2,
+            1,
+            None,
+            0,
+            "intake: 0 new issue(s)",
+            None,
+        ),
+    ] {
+        let mut fixture = intake_fixture_since(days);
+        let at = |age: time::Duration| (fixture.now - age).format(&Rfc3339).unwrap();
+        let created = at(time::Duration::days(10));
+        let listing = fixture
+            .requests
+            .iter_mut()
+            .find(|e| e["request"]["graphql"] == fnv(&intake::query(false)))
+            .unwrap();
+        let nodes = listing["answer"]["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        let mut issue = nodes[0].clone();
+        issue["createdAt"] = json!(created);
+        // Visitors' issues, so that only intake reads them.
+        issue["author"]["login"] = json!("visitor");
+        if let Some(age) = reopened {
+            issue["timelineItems"] = json!({"nodes":[{"createdAt":at(age)}]});
+        }
+        let numbered = |n: usize, base: usize| {
+            let mut issue = issue.clone();
+            if n > 0 || base > 0 {
+                issue["number"] = json!(base + n);
+                issue["id"] = json!(format!("issue-{}", base + n));
+            }
+            issue
+        };
+        *nodes = (0..older).map(|n| numbered(n, 0)).collect();
+        // Open visitors' issues, already on the board.
+        let cards: Vec<_> = (0..on_board)
+            .map(|n| json!({"content":numbered(n, 20_000),"priority":null,"status":{"name":"Todo"},"why":null}))
+            .collect();
+        for entry in &mut fixture.requests {
+            if let Some(nodes) =
+                entry["answer"].pointer_mut("/data/repositoryOwner/projectV2/items/nodes")
+            {
+                *nodes = json!(cards);
+            }
+        }
+        let report = preview(&cfg(work), &fixture);
+        assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+        assert!(
+            report.lines.iter().any(|l| l.starts_with(summary)),
+            "{name}: {:#?}",
+            report.lines
+        );
+        for line in [limit, full] {
+            assert_eq!(
+                report.lines.iter().any(|l| l.starts_with(line)),
+                warning == Some(line),
+                "{name}: {:#?}",
+                report.lines
+            );
+        }
+    }
+    for (days, ok) in [(0, false), (2, false), (3, true), (365, true), (366, false)] {
+        let mut settings: Value = serde_json::from_str(CONFIG).unwrap();
+        settings["intakeLookbackDays"] = json!(days);
+        settings["state"] = json!("state.json");
+        assert!(Config::parse(&settings.to_string()).is_err(), "{days}");
+        settings["issueIntake"] = json!(true);
+        let parsed = Config::parse(&settings.to_string());
+        assert_eq!(parsed.is_ok(), ok, "{days}: {parsed:?}");
+    }
+}
+
 /// Extend the existing applying forge with checked project-field receipts.
 struct IntakeForge {
     forge: Forge,
@@ -360,18 +509,40 @@ fn issue_intake_apply_counts_writes_and_retains_failed_enrollments() {
 
 #[test]
 fn issue_intake_initial_priority_repair_and_reopen() {
-    let cfg = config(json!({"issueIntake":true,"state":"state.json","triage":{},
-        "follow":["cgwalters-forge/tracker"],"workRepositories":["cgwalters-forge/tracker"],"pr":{"fixPools":["claude"]}}));
-    let (fresh, old) = (time::Duration::hours(1), time::Duration::days(30));
-    // (case, issue age, card creator and age, card Status, last reopened, writes)
+    let cfg = |lookback: Option<u16>| {
+        let mut settings = json!({"issueIntake":true,"state":"state.json","triage":{},
+            "follow":["cgwalters-forge/tracker"],"workRepositories":["cgwalters-forge/tracker"],
+            "pr":{"fixPools":["claude"]}});
+        if let Some(days) = lookback {
+            settings["intakeLookbackDays"] = json!(days);
+        }
+        config(settings)
+    };
+    let (fresh, mid, old) = (
+        time::Duration::hours(1),
+        time::Duration::days(10),
+        time::Duration::days(30),
+    );
+    // (case, intakeLookbackDays, issue age, card creator and age, card
+    // Status, last reopened, writes)
     let bot = "cgwalters-bot";
     let done = || json!({"name":"Done"});
-    for (name, created, card, status, reopened, expected) in [
-        ("new", fresh, None, Value::Null, None, 3),
-        ("old, only updated", old, None, Value::Null, None, 0),
-        ("old, reopened", old, None, Value::Null, Some(fresh), 3),
+    let lookback = Some(20);
+    for (name, days, created, card, status, reopened, expected) in [
+        ("new", None, fresh, None, Value::Null, None, 3),
+        ("old, only updated", None, old, None, Value::Null, None, 0),
+        (
+            "old, reopened",
+            None,
+            old,
+            None,
+            Value::Null,
+            Some(fresh),
+            3,
+        ),
         (
             "interrupted",
+            None,
             fresh,
             Some((bot, fresh)),
             Value::Null,
@@ -380,6 +551,7 @@ fn issue_intake_initial_priority_repair_and_reopen() {
         ),
         (
             "cleared by hand",
+            None,
             old,
             Some((bot, old)),
             Value::Null,
@@ -388,6 +560,7 @@ fn issue_intake_initial_priority_repair_and_reopen() {
         ),
         (
             "another's card",
+            None,
             fresh,
             Some(("operator", fresh)),
             Value::Null,
@@ -396,15 +569,25 @@ fn issue_intake_initial_priority_repair_and_reopen() {
         ),
         (
             "reopened",
+            None,
             old,
             Some(("operator", old)),
             done(),
             Some(fresh),
             1,
         ),
-        ("done earlier", old, Some((bot, old)), done(), Some(old), 0),
+        (
+            "done earlier",
+            None,
+            old,
+            Some((bot, old)),
+            done(),
+            Some(old),
+            0,
+        ),
         (
             "done, never reopened",
+            None,
             fresh,
             Some((bot, fresh)),
             done(),
@@ -413,15 +596,56 @@ fn issue_intake_initial_priority_repair_and_reopen() {
         ),
         (
             "in progress",
+            None,
             fresh,
             Some((bot, fresh)),
             json!({"name":"In Progress"}),
             Some(fresh),
             0,
         ),
+        // The lookback finds missing issues, but leaves existing cards to
+        // the default window.
+        ("backfilled", lookback, mid, None, Value::Null, None, 3),
+        (
+            "backfill, reopened and since done",
+            lookback,
+            old,
+            Some(("operator", old)),
+            done(),
+            Some(mid),
+            0,
+        ),
+        (
+            "backfill, reopened",
+            lookback,
+            old,
+            Some(("operator", old)),
+            done(),
+            Some(fresh),
+            1,
+        ),
+        (
+            "backfill, cleared by hand",
+            lookback,
+            mid,
+            Some((bot, mid)),
+            Value::Null,
+            None,
+            0,
+        ),
+        (
+            "backfill, interrupted",
+            lookback,
+            mid,
+            Some((bot, fresh)),
+            Value::Null,
+            None,
+            1,
+        ),
     ] {
+        let cfg = cfg(days);
         let mut forge = Forge::new(None, false);
-        forge.replay = intake_fixture();
+        forge.replay = intake_fixture_since(days.map_or(2, i64::from));
         let now = forge.replay.now;
         let at = |age: time::Duration| (now - age).format(&Rfc3339).unwrap();
         let project = forge
