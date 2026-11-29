@@ -62,6 +62,9 @@ pub struct Pass {
     /// Only check --config and --fix-bounds as a pass would, and exit. Explicit repository lists need no token or forge reads; organization entries need GH_TOKEN to resolve their bounded listing before policy validation. For a caller's pull request CI, so a configuration the pass refuses fails review instead of every pass after merge.
     #[arg(long, conflicts_with_all = ["apply", "replay", "record"])]
     pub check_config: bool,
+    /// Where the pass fails, write its outcome (docs/pass/outcome.md) to FILE, which must not exist yet: its run, mode, result and confirmed starts as an agent-board/passes/v1 document. Writes nothing to the forge. GitHub live passes only.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["check_config", "record", "replay"])]
+    pub passes_out: Option<PathBuf>,
     /// Show repository resolution details as well as counts.
     #[arg(long)]
     pub verbose: bool,
@@ -83,6 +86,30 @@ fn check_cache_path(
     config: &Config,
     bounds: &[PathBuf],
 ) -> Result<()> {
+    ensure!(
+        config.forgejo_board().is_none(),
+        "unsupported_capability: --cache: GitHub-only"
+    );
+    config
+        .state
+        .as_deref()
+        .context("--cache requires a state path in the pass config")?;
+    check_output_path("--cache", cache, config_path, config, bounds, &[], false)
+}
+
+/// Do not let the file `option` writes replace or alias another pass input
+/// or output, `others` included: the pass's own files, and their SQLite
+/// companions, which would make the store look damaged and be rebuilt.
+/// With `fold_case`, also refuse paths that differ only in ASCII case.
+fn check_output_path(
+    option: &str,
+    output: &Path,
+    config_path: &Path,
+    config: &Config,
+    bounds: &[PathBuf],
+    others: &[&Path],
+    fold_case: bool,
+) -> Result<()> {
     #[cfg(unix)]
     fn same_file(left: &Path, right: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
@@ -97,13 +124,13 @@ fn check_cache_path(
         false // Existing paths are compared after canonicalization below.
     }
 
-    fn destination(path: &Path) -> Result<PathBuf> {
+    fn destination(option: &str, path: &Path) -> Result<PathBuf> {
         // Writing through a dangling link can create an alias that
         // canonicalize cannot resolve before the pass writes.
         if let Ok(metadata) = std::fs::symlink_metadata(path) {
             ensure!(
                 !metadata.is_symlink(),
-                "--cache and other pass file paths must not be symlinks: {}",
+                "{option} and other pass file paths must not be symlinks: {}",
                 path.display()
             );
         }
@@ -120,22 +147,14 @@ fn check_cache_path(
             .unwrap_or(std::path::absolute(parent)?)
             .join(name))
     }
-    ensure!(
-        config.forgejo_board().is_none(),
-        "unsupported_capability: --cache: GitHub-only"
-    );
-    let state = config
-        .state
-        .as_deref()
-        .context("--cache requires a state path in the pass config")?;
-    let cache = destination(cache)?;
+    let output = destination(option, output)?;
     let store = config.store.as_deref().map(Path::new);
     let companions = store.map(board_forge::store::companion_paths);
     // The pass never writes the configuration, so a link to it may resolve.
     let config_path = config_path.canonicalize().unwrap_or(config_path.into());
     for path in [
         Some(config_path.as_path()),
-        Some(Path::new(state)),
+        config.state.as_deref().map(Path::new),
         store,
         config.living_status.as_deref().map(Path::new),
     ]
@@ -143,18 +162,29 @@ fn check_cache_path(
     .flatten()
     .chain(bounds.iter().map(PathBuf::as_path))
     .chain(companions.iter().flatten().map(PathBuf::as_path))
+    .chain(others.iter().copied())
     {
+        // Before either file exists, identity cannot reveal an alias through
+        // case folding, so refuse spellings that differ only in ASCII case.
+        let other = destination(option, path)?;
+        let alias = if fold_case {
+            output
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&other.to_string_lossy())
+        } else {
+            output == other
+        };
         ensure!(
-            cache != destination(path)? && !same_file(&cache, path),
-            "--cache must differ from {}",
+            !alias && !same_file(&output, path),
+            "{option} must differ from {}",
             path.display()
         );
     }
     // Before either spelling exists, file identity cannot reveal an alias
     // through case folding or another mount of the store's directory.
     ensure!(
-        store.is_none() || !board_forge::store::has_companion_suffix(&cache),
-        "--cache must not use a SQLite companion suffix when store is configured"
+        store.is_none() || !board_forge::store::has_companion_suffix(&output),
+        "{option} must not use a SQLite companion suffix when store is configured"
     );
     Ok(())
 }
@@ -319,6 +349,41 @@ fn own_run() -> Result<PassRun> {
     Ok(PassRun { repository, id })
 }
 
+/// `GITHUB_RUN_ATTEMPT`, where it names one.
+fn run_attempt() -> Option<u64> {
+    std::env::var("GITHUB_RUN_ATTEMPT").ok()?.parse().ok()
+}
+
+/// Refuse `path` for --passes-out where anything, a link included, is
+/// there before the pass, so a file left from an earlier pass is never
+/// taken for this one's outcome.
+fn check_absent(path: &Path) -> Result<()> {
+    ensure!(
+        std::fs::symlink_metadata(path).is_err(),
+        "--passes-out must name a file that does not exist yet: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+/// Write `value` to `path` as a new file: never over the pass's state,
+/// store, configuration or any other file, whatever path it is given.
+/// Owner-only, since the record names private repositories' issues and runs.
+fn write_new(path: &Path, value: &serde_json::Value) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("create new file {}", path.display()))?;
+    file.write_all(&serde_json::to_vec(value)?)
+        .with_context(|| format!("write {}", path.display()))
+}
+
 /// Forgejo exports its own Actions variables and GitHub-compatible aliases.
 /// Check the server before reading credentials: an environment from another
 /// instance must not serialize against the wrong pass workflow.
@@ -400,6 +465,19 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
     if let Some(cache) = &args.cache {
         check_cache_path(cache, path, &config, &bounds)?;
     }
+    if let (Some(out), None) = (&args.passes_out, config.forgejo_board()) {
+        check_absent(out)?;
+        let cache = args.cache.as_deref();
+        check_output_path(
+            "--passes-out",
+            out,
+            path,
+            &config,
+            &bounds,
+            cache.as_slice(),
+            true,
+        )?;
+    }
     if let Some(board) = config.forgejo_board() {
         // Stop unsupported operations before opening files or looking up any
         // credentials, including the GitHub apply/record/replay paths below.
@@ -423,6 +501,11 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                 args.seed.is_some(),
                 "--seed",
                 "the pass shuffle is GitHub-only",
+            ),
+            (
+                args.passes_out.is_some(),
+                "--passes-out",
+                "the pass outcome is GitHub-only",
             ),
         ] {
             ensure!(!supplied, "unsupported_capability: {option}: {reason}");
@@ -576,7 +659,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                     let dispatcher = Client::from_var("DISPATCH_TOKEN")
                         .map(|dispatcher| dispatcher.retry_within(deadline));
                     let dispatcher = dispatcher.as_ref().unwrap_or(&client);
-                    let mut report = runtime.block_on(pass::run_with_response_cache(
+                    let ran = runtime.block_on(pass::run_with_response_cache(
                         &client,
                         dispatcher,
                         &config,
@@ -584,47 +667,70 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                         (mode, limits),
                         now,
                         args.cache.as_ref().map(|_| cache_bytes),
-                    ))?;
-                    let mut cache = None;
-                    if let (true, Some(state_path), Some(public)) =
-                        (args.apply, &config.state, public)
-                    {
-                        save_public_state(state_path, public, &report)?;
-                    } else if let (true, Some(state_path), Some(state)) =
-                        (args.apply, &config.state, &mut report.state)
-                    {
-                        cache = args.cache.as_ref().and_then(|_| ResponseCache::take(state));
-                        let bytes = serde_json::to_vec(&state.to_json())?;
-                        ensure!(
-                            bytes.len() as u64 <= pass::STATE_BYTES,
-                            "pass state exceeds {} bytes",
-                            pass::STATE_BYTES
-                        );
-                        std::fs::write(state_path, bytes)
-                            .with_context(|| format!("write {state_path}"))?;
-                    }
-                    let stored = match (args.apply, &config.store) {
-                        (true, Some(path)) => save_store(path, &report, now),
-                        _ => true,
-                    };
-                    if let (Some(cache_path), Some(cache)) = (&args.cache, cache) {
-                        // The files could not be compared by identity until
-                        // state and store existed (e.g. case-folded aliases),
-                        // so skip the write if the store was not saved.
-                        let saved = if stored {
-                            check_cache_path(cache_path, path, &config, &bounds)
-                                .and_then(|()| cache.save(cache_path))
-                        } else {
-                            Err(anyhow::anyhow!("the store was not saved"))
-                        };
-                        if let Err(error) = saved {
-                            eprintln!(
-                                "warning: could not save pass response cache {}: {error:#}",
-                                cache_path.display()
+                    ));
+                    let outcome = args.passes_out.as_ref().and_then(|out| {
+                        let document = pass::outcome::document(
+                            mode,
+                            run_attempt(),
+                            (now, time::OffsetDateTime::now_utc()),
+                            ran.as_ref().ok(),
+                        )?;
+                        Some((out, document))
+                    });
+                    let saved = ran.and_then(|mut report| {
+                        let mut cache = None;
+                        if let (true, Some(state_path), Some(public)) =
+                            (args.apply, &config.state, public)
+                        {
+                            save_public_state(state_path, public, &report)?;
+                        } else if let (true, Some(state_path), Some(state)) =
+                            (args.apply, &config.state, &mut report.state)
+                        {
+                            cache = args.cache.as_ref().and_then(|_| ResponseCache::take(state));
+                            let bytes = serde_json::to_vec(&state.to_json())?;
+                            ensure!(
+                                bytes.len() as u64 <= pass::STATE_BYTES,
+                                "pass state exceeds {} bytes",
+                                pass::STATE_BYTES
                             );
+                            std::fs::write(state_path, bytes)
+                                .with_context(|| format!("write {state_path}"))?;
                         }
+                        let stored = match (args.apply, &config.store) {
+                            (true, Some(path)) => save_store(path, &report, now),
+                            _ => true,
+                        };
+                        if let (Some(cache_path), Some(cache)) = (&args.cache, cache) {
+                            // The files could not be compared by identity until
+                            // state and store existed (e.g. case-folded aliases),
+                            // so skip the write if the store was not saved.
+                            let saved = if stored {
+                                check_cache_path(cache_path, path, &config, &bounds)
+                                    .and_then(|()| cache.save(cache_path))
+                            } else {
+                                Err(anyhow::anyhow!("the store was not saved"))
+                            };
+                            if let Err(error) = saved {
+                                eprintln!(
+                                    "warning: could not save pass response cache {}: {error:#}",
+                                    cache_path.display()
+                                );
+                            }
+                        }
+                        Ok(report)
+                    });
+                    // Last, once every file the pass writes exists: an alias
+                    // of one that no path check could see before it existed
+                    // (e.g. case folding) then makes the new file's creation
+                    // fail instead of a later write replacing the outcome.
+                    // Only a failed pass has an outcome, and the command fails
+                    // with it, so a write error only warns.
+                    if let Some((out, document)) = outcome
+                        && let Err(error) = write_new(out, &document)
+                    {
+                        eprintln!("warning: pass outcome not written: {error:#}");
                     }
-                    report
+                    saved?
                 }
             }
         }
@@ -928,14 +1034,65 @@ mod next_tests {
     }
 
     #[test]
-    fn cache_cannot_alias_sqlite_companions() {
+    fn pass_outcome_never_replaces_a_file() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-board-passes-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("passes.json");
+        let _ = std::fs::remove_file(&path);
+        check_absent(&path).unwrap();
+        let value = serde_json::json!({"schema": pass::outcome::SCHEMA});
+        write_new(&path, &value).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, value);
+        let error = write_new(&path, &serde_json::json!({})).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("create new file"),
+            "{error:#}"
+        );
+        let error = check_absent(&path).unwrap_err();
+        assert!(error.to_string().contains("does not exist yet"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), value.to_string().as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            // Not through a link, even one to a file not yet there.
+            let link = dir.join("link.json");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(dir.join("absent.json"), &link).unwrap();
+            assert!(check_absent(&link).is_err());
+            assert!(write_new(&link, &value).is_err());
+            assert!(!dir.join("absent.json").exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn outputs_cannot_alias_pass_files_or_sqlite_companions() {
         let config_path = Path::new("config.json");
         let mut config =
             Config::parse_sources(include_str!("../../../fixtures/pass/config.json")).unwrap();
         config.state = Some("state.json".into());
         config.store = Some("pass.db".into());
+        config.living_status = Some("status.json".into());
 
         check_cache_path(Path::new("responses.json"), config_path, &config, &[]).unwrap();
+        let cache = Path::new("responses.json");
+        let passes_out = |path: &str| {
+            check_output_path(
+                "--passes-out",
+                Path::new(path),
+                config_path,
+                &config,
+                &[],
+                &[cache],
+                true,
+            )
+        };
+        passes_out("passes.json").unwrap();
         for path in ["pass.db-journal", "pass.db-wal", "pass.db-shm"] {
             let error = check_cache_path(Path::new(path), config_path, &config, &[]).unwrap_err();
             assert_eq!(
@@ -943,6 +1100,41 @@ mod next_tests {
                 format!("--cache must differ from {path}")
             );
         }
+        for path in [
+            "pass.db-journal",
+            "pass.db-wal",
+            "pass.db-shm",
+            "pass.db",
+            "state.json",
+            "config.json",
+            "responses.json",
+        ] {
+            let error = passes_out(path).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("--passes-out must differ from {path}")
+            );
+        }
+        // Neither file exists, so only the spelling can show a case-folded
+        // alias, which the pass may later write over (or the reverse).
+        for (path, other) in [
+            ("State.json", "state.json"),
+            ("PASS.DB", "pass.db"),
+            ("Status.JSON", "status.json"),
+            ("Responses.json", "responses.json"),
+        ] {
+            let error = passes_out(path).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("--passes-out must differ from {other}")
+            );
+        }
+        // Another stem's companion may alias the store's through case folding.
+        let error = passes_out("other.DB-WAL").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "--passes-out must not use a SQLite companion suffix when store is configured"
+        );
     }
 
     #[test]

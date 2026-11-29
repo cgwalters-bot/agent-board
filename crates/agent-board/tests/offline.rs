@@ -661,6 +661,47 @@ fn rest_root_attribution_is_opt_in_and_replay_only() {
 }
 
 #[test]
+fn pass_outcome_is_live_only() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let out = std::env::temp_dir().join(format!("agent-board-outcome-{}.json", std::process::id()));
+    let config = ["--config", "fixtures/pass/config.json"];
+    for other in [
+        &["--replay", "fixtures/pass/board-2026-10-23.json"][..],
+        &["--record", "unused.json"],
+        &["--check-config"],
+    ] {
+        let run = command()
+            .arg("pass")
+            .args(config)
+            .args(other)
+            .arg("--passes-out")
+            .arg(&out)
+            .current_dir(root)
+            .assert()
+            .code(1);
+        let stderr = String::from_utf8_lossy(&run.get_output().stderr);
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+        assert!(!out.exists());
+    }
+    // A file already there is refused before any token is read.
+    std::fs::write(&out, "earlier").unwrap();
+    let run = command()
+        .arg("pass")
+        .args(config)
+        .arg("--passes-out")
+        .arg(&out)
+        .current_dir(root)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .assert()
+        .code(1);
+    let stderr = String::from_utf8_lossy(&run.get_output().stderr);
+    assert!(stderr.contains("does not exist yet"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "earlier");
+    std::fs::remove_file(&out).unwrap();
+}
+
+#[test]
 fn decisions_cli_configuration_table() {
     let dir = std::env::temp_dir().join(format!("agent-board-decisions-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

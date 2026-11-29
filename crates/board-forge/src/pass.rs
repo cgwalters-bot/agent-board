@@ -4702,6 +4702,9 @@ pub struct Report {
     pub records: RefCell<crate::store::Records>,
     /// Confirmed effects only, independently of the step caps.
     pub effects: Effects,
+    /// The confirmed starts whose dispatch named their run, for
+    /// [`outcome::document`].
+    started: Vec<view::Run>,
     /// Previewed starts, never included in confirmed effects or daily totals.
     pub planned_starts: BTreeMap<String, u64>,
     pub lines: Vec<String>,
@@ -5159,6 +5162,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         report.lines.push(root.line());
     }
     report.effects = bounds.effects.borrow().clone();
+    report.started = bounds.started.borrow().clone();
     if let Some(store) = bounds.living.borrow().as_ref() {
         report
             .lines
@@ -11796,6 +11800,7 @@ pub mod midstream;
 pub mod mix;
 pub mod needs;
 pub mod next;
+pub mod outcome;
 mod pat;
 pub(crate) mod pressure;
 pub mod promote;

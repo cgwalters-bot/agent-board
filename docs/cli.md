@@ -827,6 +827,7 @@ Options:
 - `--attribute-rest-root`: During GitHub replay, count charged REST root reads by normalized path and repeated successful decision metadata reads
 - `--record <FILE>`: Preview live, and save every read and its answer to FILE as a replay fixture
 - `--check-config`: Only check --config and --fix-bounds as a pass would, and exit. Explicit repository lists need no token or forge reads; organization entries need GH_TOKEN to resolve their bounded listing before policy validation. For a caller's pull request CI, so a configuration the pass refuses fails review instead of every pass after merge
+- `--passes-out <FILE>`: Where the pass fails, write its outcome (docs/pass/outcome.md) to FILE, which must not exist yet: its run, mode, result and confirmed starts as an agent-board/passes/v1 document. Writes nothing to the forge. GitHub live passes only
 - `--verbose`: Show repository resolution details as well as counts
 
 ## agent-board pass next
