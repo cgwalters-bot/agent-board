@@ -1,4 +1,4 @@
-//! Stage 5 of a pass (docs/pass.md#order-and-effects): every board item's
+//! Stage 5 of a pass (docs/pass/order.md#order-and-effects): every board item's
 //! Status derived from live facts and written where it differs.
 //!
 //! The rules are [`board_core::derive_status`], which the poll's

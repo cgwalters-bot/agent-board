@@ -45,7 +45,7 @@ start of a line, holding one JSON object:
 | `effort` | no | Only `"heavy"`: request the selected pool's optional heavy model; omit for the existing default model. Null, empty, `"default"` and other values are refused |
 | `brief` | yes | The task, at most 16,000 characters; the run gets it after the kind's profile |
 | `stacks_on` | no | Another issue number in `repo` whose pull request this implement run builds on ([stacking](#stacking)) |
-| `past_cap` | no | Why this implement plan starts although its repository is at the pass's [`openPrCap`](pass.md#repository-pr-backpressure): one line of at most 200 characters, which the start line records |
+| `past_cap` | no | Why this implement plan starts although its repository is at the pass's [`openPrCap`](pass/pr-backpressure.md#repository-pr-backpressure): one line of at most 200 characters, which the start line records |
 | `ci_repair` | no | Only `true`: this implement plan repairs its repository's red CI, and with the pass's `ciRepair` starts only under that repository's one [CI repair claim](#ci-repair-claims). Not with `target_repo` or `stacks_on` |
 
 Every field but `schema`, `past_cap` and `ci_repair` maps onto one input of the caller's dispatch workflow
@@ -60,7 +60,7 @@ set them. One plan per comment; a comment with two is refused.
 If stacked or sibling repairs would each leave CI red on causes another repair
 fixes, use one plan for the verified causes of the same incident. Callers can
 put this policy in the file selected by the GitHub pass's
-[`guidance` mapping](pass.md#repository-guidance) for the repository holding
+[`guidance` mapping](pass/repository-guidance.md#repository-guidance) for the repository holding
 the tracking issue or epic. For example:
 
 > For a CI incident in the work repository that the current issue or epic
@@ -86,7 +86,7 @@ starts only under its repository's one claim: the ref
 `refs/agent-board/ci-repairs/HEX` in the private `dispatchRepo`, HEX the
 lowercase `OWNER/REPO` in hexadecimal. Its commit message is
 `{"repo", "item", "pull", "taken_at", "expires_at"}`. It is written as a
-[lease](pass.md#leases) is: created where GitHub refuses an existing ref, or
+[lease](pass/leases.md#leases) is: created where GitHub refuses an existing ref, or
 moved by a fast forward from the commit read. Of two starts that read the
 claim free, at most one takes it.
 
@@ -251,7 +251,7 @@ run that has ended does not start its plan again. A `triage` plan is not
 checked for [overlap](#overlap), [stacked](#stacking) or
 [batched](#batching), as its run changes no files. A `triage` plan targeting an
 issue other than the one it is on, and a `research` or `session` plan, stay manual dispatches
-unless [`researchPlans`](pass.md#one-configuration-file) or
+unless [`researchPlans`](pass/configuration.md#one-configuration-file) or
 [`sessionPlans`](sessions.md) is set: the pass would not follow up either run's output.
 Even then a `session` plan starts only as the operator's own, written and last
 edited by them: a run over a whole repository is never an agent's to start.
@@ -274,13 +274,13 @@ writer wrote it and no one else edited it since, as for a plan. Dispatch posts
 that plan as the token's own comment and then starts exactly it by the
 protocol above: the same record, read back and edited, and the same overlap
 and collaborator checks. A later pass sees a recorded plan and does not start
-the issue again; the [state store](pass.md#the-state-store) indexes the record
+the issue again; the [state store](pass/state-store.md#the-state-store) indexes the record
 when a pass reads it, as any other.
 
 It refuses an issue with a writer's plan (dispatch that without `--kind`) or
 any writer's dispatch record. The threat is a start outside the pass skipping
 its WIP limit and pacing, so `--config`, the pass configuration, must have
-[`leases`](pass.md#leases) on and name `--caller` and `--workflow` as its
+[`leases`](pass/leases.md#leases) on and name `--caller` and `--workflow` as its
 `dispatchRepo` and `dispatchWorkflow`, and `--pool` must be one of its pools:
 the send takes a lease, with `GH_TOKEN`, as the pass's own starts do. Where
 the lease is refused, or the run waits on overlap, nothing is sent: the

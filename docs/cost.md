@@ -6,7 +6,7 @@ For daily report usage, prerequisites and worked examples, run
 `agent-board cost --help` or read the [generated CLI reference](cli.md#agent-board-cost).
 This page describes the accounting and publication contracts for
 `agent-board/cost-day/v1` ([schema](cost-day.schema.json)). Unlike the
-[budget tree](pass.md#budget-tree), it counts every run with an agentic-job
+[budget tree](pass/budget.md#budget-tree), it counts every run with an agentic-job
 artifact, including reviews, which aren't board items: a review's is named
 `agent-run`, a dispatched run's `dispatch-KIND-agent-run`, for each kind
 the shared agentic-job workflow (`cgwalters-agentic-job.yml` in

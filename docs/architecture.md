@@ -28,7 +28,7 @@ the decisions both follow. Where an older page disagrees, this one wins.
 same facts give the same decisions. One pass refreshes usage, follows pull
 requests (the standalone `poll` becomes this stage of pass rather than a
 separate command), plans epics, derives Status and schedules new work (see
-[what is built](pass.md#what-is-built)).
+[what is built](pass/built.md#what-is-built)).
 
 The supervisor is an agent that answers "is the system working?". It audits
 individual pieces of work from time to time and is who the operator talks to.
@@ -237,7 +237,7 @@ live writes and retirement of fallback remain out of scope.
 
 `agent-board pass --apply` makes its own writes directly; agentic-job's
 independent check and apply is for what an agent produces. Guards and
-caps are in [order and effects](pass.md#order-and-effects).
+caps are in [order and effects](pass/order.md#order-and-effects).
 
 Why: the pass's writes follow from forge facts by fixed rules, so a second
 checker would re-derive the same answer at the cost of another moving part.
@@ -247,7 +247,7 @@ checker would re-derive the same answer at the cost of another moving part.
 Status is derived and written each pass from live facts: Done, Needs human
 and In Progress are never set by hand; Todo, Backlog and Priority are a
 person's choice, and Blocked and Backlog are holds that only Done replaces.
-The rules are pass's [stage 5](pass.md#order-and-effects). Any open pull
+The rules are pass's [stage 5](pass/order.md#order-and-effects). Any open pull
 request for an item makes it In Progress, draft or not, in any repository
 and by any author, so an upstream issue with a fork's pull request is In
 Progress; an issue a person marked Done that is still open goes back to
@@ -270,7 +270,7 @@ tracking issue. Work spanning several projects, and controller/infrastructure
 work, stays in tracker; split out project-specific issues when needed.
 
 When the source is an upstream issue, the fork issue carries exactly one
-`Upstream: #N` line ([association handling](pass.md)).
+`Upstream: #N` line ([association handling](pass/built.md)).
 The repository comes from the fork's verified parent, never issue text. A source
 PR or project task without an upstream issue does not get a fabricated association.
 An implement plan posted on the fork issue uses that fork as `repo` and the fork
@@ -813,7 +813,7 @@ again.
 
 One automatic rerun of a run that failed for an infrastructure reason is
 kept ([scheduling](pass.md#scheduling)); everything else on the
-[drop list](pass.md#drop-list) is dropped.
+[drop list](pass/drop-list.md#drop-list) is dropped.
 
 Why: an infrastructure failure says nothing about the task, so one retry is
 cheap and usually right; retrying an agent's failure spends the budget again

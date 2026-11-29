@@ -1,4 +1,4 @@
-//! The pass's machine-state store (docs/pass.md#the-state-store): a SQLite
+//! The pass's machine-state store (docs/pass/state-store.md#the-state-store): a SQLite
 //! database the caller carries between applying passes, in the Actions
 //! cache with an artifact fallback (agent-board#1052).
 //!

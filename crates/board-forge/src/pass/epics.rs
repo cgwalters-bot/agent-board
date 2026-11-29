@@ -1,4 +1,4 @@
-//! Stage 3 of a pass (docs/pass.md#epic-planning-and-recovery): each live
+//! Stage 3 of a pass (docs/pass/epics.md#epic-planning-and-recovery): each live
 //! epic's newest accepted plan applied once, an apply cut short recovered
 //! from its receipt, and at most one due epic planned by a triage run.
 //!
@@ -772,7 +772,7 @@ const OFF_BOARD: &str = "it is not on the board, so it has no Why";
 const NOT_EARLY: &str = "; not early, as its last plan had nothing to do";
 
 /// What an epic needs now, from its comments and sub-issues alone, by the
-/// rules of docs/pass.md#what-is-built.
+/// rules of docs/pass/built.md#what-is-built.
 pub(super) fn decide(i: &Inputs) -> Next {
     let writers = [i.operator, i.bot];
     let (receipts, unread) = epic_apply::receipts(i.comments, &writers);

@@ -12,7 +12,7 @@ The `needs-human` label is the only marker that the operator must act
 ([architecture](architecture.md#one-marker-for-the-operator)): the operator
 answers on the labelled item and takes the label off, or on the `question`
 issue `ask create` opens, which `ask resolve` closes and unlabels. The
-[pass](pass.md#order-and-effects) derives the Needs human status from the
+[pass](pass/order.md#order-and-effects) derives the Needs human status from the
 label, never set by hand, and holds labelled work. This replaces the decisions
 document used by `ask add` and `ask read`. With the pass's `assignHolds`
 (off by default), a stage 4 candidate waits on the operator by assignment

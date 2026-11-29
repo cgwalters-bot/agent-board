@@ -1,4 +1,4 @@
-//! Runs that never started (agent-board#440, docs/pass.md#start-failures):
+//! Runs that never started (agent-board#440, docs/pass/start-failures.md#start-failures):
 //! a run that failed before its agent session started, or whose inference
 //! token was lost mid-run (agent-board#449), says nothing of the work, so it
 //! is re-run once and then leaves its plan unspent; a run of such

@@ -119,7 +119,7 @@ spends, saves and reruns none.
 
 A stop because a completed fix or continuation run left the head unchanged
 quotes that run's checked `noop` or `missing_data` reason as a bounded,
-unverified excerpt, as [infrastructure stops](pass.md#infrastructure-stops) do,
+unverified excerpt, as [infrastructure stops](pass/infrastructure-stops.md#infrastructure-stops) do,
 whoever directed the round; a stop for another cause on that head, such as a
 broken stack, keeps its own reason alone. A plain stop puts the excerpt on its
 own line after the release instructions, and bidirectional formatting
@@ -279,7 +279,7 @@ Full shared REST reads revalidate their own ETags on every access. A 304 replace
 the body with the validated representation; a present Link replaces pagination
 metadata, while an absent Link retains it. There is no TTL or issue-`updatedAt`
 shortcut for comments, timelines, reviews, checks or relationships. GraphQL
-item reuse is [opt-in](pass.md#graphql-item-reuse-github). The existing `Kept` hold-only read deduplication is
+item reuse is [opt-in](pass/graphql-reuse.md#graphql-item-reuse-github). The existing `Kept` hold-only read deduplication is
 retained; it does not authorize starts. Explicit live poll reads bypass the
 shared cache, as do shared reads during start/recovery admission. Writes,
 including ambiguous failures and GraphQL mutations, keep REST validators: a
@@ -457,7 +457,7 @@ identity or accounting, including while its winning claim is being patched.
 A queue write after a reset records `queue_reset_from`, clearing only that
 stop's state without changing the identity a concurrent reset claim names.
 
-With the pass's [`pr.foldRounds: true`](pass.md#one-configuration-file) (off
+With the pass's [`pr.foldRounds: true`](pass/configuration.md#one-configuration-file) (off
 by default; a standalone poll's `foldRounds`), routine progress leaves one current
 comment on the thread rather than one per event (agent-board#691). Once a
 pass writes a marker over its claim, for a fix, rebase, continuation or
@@ -523,7 +523,7 @@ is a `pull_request_target` run of `--review-workflow` for that head that ran
 while the review was submitted, which keeps out the repository's other
 workflows. With the pass's `pr.reviewPools`, a `workflow_dispatch` run of it
 from the repository's default branch whose title names the pull request and
-head counts too ([pass](pass.md#reviews)); whoever can dispatch it can write
+head counts too ([pass](pass/reviews.md#reviews)); whoever can dispatch it can write
 to the repository. The pass claims each such start with the same protocol, a
 claim of `review:HEAD`, and writes its reservation over the claim before it
 dispatches, so no pass sends a head's start twice. Anyone who can push a branch to the repository (or change what the
@@ -561,7 +561,7 @@ required one does. It has been exercised against recorded responses only.
 
 ## Draft review result contract
 
-The [pass's opt-in draft route](pass.md#midstream-draft-buckets-opt-in-producer-slice-of-648)
+The [pass's opt-in draft route](pass/reviews.md#midstream-draft-buckets-opt-in-producer-slice-of-648)
 is the producer slice of #648. The result producer must submit an Actions-bot
 `APPROVED` review at the inspected head, containing exactly one JSON fence
 named `agent-board-draft-review` and the existing single gh-aw run marker.
@@ -661,7 +661,7 @@ the classifier never starts fix work to make a draft quick.
 
 A transient CI or infrastructure failure can spend the paid fix rounds on
 work the agent cannot repair, then leave the PR at `needs-human`. The pass's
-[`pr.checkReruns: true`](pass.md#reruns) (off by default; a standalone poll's `checkReruns`)
+[`pr.checkReruns: true`](pass/reruns.md#reruns) (off by default; a standalone poll's `checkReruns`)
 offers the failed Actions checks one rerun before a fix round or stop. This
 extends the existing rerun path, not a new workflow dispatch or failure classifier.
 It enables only check retries and their recovery wait, not failed agent or
@@ -736,7 +736,7 @@ pass prints `warning: OWNER/REPO was not found (404); fix its entry in the
 configuration`, decides nothing there, and goes on.
 
 The file's top level also takes the keys of the pass's
-[`pr`](pass.md) that change what the poll decides, read by the same code with
+[`pr`](pass/configuration.md) that change what the poll decides, read by the same code with
 the same names, types, defaults, bounds and meaning, so one `pr` block gives one
 policy either way: `maintainers`, `checkReruns`, `unstall`, `stackRecovery`, `directionFirst` (`operatorComments`
 and `notifications` read before the followed repositories rather than after
@@ -758,7 +758,7 @@ omitted, both stay off as before. `assignHolds` holds a stopped ready PR on
 the operator's review request ([above](#one-pass)). In a standalone poll
 `openPrCap` covers PR follow-up only: the oldest-first wait behind older
 overlapping PRs described in
-[repository PR backpressure](pass.md#repository-pr-backpressure), and a merge
+[repository PR backpressure](pass/pr-backpressure.md#repository-pr-backpressure), and a merge
 waiting behind a queued one. Its open PR read is bounded, so a repository with
 more than 1000 open PRs, or a malformed list, is an error rather than a walk. It does
 not schedule issues or hold implements, which only the pass starts, and no
@@ -1081,7 +1081,7 @@ an `own_author` from one file with a branch only another admits. The line
 names the repository where no file admits it, and otherwise the head branch.
 The pass's direction check refuses a repository that any of the files admits.
 
-With the pass's [`pr.ownerBranches: true`](pass.md#one-configuration-file) (off by
+With the pass's [`pr.ownerBranches: true`](pass/configuration.md#one-configuration-file) (off by
 default; a standalone poll's `ownerBranches`), a round is also skipped where
 agentic-job's apply step would refuse its push (agent-board#598). Apply pushes
 to a head other than the bot's own fork only where that head repository's
@@ -1101,7 +1101,7 @@ run apply would refuse, after which the pull request was labelled
 the file is the head repository's own decision, made in a commit to its
 default branch; the poll never writes it.
 
-With the pass's [`pr.ownSpaceOnly: true`](pass.md#one-configuration-file) (off
+With the pass's [`pr.ownSpaceOnly: true`](pass/configuration.md#one-configuration-file) (off
 by default; a standalone poll's `ownSpaceOnly`), the poll writes nothing in a
 followed repository outside our own space, the organization of `dispatchRepo`
 and the bot's own account (agent-board#675). The bot has no say in an upstream
@@ -1201,7 +1201,7 @@ later pass, and the base moving again means another update. Updates are not
 counted against `rebaseRounds` or any cap but `--max-writes`. As after a rebase
 round, the new head needs the review's (or the operator's) approval again
 before it merges. A `mergeAuthors` pull request that is behind is a skip, left
-to its author, unless the pass's [`pr.unstall`](pass.md#unstall) has it
+to its author, unless the pass's [`pr.unstall`](pass/reruns.md#unstall) has it
 updated the same way. Only `BEHIND` is read: a head GitHub reports with another state,
 such as `BLOCKED`, is merged as before, and a refusal is an error.
 
@@ -1225,7 +1225,7 @@ started before it, is not merged on it: that review read the change against
 the branch below, with that branch's review workflow. Nothing asks the review
 job to run again, so the bot's pull request goes to `needs-human` for the
 operator to review the head against the new base; with the pass's
-[`reruns`](pass.md#reruns), a head behind its new base is rebased onto it
+[`reruns`](pass/reruns.md#reruns), a head behind its new base is rebased onto it
 instead, and its push asks for that review.
 
 `pr.stackRecovery: true` (`stackRecovery: true` in standalone poll) detects
@@ -1538,9 +1538,9 @@ unfinished work). Its decision line reads `continue: continuing (round N): its
 checkpoint says REASON`. Continuation rounds are counted in the marker apart
 from fix rounds; `continuation.rounds` (0 to 5, default 2) caps them, past
 which, or for a malformed checkpoint, the pull request gets `needs-human`
-with the reason (the pass's [`pr.unstall`](pass.md#unstall) gives one fresh
+with the reason (the pass's [`pr.unstall`](pass/reruns.md#unstall) gives one fresh
 round on another pool first). By default a draft with no checkpoint goes to
-`needs-human`; [`readyFirstPartyDrafts`](pass.md#first-party-bot-drafts-github)
+`needs-human`; [`readyFirstPartyDrafts`](pass/bot-drafts.md#first-party-bot-drafts-github)
 instead returns eligible first-party bot drafts to normal review. With
 `pr.noMerge`, a draft is the finished state: its fix
 and rebase rounds run as for any other (a conflict is rebased without the
@@ -1639,7 +1639,7 @@ every poll:
 Supply the board with `--owner`/`--project` or `--snapshot`; it must match the
 configured project. Each poll prints a `status-preview=` plan to stderr, even
 with `poll --apply`; the poll never writes Status. The pass's Status stage
-([pass](pass.md#order-and-effects)) replaces this preview; the two share the
+([pass](pass/order.md#order-and-effects)) replaces this preview; the two share the
 rules' precedence, while the pass reads its own facts (no review request or
 linked-field rule) and also releases Done.
 `reconcile plan --config agent-board.json` uses the same rules; `--emit` lowers
@@ -1670,7 +1670,7 @@ inferred.
 `agent-board status --owner ORG --config .github/pass.json [--job-limit N]`
 summarizes GitHub organization load: hosted jobs, queued and running agent
 runs, pools against pace, merge queues, and the published needs-you count.
-It reads the trusted [pass config](pass.md#one-configuration-file) without
+It reads the trusted [pass config](pass/configuration.md#one-configuration-file) without
 applying its scheduling or write policy. It also accepts the standalone poll
 config's `pace` location; with a pass config it reads the bot's snapshot from
 `usage.repository` and `usage.issue` and uses the pass's `pace` settings.

@@ -22,10 +22,11 @@ from markdown import Extension
 from markdown.treeprocessors import Treeprocessor
 from zensical.extensions.context import ContextPreprocessor
 
-# Repository files the site renders beside docs/*.md, by staged path; the
-# staging in the Justfile's site-build and this table must agree.
+# Repository files the site renders beside docs/*.md and docs/pass/*.md, by
+# staged path; the staging in the Justfile's site-build and these must agree.
 PAGES = {"site/index.md": "index.md"}
 DOCS = "docs/"
+DOCS_SUBDIRS = ("pass/",)
 ROOT = Path(__file__).resolve().parent.parent
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 
@@ -34,8 +35,12 @@ def staged(file: str) -> str | None:
     """The staged path of a repository file the site renders, or None."""
     if file in PAGES:
         return PAGES[file]
+    if not file.startswith(DOCS):
+        return None
     name = file.removeprefix(DOCS)
-    if name != file and name.endswith(".md") and "/" not in name:
+    for subdir in DOCS_SUBDIRS:
+        name = name.removeprefix(subdir)
+    if name.endswith(".md") and "/" not in name:
         return file
     return None
 

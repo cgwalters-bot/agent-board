@@ -1,4 +1,4 @@
-//! The maintain stage (agent-board#384, docs/pass.md#maintain): once a day,
+//! The maintain stage (agent-board#384, docs/pass/maintain.md#maintain): once a day,
 //! after `hourUtc`, the incoming pull requests of the repositories where
 //! the operator opened or reviewed pull requests, whose head changed since
 //! a digest last assessed it, are due one read-only run, which assesses

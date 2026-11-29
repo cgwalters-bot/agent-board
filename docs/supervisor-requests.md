@@ -218,7 +218,7 @@ make the observation unavailable.
 `reviews` covers open, non-draft PRs by the configured bot or `mergeAuthors` in
 `follow`, using the workflow the poll uses for the PR's base repository:
 `dispatch.yml` where the pass config's `pr.reviewDispatchRepositories` names
-it ([ordinary dispatched reviews](pass.md#ordinary-dispatched-reviews-opt-in)),
+it ([ordinary dispatched reviews](pass/reviews.md#ordinary-dispatched-reviews-opt-in)),
 the existing global `reviewWorkflow` elsewhere. The routes are read from the
 pass config file `agent.passConfig` names, as `held` reads `pr.noMerge`;
 without that setting every repository uses `reviewWorkflow`, and a pass config
@@ -437,7 +437,7 @@ size bound. Do not pass agent-written text as this argument.
 
 `supervise restart` restarts the pass chain when it has stopped. GitHub drops
 most runs of a frequent cron, so the chain lives on each applying pass's
-[`pass next`](pass.md#the-next-pass); when a GitHub incident outlasted that
+[`pass next`](pass/next-pass.md#the-next-pass); when a GitHub incident outlasted that
 step's tries, nothing started the next pass for 90 minutes (agent-board#715).
 Off unless the supervisor's file sets `restartPass.applyingWorkflow`. The
 concrete threat is preview activity hiding a stopped applying chain, or preview
@@ -912,7 +912,7 @@ be read or fit refuses that request alone, with its reason in the log; the
 batch's other requests, dispatches included, still go ahead.
 With `agent.passConfig`, the path of the pass configuration (docs/pass.md)
 from the caller's checkout, the body ends with the
-[spend split](pass.md#budget-tree) of the same window, from the changes'
+[spend split](pass/budget.md#budget-tree) of the same window, from the changes'
 start to now, in percentages only; the sections are trimmed to make room for
 it under the bound. A split that cannot be read leaves out only
 its line, with the reason on the update's line in the log. Absent, off.

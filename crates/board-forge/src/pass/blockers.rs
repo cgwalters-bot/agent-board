@@ -1,4 +1,4 @@
-//! Blockers (agent-board#482, docs/pass.md#blockers): the pull requests an
+//! Blockers (agent-board#482, docs/pass/blockers.md#blockers): the pull requests an
 //! overlap hold names. The hold stays: an issue whose run would change what
 //! an open pull request of the bot changes waits for it. But a pull request
 //! nobody moves held its overlaps for good, and the stall alarm then said

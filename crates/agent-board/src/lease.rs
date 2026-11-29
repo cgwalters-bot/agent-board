@@ -1,4 +1,4 @@
-//! `agent-board admit` and `agent-board release` (docs/pass.md#leases): a
+//! `agent-board admit` and `agent-board release` (docs/pass/leases.md#leases): a
 //! run's lease on a slot, taken before any inference and given back when it
 //! ends.
 use anyhow::{Context, Result, anyhow};

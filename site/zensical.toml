@@ -1,6 +1,6 @@
 # The documentation site, built by `just site-build` with the Zensical
-# release pinned in requirements.txt. It renders site/index.md and docs/*.md,
-# which site-build stages under pages/; repository_links.py rewrites their
+# release pinned in requirements.txt. It renders site/index.md, docs/*.md and
+# docs/pass/*.md, which site-build stages under pages/; repository_links.py rewrites their
 # links. site-build also sets site_url, from SITE_URL, in its copy of this
 # file: pages link each other relatively, but the 404 page needs the address.
 [project]

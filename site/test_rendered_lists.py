@@ -36,7 +36,7 @@ def text(element):
 
 class RenderedLists(unittest.TestCase):
     def test_pass_stages(self):
-        stages, = (ol.findall("li") for ol in ListStructure("pass").root.iter("ol")
+        stages, = (ol.findall("li") for ol in ListStructure("pass/order").root.iter("ol")
                    if ol.find("li") is not None and text(ol[0]).startswith("Refresh usage"))
         self.assertIn("4b. Read-only promotion visibility", text(stages[3]))
         self.assertTrue(text(stages[4]).startswith("Derive Status"))

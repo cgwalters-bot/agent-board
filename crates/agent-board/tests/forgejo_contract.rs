@@ -1,5 +1,5 @@
 //! The Forgejo pass contract (docs/forges.md#a-forgejo-pass, agent-board#271):
-//! every option of the pass's v1 configuration table (docs/pass.md) has one
+//! every option of the pass's v1 configuration table (docs/pass/configuration.md) has one
 //! Forgejo verdict, and every capability of each stage one, so an option or
 //! a stage capability cannot be added without saying what a Forgejo pass
 //! does with it. The contract is a specification; nothing here enables it.
@@ -11,12 +11,15 @@ const CONTRACT: &str = concat!(
     "/../../fixtures/forgejo/pass-contract.json"
 );
 
-const PASS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/pass.md");
+const PASS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/pass/configuration.md"
+);
 
 const SCHEMA: &str = "agent-board/forgejo-pass-contract/v1";
 
-/// The section of docs/pass.md whose table lists every option.
-const OPTIONS_HEADING: &str = "## One configuration file";
+/// The section of docs/pass/configuration.md whose table lists every option.
+const OPTIONS_HEADING: &str = "## v1 parsing and compatibility";
 
 /// Forge-independent: the option or capability means the same on Forgejo.
 const SAME: &str = "same";
@@ -30,10 +33,10 @@ const REFUSED: &str = "refused";
 
 const VERDICTS: &[&str] = &[SAME, NATIVE, REFUSED];
 
-/// The stages of docs/pass.md#order-and-effects, by number.
+/// The stages of docs/pass/order.md#order-and-effects, by number.
 const STAGES: usize = 6;
 
-/// Fewer options than this read from docs/pass.md means the table's
+/// Fewer options than this read from docs/pass/configuration.md means the table's
 /// heading or layout changed under the reader, not that options went.
 const MIN_OPTIONS: usize = 40;
 
@@ -102,7 +105,9 @@ fn problems(contract: &Value, options: &[String]) -> Vec<String> {
         }
     }
     for option in listed.keys().filter(|k| !options.contains(k)) {
-        problems.push(format!("option `{option}` is not in docs/pass.md's table"));
+        problems.push(format!(
+            "option `{option}` is not in docs/pass/configuration.md's table"
+        ));
     }
     let stages = list(&contract["stages"]);
     if stages.len() != STAGES {
@@ -134,7 +139,7 @@ fn forgejo_contract_covers_every_option() {
     let options = documented_options(&read(PASS));
     assert!(
         options.len() >= MIN_OPTIONS,
-        "read only {options:?} from docs/pass.md"
+        "read only {options:?} from docs/pass/configuration.md"
     );
     let problems = problems(&contract, &options);
     assert!(problems.is_empty(), "{CONTRACT}: {problems:#?}");
@@ -172,7 +177,7 @@ fn forgejo_contract_refusals() {
             ),
             &[
                 "option `leases` has no Forgejo verdict",
-                "option `old` is not in docs/pass.md's table",
+                "option `old` is not in docs/pass/configuration.md's table",
             ],
         ),
         (
@@ -219,7 +224,7 @@ fn forgejo_contract_refusals() {
 
 #[test]
 fn documented_options_reads_every_name_of_a_row() {
-    let pass = "## One configuration file\n\n| Key | Meaning |\n| --- | --- |\n\
+    let pass = "## v1 parsing and compatibility\n\n| Key | Meaning |\n| --- | --- |\n\
         | `operator`, `bot` | x |\n| `pools.NAME.target` | `0.95` |\n## Next\n| `no` | x |\n";
     let expected = ["operator", "bot", "pools.NAME.target"];
     assert_eq!(documented_options(pass), expected);

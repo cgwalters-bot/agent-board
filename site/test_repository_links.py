@@ -20,6 +20,12 @@ class RepositoryLinksTest(unittest.TestCase):
             # Between docs pages, with and without a fragment.
             ("job-plans.md", "docs/epic-plans.md", "job-plans.md"),
             ("job-plans.md#batching", "docs/design.md", "job-plans.md#batching"),
+            # Into, out of and within docs/pass/.
+            ("pass/leases.md#leases", "docs/design.md", "pass/leases.md#leases"),
+            ("../pass.md#scheduling", "docs/pass/leases.md", "../pass.md#scheduling"),
+            ("budget.md", "docs/pass/leases.md", "budget.md"),
+            ("../../README.md", "docs/pass/leases.md", f"{SOURCE}README.md"),
+            ("../../fixtures/today.json", "docs/pass/today.md", f"{SOURCE}fixtures/today.json"),
             # The landing page is a page too; the README is not, and goes to the forge.
             ("../README.md", "docs/job-plans.md", f"{SOURCE}README.md"),
             ("../docs/job-plans.md", "index.md", "docs/job-plans.md"),
@@ -48,10 +54,13 @@ class RepositoryLinksTest(unittest.TestCase):
         for file, want in [
             ("site/index.md", "index.md"),
             ("docs/design.md", "docs/design.md"),
+            ("docs/pass/leases.md", "docs/pass/leases.md"),
             # Only the pages site-build stages.
             ("README.md", None),
             ("AGENTS.md", None),
             ("docs/sub/x.md", None),
+            ("docs/pass/sub/x.md", None),
+            ("pass/x.md", None),
             ("docs/epic-plans.schema.json", None),
             ("specs/board.tla", None),
         ]:
