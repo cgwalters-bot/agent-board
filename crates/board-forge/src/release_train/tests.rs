@@ -763,6 +763,86 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
         "POST /repos/cgwalters-forge/agentic-job/actions/workflows/release.yml/dispatches";
     let mut side = fixture("wrappers-887")["responses"][bump].clone();
     side[0]["base"]["ref"] = json!("side");
+    // tracker#1726: the train's bump closed, as another PR merged the same
+    // bump in `raise`, followed by an unrelated change to Cargo.toml.
+    let mut closed = fixture("wrappers-887")["responses"][bump].clone();
+    closed[0]["merged_at"] = Value::Null;
+    let (raise, before, later) = ("e".repeat(40), "b".repeat(40), "c".repeat(40));
+    let other = "https://github.com/cgwalters-forge/agentic-job/pull/4341";
+    let repo = "/repos/cgwalters-forge/agentic-job";
+    // safe-outputs keeps its own version, as in agentic-job.
+    let lock = |version: &str| {
+        let lock = format!(
+            "version = 4\n\n[[package]]\nname = \"agentic-job\"\nversion = \"{version}\"\n\n[[package]]\nname = \"anyhow\"\nversion = \"0.6.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"safe-outputs\"\nversion = \"0.6.3\"\n"
+        );
+        json!({"encoding": "base64", "content": base64(&lock)})
+    };
+    let toml = |version: &str| {
+        let toml = format!("[workspace.package]\nversion = \"{version}\"\n");
+        json!({"encoding": "base64", "content": base64(&toml)})
+    };
+    let merge = json!([{"state": "closed", "merged_at": "2026-10-23T10:00:00Z", "html_url": other,
+        "merge_commit_sha": raise, "base": {"ref": "main", "repo": {"full_name": "cgwalters-forge/agentic-job"}}}]);
+    let superseding = |lock_version: &str, pulls: Value| -> Vec<(String, Value)> {
+        vec![
+            (bump.into(), closed.clone()),
+            (
+                format!("{repo}/contents/Cargo.lock?ref={head}"),
+                lock(lock_version),
+            ),
+            (
+                format!("{repo}/commits?sha={head}&path=Cargo.toml&per_page=10"),
+                json!([{"sha": later, "parents": [{"sha": raise}]},
+                    {"sha": raise, "parents": [{"sha": before}]}]),
+            ),
+            (
+                format!("{repo}/contents/Cargo.toml?ref={later}"),
+                toml("0.6.4"),
+            ),
+            (
+                format!("{repo}/contents/Cargo.toml?ref={raise}"),
+                toml("0.6.4"),
+            ),
+            (
+                format!("{repo}/contents/Cargo.toml?ref={before}"),
+                toml("0.6.3"),
+            ),
+            (
+                format!("{repo}/contents/Cargo.lock?ref={before}"),
+                lock("0.6.3"),
+            ),
+            (format!("{repo}/commits/{raise}/pulls"), pulls),
+            (
+                format!("{repo}/compare/main...{raise}"),
+                json!({"status": "behind"}),
+            ),
+        ]
+    };
+    let superseded = |workspace: &str, edits: &[(String, Value)]| {
+        let edits: Vec<(&str, Value)> =
+            edits.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
+        unreleased(workspace, &edits)
+    };
+    let follows = format!(
+        "the version bump https://github.com/cgwalters-forge/agentic-job/pull/1775 was closed unmerged, but {other} merged v0.6.4: following it"
+    );
+    let mut recorded = superseding("0.6.4", merge.clone());
+    recorded.push((
+        comments.into(),
+        record("cgwalters-bot", "2026-10-23T13:50:00Z"),
+    ));
+    recorded.push((runs("2026-10-23T13:50:00Z"), json!({"workflow_runs": []})));
+    let mut unmerged = merge.clone();
+    unmerged[0]["merged_at"] = Value::Null;
+    let mut elsewhere = merge.clone();
+    elsewhere[0]["base"]["ref"] = json!("side");
+    let mut twice = merge.clone();
+    twice.as_array_mut().unwrap().push(merge[0].clone());
+    let mut reverted = superseding("0.6.4", merge.clone());
+    reverted.push((
+        format!("{repo}/contents/Cargo.toml?ref={later}"),
+        toml("0.6.3"),
+    ));
     // The state, whether to apply, then lines the pass must print.
     for (fixture, apply, expected) in [
         // Recorded first, then dispatched; the record is the pass's own.
@@ -841,6 +921,75 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
             ),
             false,
             vec![step("release")],
+        ),
+        // A bump superseded by another PR's is released once, as that PR merged.
+        (
+            superseded("0.6.4", &superseding("0.6.4", merge.clone())),
+            true,
+            vec![
+                follows.clone(),
+                step("release"),
+                format!(
+                    "comment on {issue}: Running release.yml for 0.6.4 at {head}, as the bump merged: {other} {marker}"
+                ),
+                "run release.yml on cgwalters-forge/agentic-job for 0.6.4".into(),
+                "POST /repos/cgwalters-forge/tracker/issues/880/comments".into(),
+                dispatch.into(),
+            ],
+        ),
+        (
+            superseded("0.6.4", &recorded),
+            true,
+            vec![follows.clone(), step("wait (release.yml to start)")],
+        ),
+        // Without main at the version, the closed bump stalls as before.
+        (
+            superseded("0.6.3", &superseding("0.6.3", merge.clone())),
+            false,
+            vec![step("stall (the version bump was closed unmerged)")],
+        ),
+        // Evidence that does not prove the bump merged as one reviewed PR.
+        (
+            superseded("0.6.4", &superseding("0.6.3", merge.clone())),
+            false,
+            vec![halted(&format!(
+                "cgwalters-forge/agentic-job's main raised Cargo.toml to 0.6.4 in {raise}, but not its path packages in Cargo.lock from 0.6.3"
+            ))],
+        ),
+        (
+            superseded("0.6.4", &superseding("0.6.4", json!([]))),
+            false,
+            vec![halted(&format!(
+                "{raise} raised cgwalters-forge/agentic-job's main to 0.6.4, but is not the merge of one PR into it"
+            ))],
+        ),
+        (
+            superseded("0.6.4", &reverted),
+            false,
+            vec![halted(&format!(
+                "cgwalters-forge/agentic-job's main is at 0.6.4, but not since {later} changed Cargo.toml"
+            ))],
+        ),
+        (
+            superseded("0.6.4", &superseding("0.6.4", twice)),
+            false,
+            vec![halted(&format!(
+                "{raise} raised cgwalters-forge/agentic-job's main to 0.6.4, but is not the merge of one PR into it"
+            ))],
+        ),
+        (
+            superseded("0.6.4", &superseding("0.6.4", unmerged)),
+            false,
+            vec![halted(&format!(
+                "{raise} raised cgwalters-forge/agentic-job's main to 0.6.4, but is not the merge of one PR into it"
+            ))],
+        ),
+        (
+            superseded("0.6.4", &superseding("0.6.4", elsewhere)),
+            false,
+            vec![halted(&format!(
+                "{raise} raised cgwalters-forge/agentic-job's main to 0.6.4, but is not the merge of one PR into it"
+            ))],
         ),
         // A bump merged past the default branch is not released.
         (
