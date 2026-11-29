@@ -28667,6 +28667,9 @@ mod tests {
 
     #[test]
     fn red_checks_decide_unlisted_prs_before_the_walk() {
+        // Hits the search returns from repositories the pass does not follow,
+        // in our own space or not, which it must not name.
+        const UNFOLLOWED: [&str; 2] = ["elsewhere/not-followed", "cgwalters-forge/private"];
         let mut fake = github();
         fake.page(
             &format!("repos/{REPO}/pulls?state=open&per_page=100"),
@@ -28691,7 +28694,8 @@ mod tests {
                     item(REPO, 473),
                     item(REPO, 478),
                     item(REPO, 479),
-                    item("elsewhere/not-followed", 1),
+                    item(UNFOLLOWED[0], 1),
+                    item(UNFOLLOWED[1], 2),
                 ],
             ),
             (
@@ -28813,7 +28817,6 @@ mod tests {
                 format!("{REPO}#477"),
                 "unnamed fix run may still be in flight",
             ),
-            ("elsewhere/not-followed#1".into(), "outside followed"),
         ] {
             assert!(
                 outcome
@@ -28822,6 +28825,29 @@ mod tests {
                     .any(|l| l.starts_with(&format!("{pr} red-check skip:")) && l.contains(reason)),
                 "{:?}",
                 outcome.lines
+            );
+        }
+        // So is a followed repository outside our own space.
+        let wide = [REPO.to_owned(), UNFOLLOWED[0].to_owned()];
+        let mut pass = Pass::new(&fake, &fake, &cfg, now());
+        let mut other = Outcome::default();
+        pass.priority_turn(
+            PriorityTurn::RedCheck,
+            &wide.iter().collect(),
+            &BTreeSet::new(),
+            &mut other,
+        );
+        assert_eq!(other.errors, 0, "{:?}", other.lines);
+        for repo in UNFOLLOWED {
+            for lines in [&outcome.lines, &other.lines] {
+                assert!(!lines.iter().any(|l| l.contains(repo)), "{lines:?}");
+            }
+            assert!(
+                !fake
+                    .sent
+                    .borrow()
+                    .iter()
+                    .any(|(url, _)| url.contains(&format!("repos/{repo}/")))
             );
         }
         for (number, why) in [

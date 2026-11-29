@@ -256,11 +256,18 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 if !seen.insert(key.clone()) {
                     continue;
                 }
-                let followed = follow.iter().find(|r| r.eq_ignore_ascii_case(&repo));
+                // The search sees every repository the token can, private
+                // ones included, but the pass's output may name only those
+                // it follows, so drop the rest unlogged.
+                let Some(followed) = follow
+                    .iter()
+                    .find(|r| r.eq_ignore_ascii_case(&repo))
+                    .filter(|_| self.config.ours(&repo))
+                else {
+                    continue;
+                };
                 let skip = if outcome.decided.contains(&key) {
                     Some("already decided this pass")
-                } else if followed.is_none() || !self.config.ours(&repo) {
-                    Some("outside followed own-space repositories")
                 } else if missing.contains(&key.0) {
                     Some("repository not found")
                 } else if self.envelope.as_ref().is_some_and(|e| !e.admits(&repo)) {
@@ -272,8 +279,8 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                     outcome
                         .lines
                         .push(format!("{repo}#{number} {kind} skip: {why}"));
-                } else if let Some(repo) = followed {
-                    admitted.push((repo.as_str(), number));
+                } else {
+                    admitted.push((followed.as_str(), number));
                 }
             }
         }
