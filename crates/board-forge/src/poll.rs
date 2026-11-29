@@ -10260,27 +10260,40 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// push before it finishes. A dispatch without a run id waits out the
     /// same window [`started`] gives it, from the marker's time. A stop is
     /// not a dispatch; any new round claimed from it has its own receipt.
+    /// A recorded run that answers 404 is deleted (GitHub deletes only
+    /// finished runs) when this token can list the dispatch repository's
+    /// runs; otherwise it may be a live run hidden from the token, which
+    /// holds the PR with no time limit.
     fn prior_fix_running(&mut self, marker: &Marker, head: &str) -> Result<Option<&'static str>> {
         if marker.stopped || marker.sha.is_none() || marker.sha.as_deref() == Some(head) {
             return Ok(None);
         }
-        let running = match marker.run {
-            Some(run) => {
-                self.get(&format!(
-                    "repos/{}/actions/runs/{run}",
-                    self.config.dispatch_repo
-                ))?["status"]
-                    != "completed"
-            }
+        let Some(run) = marker.run else {
             // A legacy marker without a time has no window to wait out.
-            None => timestamp(marker.at.as_deref())
-                .is_some_and(|at| (self.now - at).whole_seconds() <= FIX_RUN_TIMEOUT_SECONDS),
+            return Ok(timestamp(marker.at.as_deref())
+                .is_some_and(|at| (self.now - at).whole_seconds() <= FIX_RUN_TIMEOUT_SECONDS)
+                .then_some("an unnamed fix run may still be in flight"));
         };
-        Ok(running.then_some(if marker.run.is_some() {
-            "a recorded fix run is still in flight"
-        } else {
-            "an unnamed fix run may still be in flight"
-        }))
+        let repo = self.config.dispatch_repo.clone();
+        let error = match self.get(&format!("repos/{repo}/actions/runs/{run}")) {
+            Ok(found) => {
+                return Ok((found["status"] != "completed")
+                    .then_some("a recorded fix run is still in flight"));
+            }
+            Err(error) if error.is::<crate::github::NotFound>() => error,
+            Err(error) => return Err(error),
+        };
+        // Only whether the list answers matters, so nothing of it is cached.
+        let list = format!("{API_ROOT}repos/{repo}/actions/runs?per_page=1");
+        match self.get_url(&list, |_| Value::Null, false) {
+            Ok(_) => Ok(None),
+            Err(probe) if probe.is::<crate::github::NotFound>() => Ok(Some(
+                "a recorded fix run is hidden from this token and may still be in flight",
+            )),
+            Err(probe) => Err(probe.context(format!(
+                "telling a deleted fix run from a hidden one after: {error:#}"
+            ))),
+        }
     }
 
     /// One pull request's decision line, and whether it is in flight.
@@ -28757,6 +28770,112 @@ mod tests {
                     pass.dispatched,
                     usize::from(action == "fix" && case == "unchanged")
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn prior_fix_running_table() {
+        // `now()` is 02:00; the fix run timeout is longer than one hour.
+        const RECENT: &str = "2026-10-12T01:00:00Z";
+        const OLD: &str = "2026-10-01T00:00:00Z";
+        // How the dispatch repository's run list answers after a 404.
+        const LISTED: Option<bool> = Some(true);
+        const HIDDEN: Option<bool> = Some(false);
+        const UNREADABLE: Option<bool> = None;
+        let cfg = config();
+        let run_url = |run| format!("repos/{}/actions/runs/{run}", cfg.dispatch_repo);
+        let list_url = format!("repos/{}/actions/runs?per_page=1", cfg.dispatch_repo);
+        let marker = |run, at: Option<&str>| Marker {
+            sha: Some("other-head".into()),
+            run,
+            at: at.map(Into::into),
+            ..Marker::default()
+        };
+        for (case, marker, listed, expected) in [
+            (
+                "same head",
+                Marker {
+                    sha: Some(HEAD.into()),
+                    run: Some(1),
+                    ..Marker::default()
+                },
+                LISTED,
+                Ok(None),
+            ),
+            (
+                "live run",
+                marker(Some(1), Some(OLD)),
+                LISTED,
+                Ok(Some("still in flight")),
+            ),
+            (
+                "finished run",
+                marker(Some(2), Some(RECENT)),
+                LISTED,
+                Ok(None),
+            ),
+            (
+                "deleted run",
+                marker(Some(3), Some(RECENT)),
+                LISTED,
+                Ok(None),
+            ),
+            (
+                "hidden run past the window",
+                marker(Some(3), Some(OLD)),
+                HIDDEN,
+                Ok(Some("hidden")),
+            ),
+            (
+                "hidden run of a legacy marker",
+                marker(Some(3), None),
+                HIDDEN,
+                Ok(Some("hidden")),
+            ),
+            (
+                "missing run with an unreadable list",
+                marker(Some(3), Some(RECENT)),
+                UNREADABLE,
+                Err("500"),
+            ),
+            (
+                "unnamed run within the window",
+                marker(None, Some(RECENT)),
+                LISTED,
+                Ok(Some("unnamed")),
+            ),
+            (
+                "unnamed run past the window",
+                marker(None, Some(OLD)),
+                LISTED,
+                Ok(None),
+            ),
+            (
+                "unreadable run",
+                marker(Some(4), Some(OLD)),
+                LISTED,
+                Err("500"),
+            ),
+        ] {
+            let mut fake = github();
+            fake.page(&run_url(1), None, None, json!({"status": "in_progress"}));
+            fake.page(&run_url(2), None, None, json!({"status": "completed"}));
+            fake.missing.push(format!("{API_ROOT}{}", run_url(3)));
+            fake.failing.push(format!("{API_ROOT}{}", run_url(4)));
+            match listed {
+                Some(true) => fake.page(&list_url, None, None, json!({"workflow_runs": []})),
+                Some(false) => fake.missing.push(format!("{API_ROOT}{list_url}")),
+                None => fake.failing.push(format!("{API_ROOT}{list_url}")),
+            }
+            let mut pass = Pass::new(&fake, &fake, &cfg, now());
+            match (pass.prior_fix_running(&marker, HEAD), expected) {
+                (Ok(None), Ok(None)) => {}
+                (Ok(Some(why)), Ok(Some(want))) => assert!(why.contains(want), "{case}: {why}"),
+                (Err(error), Err(want)) => {
+                    assert!(format!("{error:#}").contains(want), "{case}: {error:#}")
+                }
+                (got, _) => panic!("{case}: {got:?}"),
             }
         }
     }
