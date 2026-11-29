@@ -151,16 +151,30 @@ pub(crate) const SCREEN: &str = r#"query($owner: String!, $name: String!) {
   }
 }"#;
 
-pub(super) fn screen_query(overlap_recovery: bool) -> Cow<'static, str> {
+/// The review requests a screened pull request lists, for `assignHolds`'
+/// operator holds in the stopped count ([`stopped`]). Read pagination so
+/// the bounded selection cannot be mistaken for a complete count.
+const SCREEN_REVIEW_REQUESTS: &str = " reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } pageInfo { hasNextPage } }";
+
+pub(super) fn screen_query(overlap_recovery: bool, assign_holds: bool) -> Cow<'static, str> {
     // Recordings key GraphQL by query text. Keep the exact ordinary screen
-    // when the diagnostic that needs to reconcile the base is off.
-    if overlap_recovery {
-        SCREEN
-            .replacen("headRefOid updatedAt", "headRefOid baseRefOid updatedAt", 1)
-            .into()
-    } else {
-        SCREEN.into()
+    // when the diagnostic that needs to reconcile the base, or the review
+    // requests `assignHolds` holds with, are off.
+    if !overlap_recovery && !assign_holds {
+        return SCREEN.into();
     }
+    let mut query = SCREEN.to_owned();
+    if overlap_recovery {
+        query = query.replacen("headRefOid updatedAt", "headRefOid baseRefOid updatedAt", 1);
+    }
+    if assign_holds {
+        query = query.replacen(
+            "labels(first: 100) { nodes { name } }",
+            &format!("labels(first: 100) {{ nodes {{ name }} }}{SCREEN_REVIEW_REQUESTS}"),
+            1,
+        );
+    }
+    query.into()
 }
 
 fn ready(p: &Value) -> bool {
@@ -189,7 +203,10 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
     fn screen(&mut self, repo: &str) -> Result<Vec<Value>> {
         let (owner, name) = repo.split_once('/').context("repository")?;
         self.spend()?;
-        let query = screen_query(self.config.policy.overlap_recovery_hours.is_some());
+        let query = screen_query(
+            self.config.policy.overlap_recovery_hours.is_some(),
+            self.config.policy.assign_holds,
+        );
         let data = self
             .graphql
             .graphql(&query, json!({"owner": owner, "name": name}))?;
@@ -201,21 +218,36 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         let nodes = pulls["nodes"]
             .as_array()
             .context("actionFirst listing has no nodes")?;
-        nodes
+        let open = nodes
             .iter()
             .map(|p| {
                 ensure!(
                     p["number"].as_u64().is_some(),
                     "actionFirst listing has no PR number"
                 );
+                let requested: Vec<&Value> = super::nodes(p, "/reviewRequests/nodes")
+                    .iter()
+                    .map(|r| &r["requestedReviewer"])
+                    .collect();
                 // As the REST listing has them, `updated_at` for `quietWaits`.
                 Ok(json!({"number": p["number"], "user": p["author"],
                 "head": {"sha": p["headRefOid"]}, "base": {"sha": p["baseRefOid"]},
                 "draft": p["isDraft"], "updated_at": p["updatedAt"],
-                "labels": p["labels"]["nodes"],
+                "labels": p["labels"]["nodes"], "requested_reviewers": requested,
                 "ready": ready(p) && !self.config.policy.no_merge.iter().any(|r| r.eq_ignore_ascii_case(repo))}))
             })
-            .collect()
+            .collect::<Result<Vec<Value>>>()?;
+        self.stopped.list(self.config, repo, &open);
+        if self.config.policy.assign_holds
+            && nodes.iter().any(|p| {
+                text(p, "/author/login").eq_ignore_ascii_case(&self.config.bot)
+                    && (!p["reviewRequests"]["nodes"].is_array()
+                        || p["reviewRequests"]["pageInfo"]["hasNextPage"] != false)
+            })
+        {
+            self.stopped.note_partial_review_requests();
+        }
+        Ok(open)
     }
 
     pub(super) fn action_first(

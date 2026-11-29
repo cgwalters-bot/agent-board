@@ -4695,6 +4695,9 @@ pub struct Report {
     /// Complete repository PR counts, or a failed read; absent when disabled.
     pub open_pr_counts: RefCell<BTreeMap<String, Option<usize>>>,
     pub open_pr_cap: Option<usize>,
+    /// The poll's count of the bot's stopped pull requests
+    /// ([`poll::stopped`]); none where the pass did not reach the poll.
+    pub stopped: Option<String>,
     /// This pass's bounded upstream issue reads, keyed by the fork issue.
     pub upstreams: RefCell<crate::upstream::Observations>,
     pub issue_intake: BTreeMap<String, String>,
@@ -4802,8 +4805,9 @@ impl Report {
     /// The pass's last line: its caps' summary and what it spent, as
     /// `summary: dispatched 1/1, writes 3/5, held 12, requests 80 (epics 30,
     /// schedule 50), endpoints {…}, causes {…}, points ~95, starts {…},
-    /// comments created 2, edited 1, not ready {"pr-open":3,…}`, the last
-    /// only where stage 4 held a candidate.
+    /// comments created 2, edited 1, stopped bot PRs 2 (oldest o/r#7, 26h),
+    /// not ready {"pr-open":3,…}`, the last only where stage 4 held a
+    /// candidate.
     pub fn summary_line(&self) -> String {
         let not_ready = if self.not_ready.is_empty() {
             String::new()
@@ -4834,8 +4838,10 @@ impl Report {
         } else {
             format!(", stage operations {}", json!(self.spent.by_operation))
         };
+        // In every summary, so a quiet pass with parked work stands out.
+        let stopped = self.stopped.as_deref().unwrap_or(poll::stopped::UNREAD);
         format!(
-            "{}, {}, starts {}, comments created {}, edited {}{not_ready}{planned}{skipped}{pressure}{operations}",
+            "{}, {}, starts {}, comments created {}, edited {}, {stopped}{not_ready}{planned}{skipped}{pressure}{operations}",
             self.summary,
             self.spent,
             json!(self.effects.starts),
@@ -6977,6 +6983,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
         if self.follows.is_empty() && !config.notifications {
             self.line("follow: no repositories".into());
+            let mut none = poll::stopped::Stopped::default();
+            none.finish(std::iter::empty());
+            self.report.stopped = Some(none.summary(self.now));
             return intake_starts;
         }
         poll.policy.no_merge.extend(swept.iter().cloned());
@@ -7060,6 +7069,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     }
 
     fn finish_follow(&mut self, outcome: poll::Outcome) -> usize {
+        self.report.stopped = Some(outcome.stopped.summary(self.now));
         self.report.open_pr_counts.borrow_mut().extend(
             outcome
                 .open_pr_counts

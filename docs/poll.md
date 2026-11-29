@@ -33,7 +33,7 @@ removals remain explicit stops, not permission to requeue.
 
 Exhausted fix, continuation, rebase and queue-retry budgets dispatch `kind=triage`
 through the existing caller workflow instead of writing `needs-human` or requesting
-operator review. This replaces the diagnostic/refit extra round when recovery is
+operator review. This replaces the diagnostic round and `unstall`'s continuation retry when recovery is
 enabled. Triage uses the existing triage pool selection and pacing, dispatch/write
 caps, shared-head and fix scope checks. Its bot-owned marker is claimed and written
 **before** dispatch; an ambiguous dispatch is never sent again. At most two triage
@@ -181,6 +181,28 @@ as well. Typed out-of-scope waits and lost-claim recovery remain open in #1119.
 
 Deployment requires tracker `.github/pass.json` key `pr.reviewFailureReruns` set
 to `true`; no caller configuration is changed here.
+
+### Stopped pull requests in the summary (#1105)
+
+A stopped pull request is skipped from then on, so a quiet pass with parked
+work looked like one with none (24 of the bot's open pull requests on
+2026-11-18). The poll's stderr line and the pass's `summary:` include
+`stopped bot PRs N (oldest OWNER/REPO#M, Hh)`, or `stopped bot PRs 0`.
+It counts the bot's open pull requests labelled `needs-human` or
+`needs-infra-fix`, or, with `assignHolds`, with the operator's review requested
+(the poll skips those whether or not a stop requested it), from each followed
+repository's open list, which the walk reads anyway, plus those the pass
+stopped after reading it. With `pr.actionFirst` and `assignHolds`, the
+action-first screen also reads the first 20 review requests of each pull
+request for this. Missing or truncated requests for a bot PR make the count
+incomplete. A person's `hold` label is not a stop, and a stop marker
+without its hold is a reset; neither is counted. The age is since the list's
+`updated_at`, so it is the time parked at least: a later comment, such as a
+stale stop's, makes it younger. Where some followed repository's list was not
+read (the request share ran out, a read failed, a single pull request was
+selected, or the pass never reached the poll), it reads
+`stopped bot PRs incomplete (N read; …)` rather than a count. It is always on
+and makes no write.
 
 ### Declared PR dependencies (first slice of #936)
 
@@ -1584,9 +1606,10 @@ unfinished work). Its decision line reads `continue: continuing (round N): its
 checkpoint says REASON`. Continuation rounds are counted in the marker apart
 from fix rounds; `continuation.rounds` (0 to 5, default 2) caps them, past
 which, or for a malformed checkpoint, the pull request gets `needs-human`
-with the reason (the pass's [`pr.unstall`](pass/reruns.md#unstall) gives one fresh
-round on another pool first). By default a draft with no checkpoint goes to
-`needs-human`; [`readyFirstPartyDrafts`](pass/bot-drafts.md#first-party-bot-drafts-github)
+with the reason. No round is started or rerun past the cap (agent-board#1105); the
+pass's [`pr.unstall`](pass/reruns.md#unstall) can give a continuation that ended
+without a push the next round within it. By default a draft with no checkpoint
+goes to `needs-human`; [`readyFirstPartyDrafts`](pass/bot-drafts.md#first-party-bot-drafts-github)
 instead returns eligible first-party bot drafts to normal review. With
 `pr.noMerge`, a draft is the finished state: its fix
 and rebase rounds run as for any other (a conflict is rebased without the

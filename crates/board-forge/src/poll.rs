@@ -43,6 +43,7 @@ mod recurring_blockers;
 pub mod report;
 mod reviews;
 pub mod stale;
+pub mod stopped;
 
 pub use overlap_recovery::Seen as OverlapObservation;
 pub use reviews::routed_review_workflow;
@@ -950,8 +951,8 @@ pub struct PollPolicy {
     /// sit unseen moves or is surfaced. The review job's failed run is re-run
     /// once as with [`Self::reruns`], and one too old to re-run is a stop; a
     /// `mergeAuthors` head behind its base is brought up to date as the bot's
-    /// is; and a draft whose continuation is used up or failed gets one fresh
-    /// continuation round on another pool before its stop. Off by default.
+    /// is; and a draft whose continuation failed gets the next round, within
+    /// `continuation.rounds`, before its stop. Off by default.
     pub unstall: bool,
     /// Stop repeated recovery spending after an exact-run missing-data handback.
     /// Off by default; only the trusted apply job's annotation is evidence.
@@ -3872,16 +3873,17 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
             missing_data_run: state["missing_data_run"].as_u64().filter(|id| *id > 0),
             pool: state["pool"].as_str().map(str::to_owned),
             queue: QueueState::from_json(&state["queue"]),
-            // More than any cap reads as the cap reached, not as none used.
+            // Keep over-cap counts distinct from the largest allowed round:
+            // a rerun would reuse the original inputs, not the clamped count.
             continued: state["continued"]
                 .as_u64()
-                .map_or(0, |c| c.min(CONTINUATION_ROUNDS_LIMIT)),
+                .map_or(0, |c| c.min(CONTINUATION_ROUNDS_LIMIT + 1)),
             continuing: state["continuing"].as_bool().unwrap_or(false),
             continued_before: state["continued_before"].as_bool().unwrap_or(false),
             raised: state["raised"].as_bool().unwrap_or(false),
             raising: state["raising"].as_bool().unwrap_or(false),
             answering: state["answering"].as_bool().unwrap_or(false),
-            // As `continued`: more than the cap reads as the cap reached.
+            // More than any rebase cap reads as the cap reached.
             rebased: state["rebased"]
                 .as_u64()
                 .map_or(0, |r| r.min(REBASE_ROUNDS_LIMIT)),
@@ -5009,9 +5011,11 @@ fn started(
                 Outages::Off => {}
             }
             // Its first attempt only, so a run that fails again is the
-            // person's ([`PollPolicy::reruns`]).
+            // person's ([`PollPolicy::reruns`]). A rerun reuses the original
+            // inputs, including a continuation round that is now over the cap.
             if config.policy.reruns
                 && !(config.policy.unstall && marker.rebasing)
+                && (!marker.continuing || marker.continued <= config.policy.continuation.rounds)
                 && conclusion == RERUN_CONCLUSION
                 && run["run_attempt"].as_u64() == Some(1)
                 && rerun_window(now, run)
@@ -5187,36 +5191,31 @@ pub fn decide(
             Ok(Some(at)) => {
                 let why = format!("its checkpoint says {}", at.reason);
                 let rounds = config.policy.continuation.rounds;
-                // With `unstall`, one fresh round on another pool before a
-                // person is asked to take the draft over (#666); it counts as
-                // the round past the last, so it is given once.
-                let refit = |stuck: &str| Decision {
-                    action: "continue",
-                    reason: format!("{stuck}, so a fresh continuation round on another pool"),
-                    round: Some(rounds + 1),
-                    queue: None,
-                    waiting: WaitReason::Person,
-                    infrastructure: None,
-                    empty_run: false,
-                    fix_limit: false,
-                    fix_exhausted: false,
-                };
-                let refits = !config.policy.agent_recovery
-                    && config.policy.unstall
-                    && rounds > 0
-                    && marker.continued <= rounds;
+                // With `unstall`, a failed continuation gets the next round
+                // before a person is asked to take the draft over (#666), but
+                // never one past the cap: a run told it is round 3 of 2
+                // rightly declines (#1105).
                 if marker.sha.as_deref() == Some(head) {
                     let decision = started(config, marker, (fix_run, outages), head, &why, now);
-                    if refits && marker.continuing && decision.action == "needs-human" {
-                        return refit(&decision.reason);
+                    if !config.policy.agent_recovery
+                        && config.policy.unstall
+                        && marker.continuing
+                        && decision.action == "needs-human"
+                        && marker.continued < rounds
+                    {
+                        let round = marker.continued + 1;
+                        return Decision {
+                            round: Some(round),
+                            ..step(
+                                "continue",
+                                format!(
+                                    "{}, so continuation round {round} of {rounds}",
+                                    decision.reason
+                                ),
+                            )
+                        };
                     }
                     return decision;
-                }
-                if refits && marker.continued == rounds {
-                    return refit(&format!(
-                        "{rounds} of {rounds} continuation rounds used and {} is still a draft ({why})",
-                        short(head)
-                    ));
                 }
                 if marker.continued >= rounds {
                     return recovery::exhausted(
@@ -5816,6 +5815,8 @@ pub struct Outcome {
     /// requests this pass left unvisited as unchanged
     /// ([`PollPolicy::changed`]); unlike `undecided`, their walk finished.
     pub unchanged: BTreeMap<String, usize>,
+    /// The bot's stopped pull requests, for the summary ([`stopped`]).
+    pub stopped: stopped::Stopped,
     /// The state to keep for the next pass; its interval is the next gap.
     pub state: State,
 }
@@ -6377,6 +6378,8 @@ struct Pass<'a, R, G> {
     /// how many this pass decided from them.
     quiet: BTreeMap<String, quiet::Quiet>,
     quiet_replayed: usize,
+    /// The stopped pull requests this pass read, for [`Outcome::stopped`].
+    stopped: stopped::Stopped,
     /// The followed repositories, lower case, whose review workflow's runs
     /// answered 404 this pass ([`Pass::review_rerun`]), said once each.
     no_review_workflow: BTreeSet<String>,
@@ -6607,6 +6610,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             report_pulls: BTreeMap::new(),
             quiet: BTreeMap::new(),
             quiet_replayed: 0,
+            stopped: stopped::Stopped::default(),
             no_review_workflow: BTreeSet::new(),
         }
     }
@@ -6959,6 +6963,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             .as_u64()
             .context("pull request has no number")?;
         let head = text(pull, "/headRefOid");
+        let ours = text(pull, "/author/login").eq_ignore_ascii_case(&self.config.bot);
         let rest = self.rest;
         let cause = cause.filter(|_| self.config.policy.supervisor_holds);
         let supervisor = cause.is_some();
@@ -7063,7 +7068,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 excerpt.replace('`', "'").replace("<!--", "<!- -")
             ));
         }
-        self.post_marker(repo, number, &mut stop, &text, None)
+        self.post_marker(repo, number, &mut stop, &text, None)?;
+        // The open list read before this stop does not show it.
+        if ours {
+            self.stopped.mark(repo, number, Some(self.now));
+        }
+        Ok(())
     }
 
     fn human_wait(&self, repo: &str, pull: &Value) -> String {
@@ -7219,6 +7229,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         review_run: Option<&Value>,
     ) -> Result<String> {
         let continuing = action == "continue";
+        let rounds = self.config.policy.continuation.rounds;
+        // A run told it is past its cap declines the round (#1105).
+        ensure!(
+            !continuing || round <= rounds,
+            "continuation round {round} is past the cap of {rounds}"
+        );
         // An untested midstream draft's round runs where it can be built and
         // tested, on the runner `continuation.untested` names.
         let midstream = continuing
@@ -7280,10 +7296,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let after_toil = marker.pool.as_ref().is_some_and(|p| {
             !p.is_empty() && (*p == policy.toil_fix_pool || *p == policy.conflict_fix_pool)
         });
-        let rounds = self.config.policy.continuation.rounds;
-        // [`PollPolicy::unstall`]'s round past the last, on another pool.
-        let refit = continuing && round > rounds;
-        let raise = checkpoint.as_ref().filter(|_| !refit).and_then(|at| {
+        let raise = checkpoint.as_ref().and_then(|at| {
             self.config
                 .policy
                 .continuation
@@ -7304,13 +7317,6 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else if diagnostic {
             // Decide gives the round only where the pool is set.
             single(Some(self.config.policy.diagnostic_pool.clone()).filter(|p| !p.is_empty()))
-        } else if refit {
-            // The fix pools but the last round's, unless it is the only one.
-            let pools = fix_pools(&pools, self.config);
-            let last = marker.pool.as_deref().unwrap_or_default();
-            let others: Vec<String> = pools.iter().filter(|p| *p != last).cloned().collect();
-            let pools = if others.is_empty() { pools } else { others };
-            (pools.first().cloned(), pools)
         } else if !toil_pool.is_empty() && pool_round == 1 && toil {
             single(Some(toil_pool.clone()))
         } else {
@@ -7353,15 +7359,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             .as_u64()
             .context("pull request has no number")?;
         let head = text(pull, "/headRefOid");
-        let (name, of) = if refit {
-            (
-                format!("continuation round {round}"),
-                format!(
-                    "Fresh continuation round {round}, after {rounds}, for `{}`",
-                    short(head)
-                ),
-            )
-        } else if continuing {
+        let (name, of) = if continuing {
             (
                 format!("continuation round {round}"),
                 format!(
@@ -11766,6 +11764,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 .open_pr_counts
                 .insert(repo.to_ascii_lowercase(), count);
         }
+        self.stopped.list(self.config, repo, &open);
         let open: Vec<Value> = (open.into_iter())
             .filter(|p| p["number"].as_u64().is_some_and(|n| turn.takes(n)))
             .collect();
@@ -12669,6 +12668,8 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
             pass.evicted
         );
     }
+    pass.stopped.finish(pr_follow.iter().copied());
+    outcome.stopped = std::mem::take(&mut pass.stopped);
     outcome.dispatched = pass.dispatched;
     outcome.merged = pass.merged;
     outcome.reviewing = pass.reviewing;
@@ -13796,18 +13797,19 @@ mod tests {
                 "needs-human",
                 None,
             ),
-            // With `unstall`, a held draft gets one fresh round first (#666).
+            // With `unstall`, a failed continuation gets the next round
+            // first (#666), but never one past the cap (#1105).
             (
-                "unstall: continuation rounds used up get a fresh round",
+                "unstall: continuation rounds used up go to a human",
                 "pull-470",
                 json!({"isDraft": true, "body": checkpointed("budget"), "unstall": true}),
                 json!({"rounds": 0, "continued": 2, "sha": "older"}),
                 none.clone(),
-                "continue",
-                Some(3),
+                "needs-human",
+                None,
             ),
             (
-                "unstall: no fresh round where continuations are off",
+                "unstall: no round where continuations are off",
                 "pull-470",
                 json!({"isDraft": true, "body": checkpointed("budget"), "unstall": true, "policy": {"continuation": {"rounds": 0}}}),
                 json!({"rounds": 0}),
@@ -13816,34 +13818,34 @@ mod tests {
                 None,
             ),
             (
-                "unstall: a failed continuation gets a fresh round",
+                "unstall: a failed continuation below the cap gets the next round",
                 "pull-470",
                 json!({"isDraft": true, "body": checkpointed("budget"), "unstall": true}),
                 json!({"rounds": 0, "continued": 1, "continuing": true, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
                 "continue",
-                Some(3),
+                Some(2),
             ),
             (
-                "unstall: a running fresh round waits",
+                "unstall: a running last round waits",
                 "pull-470",
                 json!({"isDraft": true, "body": checkpointed("budget"), "unstall": true}),
-                json!({"rounds": 0, "continued": 3, "continuing": true, "sha": HEAD, "run": 7}),
+                json!({"rounds": 0, "continued": 2, "continuing": true, "sha": HEAD, "run": 7}),
                 running.clone(),
                 "wait",
                 None,
             ),
             (
-                "unstall: a failed fresh round goes to a human",
+                "unstall: a failed continuation at the cap goes to a human",
                 "pull-470",
                 json!({"isDraft": true, "body": checkpointed("budget"), "unstall": true}),
-                json!({"rounds": 0, "continued": 3, "continuing": true, "sha": HEAD, "run": 7}),
+                json!({"rounds": 0, "continued": 2, "continuing": true, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
                 "needs-human",
                 None,
             ),
             (
-                "unstall: a fresh round that left a draft goes to a human",
+                "unstall: a marker already past the cap gets no round",
                 "pull-470",
                 json!({"isDraft": true, "body": checkpointed("budget"), "unstall": true}),
                 json!({"rounds": 0, "continued": 3, "sha": "older"}),
@@ -16653,16 +16655,26 @@ mod tests {
 
     impl Transport for Fake {
         fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
-            if query == action_first::SCREEN || query == action_first::screen_query(true) {
+            if [(false, false), (true, false), (false, true), (true, true)]
+                .into_iter()
+                .any(|(overlap, holds)| query == action_first::screen_query(overlap, holds))
+            {
                 let nodes: Vec<Value> = self
                     .pulls
                     .iter()
                     .map(|(number, pull)| {
                         let mut pull = pull.clone();
                         pull["number"] = json!(number);
-                        if query == action_first::SCREEN {
+                        if !query.contains("baseRefOid") {
                             // The ordinary GraphQL selection does not read this field.
                             pull.as_object_mut().unwrap().remove("baseRefOid");
+                        }
+                        if !query.contains("reviewRequests(") {
+                            pull.as_object_mut().unwrap().remove("reviewRequests");
+                        } else if query.matches("hasNextPage").count() == 1
+                            && let Some(requests) = pull["reviewRequests"].as_object_mut()
+                        {
+                            requests.remove("pageInfo");
                         }
                         pull
                     })
@@ -20225,7 +20237,21 @@ mod tests {
                 "placeholder",
                 json!({}),
                 2,
-                vec![(placeholder, "continue", ("continued", 1))],
+                vec![(placeholder.clone(), "continue", ("continued", 1))],
+            ),
+            // A continuation that pushed nothing gets the next round within
+            // the cap, and none past it (#1105).
+            (
+                "placeholder continued below the cap",
+                json!({"continued":1,"continuing":true,"sha":HEAD,"run":7}),
+                2,
+                vec![(placeholder.clone(), "continue", ("continued", 2))],
+            ),
+            (
+                "placeholder continued at the cap",
+                json!({"continued":2,"continuing":true,"sha":HEAD,"run":7}),
+                2,
+                vec![(placeholder, "needs-human", ("rounds", 0))],
             ),
             (
                 "partial",
@@ -20598,20 +20624,64 @@ mod tests {
     }
 
     #[test]
-    fn unstall_gives_a_held_draft_a_fresh_round_on_another_pool() {
-        for (marker, expected) in [
+    fn start_fix_rejects_a_continuation_past_the_cap_before_io() {
+        let fake = github();
+        let mut cfg = config();
+        cfg.policy.continuation.rounds = 2;
+        let mut pass = Pass::new(&fake, &fake, &cfg, now());
+        let error = pass
+            .start_fix(
+                REPO,
+                &fake.pulls[&470],
+                &Checks::default(),
+                (&Marker::default(), &[]),
+                3,
+                "continue",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "continuation round 3 is past the cap of 2"
+        );
+        assert!(fake.sent.borrow().is_empty());
+        assert!(fake.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn unstall_continues_a_held_draft_only_within_the_cap() {
+        // The marker, and the round dispatched, or none at the cap (#1105).
+        for (marker, cap, reruns, expected) in [
+            (
+                json!({"rounds": 0, "continued": 1, "continuing": true, "pool": "claude", "sha": HEAD, "run": 7, "at": "2026-10-12T01:00:00Z"}),
+                2,
+                false,
+                Some(2),
+            ),
+            (
+                json!({"rounds": 0, "continued": 2, "continuing": true, "pool": "openai", "sha": HEAD, "run": 7, "at": "2026-10-12T01:00:00Z"}),
+                2,
+                false,
+                None,
+            ),
             (
                 json!({"rounds": 0, "continued": 2, "pool": "claude", "sha": "old"}),
-                "openai",
+                2,
+                false,
+                None,
+            ),
+            // Re-running a legacy round would reuse its out-of-cap inputs.
+            (
+                json!({"rounds": 0, "continued": 3, "continuing": true, "pool": "openai", "sha": HEAD, "run": 7, "at": "2026-10-12T01:00:00Z"}),
+                2,
+                true,
+                None,
             ),
             (
-                json!({"rounds": 0, "continued": 2, "pool": "openai", "sha": "old"}),
-                "claude",
-            ),
-            // A failed continuation, on its head, gets it as well.
-            (
-                json!({"rounds": 0, "continued": 1, "continuing": true, "pool": "openai", "sha": HEAD, "run": 7, "at": "2026-10-12T01:00:00Z"}),
-                "claude",
+                json!({"rounds": 0, "continued": CONTINUATION_ROUNDS_LIMIT + 1, "continuing": true, "pool": "openai", "sha": HEAD, "run": 7, "at": "2026-10-12T01:00:00Z"}),
+                CONTINUATION_ROUNDS_LIMIT,
+                true,
+                None,
             ),
         ] {
             let mut fake = github();
@@ -20637,6 +20707,8 @@ mod tests {
             );
             let mut cfg = config();
             cfg.policy.unstall = true;
+            cfg.policy.reruns = reruns;
+            cfg.policy.continuation.rounds = cap;
             let dispatcher = Fake::default();
             let outcome = run(
                 &fake,
@@ -20650,24 +20722,42 @@ mod tests {
             )
             .unwrap();
             assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+            let dispatched = dispatcher.writes.borrow();
             assert!(
-                outcome
-                    .lines
-                    .iter()
-                    .any(|l| l
-                        .contains("so a fresh continuation round on another pool -> run started")),
+                !outcome.steps.iter().any(|s| s.action == RUN_RERUN),
+                "{marker}: {:?}",
+                outcome.steps
+            );
+            // The stop is in the summary, though the open list predates it.
+            let summary = match expected {
+                Some(_) => "stopped bot PRs 0".to_owned(),
+                None => format!("stopped bot PRs 1 (oldest {REPO}#470, 0h)"),
+            };
+            assert_eq!(outcome.stopped.summary(now()), summary, "{marker}");
+            let Some(round) = expected else {
+                assert!(dispatched.is_empty(), "{marker}: {dispatched:?}");
+                assert!(
+                    outcome
+                        .steps
+                        .iter()
+                        .any(|s| s.action == "needs-human" && s.ran),
+                    "{marker}: {:?}",
+                    outcome.steps
+                );
+                continue;
+            };
+            assert!(
+                outcome.lines.iter().any(|l| l.contains(&format!(
+                    "so continuation round {round} of {cap} -> run started"
+                ))),
                 "{:?}",
                 outcome.lines
             );
-            assert_eq!(
-                dispatcher.writes.borrow()[0].1["inputs"]["pool"],
-                expected,
-                "{marker}"
-            );
+            assert_eq!(dispatched.len(), 1, "{marker}");
             assert!(fake.writes.borrow().iter().any(|(_, body)| {
-                body["body"].as_str().is_some_and(|s| {
-                    s.contains(&format!("\"pool\":\"{expected}\"")) && s.contains("\"continued\":3")
-                })
+                body["body"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(&format!("\"continued\":{round}")))
             }));
         }
     }
@@ -29458,6 +29548,64 @@ mod tests {
         }
     }
 
+    /// `actionFirst` screens the open list itself; its stops are counted
+    /// too, with `assignHolds`' review requests (#1105).
+    #[test]
+    fn action_first_counts_stopped_pull_requests() {
+        for (assign_holds, requests, complete) in [
+            (false, Value::Null, true),
+            (
+                true,
+                json!({"nodes": [{"requestedReviewer": {"login": "cgwalters"}}], "pageInfo": {"hasNextPage": false}}),
+                true,
+            ),
+            (
+                true,
+                json!({"nodes": [], "pageInfo": {"hasNextPage": true}}),
+                false,
+            ),
+            (true, Value::Null, false),
+        ] {
+            let mut fake = github();
+            let mut labelled = fake.pulls[&470].clone();
+            let held = fake.pulls.get_mut(&470).unwrap();
+            held["updatedAt"] = "2026-10-11T02:00:00Z".into();
+            held["reviewRequests"] = requests;
+            labelled["id"] = "pull-469".into();
+            labelled["updatedAt"] = "2026-10-12T00:00:00Z".into();
+            labelled["reviewRequests"]["nodes"] = json!([]);
+            labelled["labels"]["nodes"] = json!([{"name": crate::stop::SUPERVISOR_LABEL}]);
+            fake.pulls.insert(469, labelled);
+            let mut cfg = config();
+            cfg.policy.action_first = true;
+            cfg.policy.assign_holds = assign_holds;
+            let outcome = run(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                &[],
+                &[REPO.into()],
+                None,
+                now(),
+            )
+            .unwrap();
+            let expected = match (assign_holds, complete) {
+                (false, _) => format!("stopped bot PRs 1 (oldest {REPO}#469, 2h)"),
+                (true, true) => format!("stopped bot PRs 2 (oldest {REPO}#470, 24h)"),
+                (true, false) => {
+                    format!("stopped bot PRs incomplete (1 read; oldest {REPO}#469, 2h)")
+                }
+            };
+            assert_eq!(
+                outcome.stopped.summary(now()),
+                expected,
+                "{:?}",
+                outcome.lines
+            );
+        }
+    }
+
     #[test]
     fn action_first_approved_handoff_preserves_updates_and_deferred_reviews() {
         for review in [false, true] {
@@ -30694,6 +30842,7 @@ mod tests {
             report_pulls: BTreeMap::new(),
             quiet: BTreeMap::new(),
             quiet_replayed: 0,
+            stopped: stopped::Stopped::default(),
             no_review_workflow: BTreeSet::new(),
         };
         let mut outcome = Outcome::default();

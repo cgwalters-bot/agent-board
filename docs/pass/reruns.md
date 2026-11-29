@@ -153,17 +153,11 @@ request would otherwise wait with nothing to say so:
   operator's approval again before it merges. An
   approved, clean pull request is merged or queued in the same pass as
   before.
-- A draft whose continuation rounds are used up, or whose continuation
-  ended without moving its head, gets one fresh continuation round on a
-  fix pool other than the last round's (any fix pool where there is only
-  one, paced as a fix round is), before `needs-human`: `continue: … , so
-  a fresh continuation round on another pool`. It counts as the round
-  after the last, so it is given once until a person resets the rounds; a
-  `continuation.rounds` of 0 gets none, and a draft with no checkpoint, or
-  an unreadable one, still goes to `needs-human`. A continuation run that
-  failed early also takes this round, numbered after the last, so the
-  rounds it skipped are not given afterwards; its pool is a fix pool, not
-  the checkpoint reason's `continuation.pools` entry.
+- A draft whose continuation ended without moving its head can get the next
+  continuation round, picked and paced as usual: `continue: … , so continuation
+  round N of M`. No round starts past `continuation.rounds` (agent-board#1105).
+  With [`pr.agentRecovery`](../poll.md#agent-recovery-instead-of-operator-parking-992) enabled, `unstall` does
+  not retry the continuation.
 
 It adds no new kind of write: re-runs, branch updates and continuation
 rounds keep their claims, `--max-dispatch`, `--max-writes`, the fix

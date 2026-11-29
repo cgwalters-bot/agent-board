@@ -201,8 +201,10 @@ pub fn run(
         write!(out, "{}", escape_stalled_head_delimiter(body))?;
     }
     eprintln!(
-        "{} pull request(s) in flight, {} activity line(s)",
-        outcome.in_flight, outcome.activity
+        "{} pull request(s) in flight, {} activity line(s), {}",
+        outcome.in_flight,
+        outcome.activity,
+        outcome.stopped.summary(now)
     );
     let seconds = outcome.state.interval_seconds;
     let due = (now + time::Duration::seconds(seconds))

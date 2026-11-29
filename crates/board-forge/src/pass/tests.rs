@@ -3218,7 +3218,7 @@ fn replay_idle_board_starts_work() {
     assert!(
         report
             .summary_line()
-            .contains(r#", edited 0, not ready {"epic-not-live":22,"dispatched":2,"overlap":1}, planned starts "#),
+            .contains(r#", edited 0, stopped bot PRs 0, not ready {"epic-not-live":22,"dispatched":2,"overlap":1}, planned starts "#),
         "{}",
         report.summary_line()
     );

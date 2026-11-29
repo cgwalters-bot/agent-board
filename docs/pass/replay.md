@@ -27,7 +27,7 @@ Each decision is one line: `start triage|implement|planning|revisit|session OWNE
 step that a cap held ends `-> held by --max-dispatch` or
 `-> held by --max-writes`. With `--apply`, a started line also names its
 dispatch record and run. The last line is a summary such as
-`summary: dispatched 1/1, writes 3/5, held 12, requests 80 (pull requests 20, epics 25, schedule 30, status 5), points ~95, starts {"triage":1}, comments created 2, edited 1`, which
+`summary: dispatched 1/1, writes 3/5, held 12, requests 80 (pull requests 20, epics 25, schedule 30, status 5), points ~95, starts {"triage":1}, comments created 2, edited 1, stopped bot PRs 0`, which
 counts what a preview plans and what an apply did (an uncapped kind has no
 `/N`), the steps the caps held plus stage 4's stop on the weekly budget, and the pass's budgeted requests, with each
 stage's share where it spent any (`setup` is the direction and dispatch-ref
@@ -44,7 +44,9 @@ cause is a candidate stage 4 considered, an epic stage 3 planned or whose
 liveness was read, or else the stage whose own reads they were, by its name.
 Both add up to `requests`, 304s refunded as for the stages. The `starts`, `comments created`
 and `edited` after them are confirmed per-pass effects as defined above, also available
-on the pass's `Report.effects`. Where a GitHub stage 4 held a candidate,
+on the pass's `Report.effects`. Then come the bot's
+[stopped pull requests](../poll.md#stopped-pull-requests-in-the-summary-1105),
+in every summary. Where a GitHub stage 4 held a candidate,
 `not ready {"overlap":6,"pr-open":5,"needs-human":4,…}` then counts the
 candidates it screened out or read and did not start, by their hold kind's
 name (the hold snapshot's `kind` above), or `error` where their consideration
