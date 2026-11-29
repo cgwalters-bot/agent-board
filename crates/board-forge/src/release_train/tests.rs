@@ -1102,6 +1102,26 @@ fn config_refuses_what_it_cannot_use() {
         Config::from_json(&raised).unwrap().request_limit,
         MAX_REQUEST_LIMIT
     );
+    assert!(
+        Config::from_json(&omitted)
+            .unwrap()
+            .unreached_workflows
+            .is_empty()
+    );
+    let mut unreached = valid();
+    unreached["wrappers"]["files"] = json!([".github/workflows/review.yml"]);
+    unreached["unreachedWorkflows"] = json!(["ci.yml", "lock.yml", "ci.yml"]);
+    assert_eq!(
+        Config::from_json(&unreached).unwrap().unreached_workflows,
+        BTreeSet::from(["ci.yml".to_owned(), "lock.yml".to_owned()])
+    );
+    // Callers run every configured wrapper.
+    unreached["unreachedWorkflows"] = json!(["review.yml"]);
+    let error = Config::from_json(&unreached).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("but callers run .github/workflows/review.yml"),
+        "{error:#}"
+    );
     // A pointer into the configuration, its value, then the error.
     for (pointer, value, expected) in [
         (
@@ -1131,6 +1151,36 @@ fn config_refuses_what_it_cannot_use() {
         ("/requestLimit", json!(u64::MAX), "requestLimit must be"),
         ("/requestLimit", json!("400"), "requestLimit must be"),
         ("/requestLimit", Value::Null, "requestLimit must be"),
+        (
+            "/unreachedWorkflows",
+            json!("ci.yml"),
+            "unreachedWorkflows must be",
+        ),
+        (
+            "/unreachedWorkflows",
+            json!(vec!["ci.yml"; MAX_UNREACHED_WORKFLOWS + 1]),
+            "unreachedWorkflows must be",
+        ),
+        (
+            "/unreachedWorkflows",
+            json!(["sub/ci.yml"]),
+            "invalid unreachedWorkflows entry",
+        ),
+        (
+            "/unreachedWorkflows",
+            json!([".."]),
+            "invalid unreachedWorkflows entry",
+        ),
+        (
+            "/unreachedWorkflows",
+            json!([""]),
+            "invalid unreachedWorkflows entry",
+        ),
+        (
+            "/unreachedWorkflows",
+            json!([1]),
+            "invalid unreachedWorkflows entry",
+        ),
     ] {
         let mut config = valid();
         let (parent, key) = pointer.rsplit_once('/').unwrap();
@@ -1799,11 +1849,49 @@ fn holds_fit_a_comment_and_count_those_left_out() {
     );
 }
 
-#[test]
-fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
+const FOLLOWING_AHEAD: &str = "4444444444444444444444444444444444444444";
+
+/// Tracker follows the wrappers' `main`, at `main`, whose `.github/workflows`
+/// tree is `trees.0` at the bump's merge and `trees.1` at `FOLLOWING_AHEAD`.
+fn following_fixture(
+    main: &str,
+    trees: (&str, &str),
+    tag: Option<&str>,
+    base: &str,
+    current: bool,
+) -> Value {
     let wrappers = "/repos/cgwalters-forge/actions";
     let followed = "cgwalters-forge/actions/.github/workflows/cgwalters-review.yml@main";
-    let ahead = "4".repeat(40);
+    let mut f = discovery_fixture(current);
+    // Following callers need no fork: tracker's would not resolve.
+    f["config"]["callers"][0]["fork"] = json!("cgwalters-bot/missing");
+    let r = &mut f["responses"];
+    // Both tracker's workflow and its configured fixture follow main.
+    let at = "/repos/cgwalters-forge/tracker/contents";
+    r[format!("{at}/{CALLER_WORKFLOW}?ref={CALLER_HEAD}")] = json!({"encoding": "base64",
+        "content": base64(&format!("jobs:\n  review:\n    uses: {followed}\n"))});
+    r[format!("{at}/.github/poll/poll.test.cjs?ref={CALLER_HEAD}")] = json!({"encoding": "base64",
+        "content": base64(&format!("assert pin == '{followed}'\n"))});
+    r[wrappers]["default_branch"] = json!(base);
+    if base != "main" {
+        // The bump is on the default branch either way.
+        r[format!("{wrappers}/compare/{base}...{WRAPPER_MERGE}")] = json!({"status": "behind"});
+    }
+    r[format!("{wrappers}/git/matching-refs/tags/main")] =
+        json!(tag.iter().map(|t| json!({"ref": t})).collect::<Vec<_>>());
+    r[format!("{wrappers}/git/ref/heads/main")] = json!({"object": {"sha": main}});
+    for (at, tree) in [(WRAPPER_MERGE, trees.0), (FOLLOWING_AHEAD, trees.1)] {
+        r[format!("{wrappers}/contents/.github?ref={at}")] = json!([
+            {"name": "dependabot.yml", "type": "file", "sha": "7".repeat(40)},
+            {"name": "workflows", "type": "dir", "sha": tree}
+        ]);
+    }
+    f
+}
+
+#[test]
+fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
+    let ahead = FOLLOWING_AHEAD.to_owned();
     let (bumped, reverted) = ("5".repeat(40), "6".repeat(40));
     let differ = "whose workflows at";
     for (main, workflows, tag, base, current, expected) in [
@@ -1847,31 +1935,7 @@ fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
         ),
     ] {
         for apply in [false, true] {
-            let mut f = discovery_fixture(current);
-            // Following callers need no fork: tracker's would not resolve.
-            f["config"]["callers"][0]["fork"] = json!("cgwalters-bot/missing");
-            let r = &mut f["responses"];
-            // Both tracker's workflow and its configured fixture follow main.
-            let at = "/repos/cgwalters-forge/tracker/contents";
-            r[format!("{at}/{CALLER_WORKFLOW}?ref={CALLER_HEAD}")] = json!({"encoding": "base64",
-                "content": base64(&format!("jobs:\n  review:\n    uses: {followed}\n"))});
-            r[format!("{at}/.github/poll/poll.test.cjs?ref={CALLER_HEAD}")] = json!({"encoding": "base64",
-                "content": base64(&format!("assert pin == '{followed}'\n"))});
-            r[wrappers]["default_branch"] = json!(base);
-            if base != "main" {
-                // The bump is on the default branch either way.
-                r[format!("{wrappers}/compare/{base}...{WRAPPER_MERGE}")] =
-                    json!({"status": "behind"});
-            }
-            r[format!("{wrappers}/git/matching-refs/tags/main")] =
-                json!(tag.iter().map(|t| json!({"ref": t})).collect::<Vec<_>>());
-            r[format!("{wrappers}/git/ref/heads/main")] = json!({"object": {"sha": main}});
-            for (at, tree) in [(WRAPPER_MERGE, &bumped), (&ahead, workflows)] {
-                r[format!("{wrappers}/contents/.github?ref={at}")] = json!([
-                    {"name": "dependabot.yml", "type": "file", "sha": "7".repeat(40)},
-                    {"name": "workflows", "type": "dir", "sha": tree}
-                ]);
-            }
+            let mut f = following_fixture(main, (&bumped, workflows), tag, base, current);
             let out = replay(&f, apply).unwrap();
             assert!(out.contains(expected), "{out}");
             if tag == Some("refs/tags/main") || base != "main" {
@@ -1911,6 +1975,83 @@ fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
             }
         }
     }
+}
+
+#[test]
+fn unreached_workflows_do_not_hold_callers_following_main() {
+    let wrappers = "/repos/cgwalters-forge/actions";
+    let (bumped, moved) = ("5".repeat(40), "6".repeat(40));
+    let entry = |path: &str, mode: &str, kind: &str, sha: char| json!({"path": path, "mode": mode, "type": kind, "sha": sha.to_string().repeat(40)});
+    let wrapper = |sha| entry("cgwalters-review.yml", "100644", "blob", sha);
+    let ci = |sha| entry("ci.yml", "100644", "blob", sha);
+    let differ = "whose workflows at";
+    let unreached = json!(["ci.yml", "lock.yml"]);
+    // The unreached files configured, main's workflows tree entries, then
+    // the outcome; the bump's are the wrapper at a and ci.yml at c.
+    for (configured, ahead, expected) in [
+        // Only CI changed since the bump.
+        (&unreached, vec![wrapper('a'), ci('d')], "v0.6.4: done"),
+        (&unreached, vec![wrapper('a')], "v0.6.4: done"),
+        (
+            &unreached,
+            vec![
+                wrapper('a'),
+                ci('c'),
+                entry("lock.yml", "100644", "blob", 'e'),
+            ],
+            "v0.6.4: done",
+        ),
+        (&json!([]), vec![wrapper('a'), ci('d')], differ),
+        (&Value::Null, vec![wrapper('a'), ci('d')], differ),
+        // The wrapper reverted, made executable, or ci.yml now a directory.
+        (&unreached, vec![wrapper('b'), ci('c')], differ),
+        (
+            &unreached,
+            vec![
+                entry("cgwalters-review.yml", "100755", "blob", 'a'),
+                ci('c'),
+            ],
+            differ,
+        ),
+        (
+            &unreached,
+            vec![wrapper('a'), entry("ci.yml", "040000", "tree", 'c')],
+            differ,
+        ),
+        (
+            &unreached,
+            vec![
+                wrapper('a'),
+                ci('c'),
+                entry("helper.sh", "100755", "blob", 'e'),
+            ],
+            differ,
+        ),
+    ] {
+        let mut f = following_fixture(FOLLOWING_AHEAD, (&bumped, &moved), None, "main", true);
+        if !configured.is_null() {
+            f["config"]["unreachedWorkflows"] = configured.clone();
+        }
+        let r = &mut f["responses"];
+        r[format!("{wrappers}/git/trees/{bumped}")] =
+            json!({"truncated": false, "tree": [wrapper('a'), ci('c')]});
+        r[format!("{wrappers}/git/trees/{moved}")] = json!({"truncated": false, "tree": ahead});
+        for apply in [false, true] {
+            let out = replay(&f, apply).unwrap();
+            assert!(out.contains(expected), "{configured} {ahead:?}: {out}");
+        }
+    }
+
+    // A truncated listing cannot show the rest is the bump's.
+    let mut f = following_fixture(FOLLOWING_AHEAD, (&bumped, &moved), None, "main", true);
+    f["config"]["unreachedWorkflows"] = unreached;
+    let r = &mut f["responses"];
+    for tree in [&bumped, &moved] {
+        r[format!("{wrappers}/git/trees/{tree}")] =
+            json!({"truncated": true, "tree": [wrapper('a')]});
+    }
+    let error = replay(&f, false).unwrap_err();
+    assert!(error.contains("truncated workflows tree"), "{error}");
 }
 
 #[test]

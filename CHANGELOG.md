@@ -11,6 +11,10 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- The release train's optional `unreachedWorkflows` names wrappers workflow
+  files no caller runs, such as `ci.yml`. Edits to them no longer stop a
+  train closing for callers following the wrappers' `main` (agent-board#1123).
+
 - A job plan's new `members` names up to five more issues and pull requests
   for one implement run. No caller takes such a run yet, so the pass holds
   the plan and `agent-board dispatch` refuses it (agent-board#1082).

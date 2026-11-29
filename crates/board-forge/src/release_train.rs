@@ -53,6 +53,8 @@ const FOLLOWED_BRANCH: &str = "main";
 /// that raised the workspace to the train's version, when another PR
 /// superseded the train's bump.
 const SUPERSEDING_COMMITS: u64 = 10;
+/// The most `unreachedWorkflows` entries: a short list a person can review.
+const MAX_UNREACHED_WORKFLOWS: usize = 32;
 
 fn image_pin(version: &str, digest: &str) -> Result<String> {
     if !digest.strip_prefix("sha256:").is_some_and(|s| {
@@ -399,6 +401,7 @@ const KEYS: &[&str] = &[
     "callers",
     "secureHost",
     "requestLimit",
+    "unreachedWorkflows",
 ];
 
 /// A problem with what is to be edited rather than with the API: retrying
@@ -549,6 +552,10 @@ pub struct Config {
     pub secure_host: Option<Target>,
     /// Requests a pass may make, [`REQUEST_LIMIT`] unless configured.
     pub request_limit: u32,
+    /// Off unless configured: files in the wrappers' `.github/workflows`
+    /// that no caller runs, directly or nested, left out when comparing
+    /// those workflows at two commits, so CI edits do not hold the train.
+    pub unreached_workflows: BTreeSet<String>,
 }
 
 fn text(value: &Value, key: &str, what: &str) -> Result<String> {
@@ -569,6 +576,40 @@ fn validate_path(path: &str) -> Result<()> {
         "invalid file {path:?}: expected a path such as .github/workflows/review.yml"
     );
     Ok(())
+}
+
+/// `unreachedWorkflows`: plain file names, none a configured wrapper, which
+/// callers do run.
+fn unreached_workflows(value: &Value, wrappers: &Target) -> Result<BTreeSet<String>> {
+    let Some(names) = value.get("unreachedWorkflows") else {
+        return Ok(BTreeSet::new());
+    };
+    let names = names
+        .as_array()
+        .filter(|n| n.len() <= MAX_UNREACHED_WORKFLOWS)
+        .with_context(|| {
+            format!(
+                "unreachedWorkflows must be a list of at most {MAX_UNREACHED_WORKFLOWS} file names"
+            )
+        })?;
+    let mut out = BTreeSet::new();
+    for name in names {
+        let name = name
+            .as_str()
+            .filter(|n| !n.is_empty() && *n != "." && *n != ".." && !n.contains('/'))
+            .with_context(|| {
+                format!(
+                    "invalid unreachedWorkflows entry {name}: expected a file name such as ci.yml"
+                )
+            })?;
+        let path = format!(".github/workflows/{name}");
+        ensure!(
+            !wrappers.files.contains(&path),
+            "unreachedWorkflows lists {name}, but callers run {path}"
+        );
+        out.insert(name.to_owned());
+    }
+    Ok(out)
 }
 
 fn target(value: &Value, what: &str, keys: &[&str]) -> Result<Target> {
@@ -670,6 +711,7 @@ impl Config {
             })
             .transpose()?
             .unwrap_or(REQUEST_LIMIT);
+        let unreached_workflows = unreached_workflows(value, &wrappers)?;
         Ok(Self {
             bot,
             release,
@@ -682,6 +724,7 @@ impl Config {
             callers,
             secure_host,
             request_limit,
+            unreached_workflows,
         })
     }
 
@@ -1841,10 +1884,44 @@ impl Pass<'_> {
             .transpose()
     }
 
-    /// Whether `repo` has the same `.github/workflows` tree at `a` and `b`.
+    /// Whether `repo` has the same `.github/workflows` tree at `a` and `b`,
+    /// or, with `unreachedWorkflows`, the same entries outside them.
     fn same_workflows(&mut self, repo: &str, a: &str, b: &str) -> Result<bool> {
-        let a = self.workflows(repo, a)?;
-        Ok(a.is_some() && a == self.workflows(repo, b)?)
+        let Some(a) = self.workflows(repo, a)? else {
+            return Ok(false);
+        };
+        let Some(b) = self.workflows(repo, b)? else {
+            return Ok(false);
+        };
+        if a == b {
+            return Ok(true);
+        }
+        if self.config.unreached_workflows.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.reached_entries(repo, &a)? == self.reached_entries(repo, &b)?)
+    }
+
+    /// The entries of `repo`'s workflows tree `tree` (name, mode, type and
+    /// object, so a mode change or a subdirectory's edit counts), but for
+    /// files in `unreachedWorkflows`.
+    fn reached_entries(&mut self, repo: &str, tree: &str) -> Result<BTreeSet<[String; 4]>> {
+        ensure!(full_sha(tree), "invalid workflows tree {tree:?} for {repo}");
+        let listing = self.cached(&format!("/repos/{repo}/git/trees/{tree}"))?;
+        ensure!(
+            listing["truncated"] == false,
+            "truncated workflows tree {tree} for {repo}"
+        );
+        let mut entries = BTreeSet::new();
+        for entry in list(&listing["tree"])? {
+            let path = string(entry, "/path")?;
+            let kind = string(entry, "/type")?;
+            if kind == "blob" && self.config.unreached_workflows.contains(&path) {
+                continue;
+            }
+            entries.insert([path, string(entry, "/mode")?, kind, string(entry, "/sha")?]);
+        }
+        Ok(entries)
     }
 
     fn discovery_contents(&mut self, repo: &str, sha: &str, path: &str) -> Result<String> {
