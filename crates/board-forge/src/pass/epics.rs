@@ -15,7 +15,7 @@ use crate::epic_apply::{self, Outcome, Preconditions, Receipt};
 use crate::plan::{
     Comment, DISPATCH_MARKER, PLAN_FENCE, fenced_json, has_fence, newest_fenced, no_fenced, plan_id,
 };
-use crate::session_apply;
+use crate::{runs, session_apply};
 
 /// Open epics listed a request. Each brings its labels and board items, so
 /// the page is kept small; its sub-issues are read apart ([`SUBS_PER_PAGE`]).
@@ -671,6 +671,8 @@ pub(super) enum Next {
         record: String,
         at: OffsetDateTime,
         run: Option<u64>,
+        /// The repository the record's run URL names ([`runs::recorded_repo`]).
+        on: std::result::Result<Option<String>, String>,
         retried: Option<String>,
     },
     /// Due to be planned, and why.
@@ -718,9 +720,18 @@ pub(super) struct Inputs<'a> {
 
 /// The run a dispatch record names, `…/actions/runs/ID`.
 pub(super) fn record_run(body: &str) -> Option<u64> {
-    let (_, rest) = body.split_once("/actions/runs/")?;
+    let (_, rest) = body.split_once(runs::RUNS_PATH)?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
+}
+
+/// The repository a dispatch record's run URL names, `None` for a legacy
+/// record without one; a run on another host, why it cannot be read.
+fn record_repo(body: &str) -> std::result::Result<Option<String>, String> {
+    match runs::recorded_repo(body) {
+        Ok(repo) => Ok(repo.map(str::to_owned)),
+        Err(error) => Err(format!("{error:#}")),
+    }
 }
 
 /// The plan comment the planning request `record` dispatched, where a
@@ -819,6 +830,7 @@ pub(super) fn decide(i: &Inputs) -> Next {
                             record: q.url.clone(),
                             at: q.changed,
                             run: record_run(&q.body),
+                            on: record_repo(&q.body),
                             retried: retried(i.comments, &writers, q),
                         };
                     }
@@ -901,6 +913,7 @@ pub(super) fn decide(i: &Inputs) -> Next {
             record: q.url.clone(),
             at: q.changed,
             run: record_run(&q.body),
+            on: record_repo(&q.body),
             retried: retried(i.comments, &writers, q),
         };
     }
@@ -2047,6 +2060,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 record,
                 at,
                 run,
+                on,
                 retried,
             } => {
                 // When the request is unresolved, from which its retry is
@@ -2054,7 +2068,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 let ended = match run {
                     None => ((self.now - at).whole_seconds() >= UNCONFIRMED_SECONDS)
                         .then(|| (at, "GitHub did not name its run".to_owned())),
-                    Some(run) => match self.finished(run) {
+                    Some(run) => match on
+                        .map_err(anyhow::Error::msg)
+                        .and_then(|on| self.finished(on.as_deref(), run))
+                    {
                         Ok(Some((done, how))) => ((self.now - done).whole_seconds()
                             >= ANSWER_SECONDS)
                             .then(|| (done, format!("its run {run} {how}"))),
@@ -2119,15 +2136,22 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
     }
 
-    /// When the caller's run `id` finished and how, or `None` while it runs.
+    /// When run `id` finished and how, or `None` while it runs: on the
+    /// repository its record names, or the caller's for a legacy record.
     /// A run deleted since is finished, and one [`Self::ended`] while
-    /// `in_progress` is finished with no conclusion.
-    fn finished(&self, id: u64) -> Result<Option<(OffsetDateTime, String)>> {
-        let repo = &self.config.dispatch_repo;
+    /// `in_progress` is finished with no conclusion. A 404 from another
+    /// repository than the caller's may be a run the token cannot see, so
+    /// it is an error, not a deletion that would plan the epic again at once.
+    fn finished(&self, on: Option<&str>, id: u64) -> Result<Option<(OffsetDateTime, String)>> {
+        let caller = &self.config.dispatch_repo;
+        let repo = on.unwrap_or(caller);
         let url = format!("{API_ROOT}repos/{repo}/actions/runs/{id}");
         let response = self.client.get(&url, None)?;
         let ended = |run: &Value| run["status"] == "completed" || self.ended(repo, run);
         match response.status {
+            404 if !repo.eq_ignore_ascii_case(caller) => {
+                bail!("run {id} on {repo}, not dispatchRepo {caller}, is not visible (HTTP 404)")
+            }
             404 => Ok(Some((OffsetDateTime::UNIX_EPOCH, "was deleted".into()))),
             200 if ended(&response.body) => Ok(Some((
                 time(&response.body, "updated_at").context("the run has no update time")?,

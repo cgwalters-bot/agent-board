@@ -336,13 +336,25 @@ fn posted(replay: &Replay, n: u64, id: u64, author: &str, minutes: i64, body: &s
 /// A planning request on tracker#596 `minutes` before the recording, after
 /// its plan: the record of a dispatch whose run is 77.
 fn requested(replay: &mut Replay, minutes: i64) {
+    requested_on(
+        replay,
+        minutes,
+        "https://github.com/cgwalters-forge/tracker",
+    );
+}
+
+/// [`requested`], its run's page under `root`, as a pass dispatching on
+/// another host recorded it.
+fn requested_on(replay: &mut Replay, minutes: i64, root: &str) {
     let record = posted(
         replay,
         596,
         7_000_000_001,
         "cgwalters-bot",
         minutes,
-        "<!-- agent-board-dispatch: 7000000000@2026-10-23T20:03:00Z -->\nDispatched the plan in https://github.com/cgwalters-forge/tracker/issues/596#issuecomment-7000000000: [run](https://github.com/cgwalters-forge/tracker/actions/runs/77).",
+        &format!(
+            "<!-- agent-board-dispatch: 7000000000@2026-10-23T20:03:00Z -->\nDispatched the plan in https://github.com/cgwalters-forge/tracker/issues/596#issuecomment-7000000000: [run]({root}/actions/runs/77)."
+        ),
     );
     comments(replay, COMMENTS_596).push(record);
 }
@@ -369,6 +381,11 @@ fn retried(replay: &mut Replay) {
 /// Run 77 as GitHub answers it: finished in failure `minutes` before the
 /// recording, or in progress.
 fn run_77(replay: &mut Replay, minutes: Option<i64>) {
+    run_77_on(replay, "cgwalters-forge/tracker", minutes);
+}
+
+/// [`run_77`] as `repo` answers it.
+fn run_77_on(replay: &mut Replay, repo: &str, minutes: Option<i64>) {
     let body = match minutes {
         Some(m) => {
             let at = replay.now - time::Duration::minutes(m);
@@ -378,8 +395,16 @@ fn run_77(replay: &mut Replay, minutes: Option<i64>) {
         None => json!({"id": 77, "status": "in_progress"}),
     };
     replay.requests.push(json!({
-        "request": {"get": format!("{API_ROOT}repos/cgwalters-forge/tracker/actions/runs/77")},
+        "request": {"get": format!("{API_ROOT}repos/{repo}/actions/runs/77")},
         "answer": {"status": 200, "link": null, "body": body},
+    }));
+}
+
+/// Run 77 as `repo` answers it: not there, or not visible to the token.
+fn run_77_gone(replay: &mut Replay, repo: &str) {
+    replay.requests.push(json!({
+        "request": {"get": format!("{API_ROOT}repos/{repo}/actions/runs/77")},
+        "answer": {"status": 404, "link": null, "body": {"message": "Not Found"}},
     }));
 }
 
@@ -816,6 +841,40 @@ fn replay_epic_scenarios() {
             "start planning cgwalters-forge/tracker#596 pool=claude: its planning request https://github.com/cgwalters-forge/tracker/issues/596#issuecomment-7000000001 got no plan, retried once",
             0,
             None,
+        ),
+        // Recorded before dispatchRepo moved to tracker: its run is read on
+        // the old host, never on tracker, whose answers here would replan.
+        (
+            "a request recorded on the old dispatch host whose run just finished waits there",
+            Box::new(|r| {
+                requested_on(r, 60, "https://github.com/cgwalters-forge/old-tracker");
+                run_77_on(r, "cgwalters-forge/old-tracker", Some(1));
+                run_77(r, Some(7 * 60));
+            }),
+            "hold epic cgwalters-forge/tracker#596: its planning request https://github.com/cgwalters-forge/tracker/issues/596#issuecomment-7000000001 waits for its plan",
+            0,
+            Some((HoldKind::Dispatched, false)),
+        ),
+        (
+            "a run the old dispatch host does not show is unreadable, not deleted",
+            Box::new(|r| {
+                requested_on(r, 60, "https://github.com/cgwalters-forge/old-tracker");
+                run_77_gone(r, "cgwalters-forge/old-tracker");
+                run_77_gone(r, "cgwalters-forge/tracker");
+            }),
+            "hold epic cgwalters-forge/tracker#596: its planning run 77 could not be read: run 77 on cgwalters-forge/old-tracker, not dispatchRepo cgwalters-forge/tracker, is not visible (HTTP 404)",
+            1,
+            Some((HoldKind::Unreadable, false)),
+        ),
+        (
+            "a run recorded on another forge is never read on dispatchRepo",
+            Box::new(|r| {
+                requested_on(r, 60, "https://forge.test/cgwalters-forge/tracker");
+                run_77_gone(r, "cgwalters-forge/tracker");
+            }),
+            "hold epic cgwalters-forge/tracker#596: its planning run 77 could not be read: run recorded on an unsupported host: https://forge.test/cgwalters-forge/tracker",
+            1,
+            Some((HoldKind::Unreadable, false)),
         ),
         (
             "a retry that got no plan either is held and asks the operator",

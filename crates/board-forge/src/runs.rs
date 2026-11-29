@@ -63,6 +63,32 @@ pub fn find(transport: &impl Rest, caller: &str, item: &ItemRef, kind: &str) -> 
     Ok(url.into())
 }
 
+/// Where a run's page lives: `RUN_HOST` + `OWNER/REPO` + [`RUNS_PATH`] + id.
+pub const RUN_HOST: &str = "https://github.com/";
+
+pub const RUNS_PATH: &str = "/actions/runs/";
+
+/// The repository the first run URL in a stored record names, which its run
+/// is read on; `None` for a legacy record without one, read on `dispatchRepo`.
+/// A run URL on another host is an error, never a run on `dispatchRepo`: a
+/// record written before a dispatch-host change still names the old host.
+pub fn recorded_repo(record: &str) -> Result<Option<&str>> {
+    let Some((head, _)) = record.split_once(RUNS_PATH) else {
+        return Ok(None);
+    };
+    let url = (head.rsplit(|c: char| !(c.is_ascii_alphanumeric() || ":/._-".contains(c))))
+        .next()
+        .unwrap_or(head);
+    if !url.contains("://") {
+        return Ok(None);
+    }
+    let repo = url
+        .strip_prefix(RUN_HOST)
+        .with_context(|| format!("run recorded on an unsupported host: {url}"))?;
+    crate::poll::validate_repository(repo).context("run recorded under an invalid repository")?;
+    Ok(Some(repo))
+}
+
 /// dispatch.yml names a run `KIND OWNER/REPO#N`, plus ` (POOL)` when a pool is given.
 /// Anything else after the target stays a non-match, so a title cannot claim an item
 /// by merely mentioning it.
@@ -194,6 +220,42 @@ mod tests {
         ] {
             let title = "implement example/code#3";
             assert_eq!(case(title, url, "Example/Runners"), ok, "{url}");
+        }
+    }
+
+    #[test]
+    fn recorded_repo_names_the_recording_host() {
+        for (record, want) in [
+            (
+                "Dispatched: [run](https://github.com/old/tracker/actions/runs/7).",
+                Ok(Some("old/tracker")),
+            ),
+            (
+                "<!-- m: 1@t -->\nhttps://github.com/new/tracker/actions/runs/7",
+                Ok(Some("new/tracker")),
+            ),
+            // Legacy records name no repository; their run is on dispatchRepo.
+            ("Dispatched: started.", Ok(None)),
+            ("run …/actions/runs/7", Ok(None)),
+            (
+                "[run](https://forge.test/old/tracker/actions/runs/7)",
+                Err("unsupported host"),
+            ),
+            (
+                "[run](https://github.com/old/../actions/runs/7)",
+                Err("invalid repository"),
+            ),
+            (
+                "[run](https://github.com/old/a/b/actions/runs/7)",
+                Err("invalid repository"),
+            ),
+        ] {
+            let got = recorded_repo(record).map_err(|e| format!("{e:#}"));
+            match (got, want) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want, "{record}"),
+                (Err(got), Err(want)) => assert!(got.contains(want), "{record}: {got}"),
+                (got, _) => panic!("{record}: {got:?}"),
+            }
         }
     }
 }

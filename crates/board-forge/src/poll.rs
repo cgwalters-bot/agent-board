@@ -3311,6 +3311,9 @@ pub struct Marker {
     pub diagnosed: bool,
     pub sha: Option<String>,
     pub run: Option<u64>,
+    /// The repository `run` was dispatched on, written with it
+    /// ([`Marker::set_run`]); a legacy marker without it ran on `dispatchRepo`.
+    pub run_repo: Option<String>,
     pub at: Option<String>,
     /// Written next to the label; with the label gone, someone took it off.
     pub stopped: bool,
@@ -3482,6 +3485,9 @@ impl Marker {
         }
         if let Some(run) = self.run {
             state["run"] = run.into();
+            if let Some(repo) = &self.run_repo {
+                state["run_repo"] = repo.as_str().into();
+            }
         }
         if self.stopped {
             state["stopped"] = true.into();
@@ -3584,6 +3590,33 @@ impl Marker {
         }
     }
 
+    /// Names `run`, dispatched on `caller`, as the marker's run.
+    fn set_run(&mut self, run: &Handle, caller: &str) -> Result<()> {
+        self.run = Some(run_number(run)?);
+        self.run_repo = Some(caller.to_owned());
+        Ok(())
+    }
+
+    /// The repository the marker's run is read on: the one it was dispatched
+    /// on, or `caller` for a legacy marker that does not say. A run recorded
+    /// on another repository is read there, never on `caller`.
+    fn run_repo<'a>(&'a self, caller: &'a str) -> Result<&'a str> {
+        let repo = self.run_repo.as_deref().unwrap_or(caller);
+        validate_repository(repo).context("the fix marker's run repository")?;
+        Ok(repo)
+    }
+
+    /// The marker's run, `OWNER/REPO` and id, as a URL people follow.
+    fn run_url(&self, caller: &str) -> String {
+        let repo = self.run_repo.as_deref().unwrap_or(caller);
+        let id = self.run.unwrap_or_default();
+        format!(
+            "{}{repo}{}{id}",
+            crate::runs::RUN_HOST,
+            crate::runs::RUNS_PATH
+        )
+    }
+
     /// The round of the run the marker names, as a decision line says it.
     fn round_name(&self) -> String {
         if self.continuing {
@@ -3675,6 +3708,7 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
                 .unwrap_or(rounds > LEGACY_FIX_ROUNDS),
             sha: state["sha"].as_str().map(str::to_owned),
             run: state["run"].as_u64().filter(|r| *r > 0),
+            run_repo: state["run_repo"].as_str().map(str::to_owned),
             at: state["at"].as_str().map(str::to_owned),
             stopped: state["stopped"].as_bool().unwrap_or(false),
             missing_data_run: state["missing_data_run"].as_u64().filter(|id| *id > 0),
@@ -4771,11 +4805,7 @@ fn started(
     let since = timestamp(marker.at.as_deref()).max(fix_run.and_then(run_wait_since));
     if let Some(run) = fix_run.filter(|r| r["status"] == "completed") {
         let conclusion = run["conclusion"].as_str().unwrap_or("null");
-        let url = format!(
-            "https://github.com/{}/actions/runs/{}",
-            config.dispatch_repo,
-            marker.run.unwrap_or_default()
-        );
+        let url = marker.run_url(&config.dispatch_repo);
         let mut charged = String::new();
         if conclusion != "success" {
             match outages {
@@ -7217,6 +7247,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             },
             sha: Some(head.to_owned()),
             run: None,
+            run_repo: None,
             at: Some(self.now.replace_nanosecond(0)?.format(&Rfc3339)?),
             stopped: false,
             missing_data_run: None,
@@ -7302,7 +7333,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some(run) = run else {
             return Ok("run started".into());
         };
-        marker.run = Some(run_number(&run)?);
+        marker.set_run(&run, &self.config.dispatch_repo)?;
         self.record_run(repo, &marker, &format!("{of}: [run]({}).", run.url))?;
         Ok(run.url)
     }
@@ -9007,8 +9038,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// attribute a run-scoped report to a rerun. Never read patches or logs.
     /// Only a public caller's report is quoted: its artifacts are already
     /// readable by anyone who can read the pull request.
-    fn empty_fix_reason(&mut self, id: u64, run: &Value) -> Result<Option<String>> {
-        let repo = self.config.dispatch_repo.clone();
+    fn empty_fix_reason(&mut self, marker: &Marker, run: &Value) -> Result<Option<String>> {
+        let Some(id) = marker.run else {
+            return Ok(None);
+        };
+        let repo = marker.run_repo(&self.config.dispatch_repo)?.to_owned();
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
             .policy
@@ -9094,7 +9128,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some(id) = marker.run else {
             return Ok(false);
         };
-        let repo = self.config.dispatch_repo.clone();
+        let repo = marker.run_repo(&self.config.dispatch_repo)?.to_owned();
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
             .policy
@@ -9999,11 +10033,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         let running = match marker.run {
             Some(run) => {
-                self.get(&format!(
-                    "repos/{}/actions/runs/{run}",
-                    self.config.dispatch_repo
-                ))?["status"]
-                    != "completed"
+                let on = marker.run_repo(&self.config.dispatch_repo)?;
+                self.get(&format!("repos/{on}/actions/runs/{run}"))?["status"] != "completed"
             }
             // A legacy marker without a time has no window to wait out.
             None => timestamp(marker.at.as_deref())
@@ -10361,10 +10392,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     && !marker.stopped
                     && !labelled(&pull) =>
             {
-                Some(self.get(&format!(
-                    "repos/{}/actions/runs/{run}",
-                    self.config.dispatch_repo
-                ))?)
+                let on = marker.run_repo(&self.config.dispatch_repo)?;
+                Some(self.get(&format!("repos/{on}/actions/runs/{run}"))?)
             }
             _ => None,
         };
@@ -10427,9 +10456,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             step(
                 "needs-human",
                 format!(
-                    "recorded run https://github.com/{}/actions/runs/{} handed back missing required data and pushed no new head for {}; automatic recovery is held",
-                    self.config.dispatch_repo,
-                    marker.run.unwrap_or_default(),
+                    "recorded run {} handed back missing required data and pushed no new head for {}; automatic recovery is held",
+                    marker.run_url(&self.config.dispatch_repo),
                     short(head)
                 ),
             )
@@ -10504,11 +10532,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 // its hand-back. Only a known successful run releases this
                 // gate; a dispatch without a run ID needs a person to check.
                 let run = marker.run.and_then(|run| {
-                    self.get(&format!(
-                        "repos/{}/actions/runs/{run}",
-                        self.config.dispatch_repo
-                    ))
-                    .ok()
+                    let on = marker.run_repo(&self.config.dispatch_repo).ok()?;
+                    self.get(&format!("repos/{on}/actions/runs/{run}")).ok()
                 });
                 match run {
                     None => {
@@ -10818,9 +10843,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if writing
             && (supervisor_empty_fix || quoted_stop)
             && marker.sha.as_deref() == Some(head)
-            && let (Some(id), Some(run)) = (marker.run, &fix_run)
+            && let Some(run) = &fix_run
         {
-            match self.empty_fix_reason(id, run) {
+            match self.empty_fix_reason(&marker, run) {
                 Ok(message) => self.empty_fix_message = message,
                 Err(error) => evidence_error = Some(error),
             }
@@ -11028,8 +11053,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 };
                 let run = marker.run.context("a run rerun without its run")?;
                 let caller = self.config.dispatch_repo.clone();
+                let on = marker.run_repo(&caller)?.to_owned();
                 let pool = marker.pool.clone().filter(|p| !p.is_empty());
-                if let Err(why) = self.admits() {
+                // The dispatch token is for dispatchRepo: a run recorded on
+                // another repository is not re-run there, nor on dispatchRepo.
+                if !on.eq_ignore_ascii_case(&caller) {
+                    Ok(Some(format!(
+                        "not re-run: run {run} was recorded on {on}, not dispatchRepo {caller}"
+                    )))
+                } else if let Err(why) = self.admits() {
                     Ok(Some(format!("not re-run: {why}")))
                 } else {
                     let done = self.rerun(dispatcher, (&caller, run), pool, &fix)?;
@@ -21848,60 +21880,85 @@ mod tests {
             assert_eq!(read, reruns || unstall, "{name}");
         }
         // A fix round's run that failed on its first attempt, as the caller's
-        // token started it: its failed jobs run once more, as a dispatch.
-        let mut fake = github();
-        let marker = json!({"rounds": 1, "sha": head, "run": 7});
-        let comment =
-            json!({"id": 1, "user": {"login": BOT}, "body": marker_body(&marker, "Fix round.")});
-        fake.page(
-            &format!("repos/{REPO}/issues/470/comments?per_page=100"),
-            None,
-            None,
-            json!([comment]),
-        );
-        fake.pulls.insert(
-            470,
-            pull(
-                "pull-470",
-                json!({"contexts": {"review": {"state": "FAILURE"}}}),
+        // token started it: its failed jobs run once more, as a dispatch. A
+        // marker from before dispatchRepo moved to tracker names the old host
+        // its run is read on, and is not re-run with tracker's token.
+        const OLD: &str = "cgwalters-forge/old-tracker";
+        let rerun = ["POST repos/cgwalters-forge/tracker/actions/runs/7/rerun-failed-jobs"];
+        for (run_repo, on, ends, writes) in [
+            (None, "cgwalters-forge/tracker", " -> re-run", &rerun[..]),
+            (
+                Some("cgwalters-forge/tracker"),
+                "cgwalters-forge/tracker",
+                " -> re-run",
+                &rerun[..],
             ),
-        );
-        fake.page(
-            "repos/cgwalters-forge/tracker/actions/runs/7",
-            None,
-            None,
-            json!({"status": "completed", "conclusion": "failure", "run_attempt": 1,
-                "created_at": "2026-10-12T01:00:00Z", "updated_at": "2026-10-12T01:59:30Z"}),
-        );
-        let mut cfg = config();
-        cfg.policy.reruns = true;
-        let dispatcher = Fake::default();
-        let follow = [REPO.to_owned()];
-        let caps = caps::Caps::new(caps::Limits {
-            dispatch: Some(1),
-            writes: Some(0),
-            status_changes: None,
-        });
-        let outcome = run_capped(
-            &fake,
-            &fake,
-            &cfg,
-            State::default(),
-            (&[], &follow),
-            applying(&dispatcher),
-            Some(&caps),
-            now(),
-        )
-        .unwrap();
-        let got = outcome.lines.last().unwrap();
-        assert!(got.starts_with(&format!("run rerun {REPO}#470 {}: fix round 1's run https://github.com/cgwalters-forge/tracker/actions/runs/7 ended (failure)", short(&head))), "{got}");
-        assert!(got.ends_with(" -> re-run"), "{got}");
-        assert_eq!(outcome.dispatched, 1);
-        assert!(fake.writes.borrow().is_empty());
-        assert_eq!(
-            written(&dispatcher.writes),
-            ["POST repos/cgwalters-forge/tracker/actions/runs/7/rerun-failed-jobs"]
-        );
+            (
+                Some(OLD),
+                OLD,
+                " -> not re-run: run 7 was recorded on cgwalters-forge/old-tracker, not dispatchRepo cgwalters-forge/tracker",
+                &[][..],
+            ),
+        ] {
+            let mut fake = github();
+            let mut marker = json!({"rounds": 1, "sha": head, "run": 7});
+            if let Some(repo) = run_repo {
+                marker["run_repo"] = repo.into();
+            }
+            let comment = json!({"id": 1, "user": {"login": BOT}, "body": marker_body(&marker, "Fix round.")});
+            fake.page(
+                &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+                None,
+                None,
+                json!([comment]),
+            );
+            fake.pulls.insert(
+                470,
+                pull(
+                    "pull-470",
+                    json!({"contexts": {"review": {"state": "FAILURE"}}}),
+                ),
+            );
+            // Only the recording host answers: a read on another fails.
+            fake.page(
+                &format!("repos/{on}/actions/runs/7"),
+                None,
+                None,
+                json!({"status": "completed", "conclusion": "failure", "run_attempt": 1,
+                    "created_at": "2026-10-12T01:00:00Z", "updated_at": "2026-10-12T01:59:30Z"}),
+            );
+            let mut cfg = config();
+            cfg.policy.reruns = true;
+            let dispatcher = Fake::default();
+            let follow = [REPO.to_owned()];
+            let caps = caps::Caps::new(caps::Limits {
+                dispatch: Some(1),
+                writes: Some(0),
+                status_changes: None,
+            });
+            let outcome = run_capped(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                (&[], &follow),
+                applying(&dispatcher),
+                Some(&caps),
+                now(),
+            )
+            .unwrap();
+            let got = outcome.lines.last().unwrap();
+            let url = format!("https://github.com/{on}/actions/runs/7");
+            let start = format!(
+                "run rerun {REPO}#470 {}: fix round 1's run {url} ended (failure)",
+                short(&head)
+            );
+            assert!(got.starts_with(&start), "{got}");
+            assert!(got.ends_with(ends), "{got}");
+            assert_eq!(outcome.dispatched, writes.len(), "{got}");
+            assert!(fake.writes.borrow().is_empty());
+            assert_eq!(written(&dispatcher.writes), writes, "{got}");
+        }
     }
 
     #[test]

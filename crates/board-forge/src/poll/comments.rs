@@ -1327,7 +1327,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         marker.comments = std::mem::take(&mut marker.pending);
         let run = match run {
             Some(run) => {
-                marker.run = Some(run_number(&run)?);
+                marker.set_run(&run, &self.config.dispatch_repo)?;
                 self.record_run(repo, &marker, &format!("{of}: [run]({}).", run.url))?;
                 run.url
             }
@@ -1764,10 +1764,8 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         if !marker.stopped && marker.sha.as_deref() == Some(head.as_str()) {
             let running = match marker.run {
                 Some(run) => {
-                    let run = self.get(&format!(
-                        "repos/{}/actions/runs/{run}",
-                        self.config.dispatch_repo
-                    ))?;
+                    let on = marker.run_repo(&self.config.dispatch_repo)?;
+                    let run = self.get(&format!("repos/{on}/actions/runs/{run}"))?;
                     run["status"] != "completed"
                 }
                 None => !older_than(self.now, marker.at.as_deref(), FIX_RUN_TIMEOUT_SECONDS),
@@ -1914,7 +1912,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             self.record_run(repo, &marker, &format!("{of}: started."))?;
             return Ok((true, format!("fix round {round} -> run started")));
         };
-        marker.run = Some(run_number(&run)?);
+        marker.set_run(&run, &self.config.dispatch_repo)?;
         self.record_run(repo, &marker, &format!("{of}: [run]({}).", run.url))?;
         Ok((true, format!("fix round {round} -> {}", run.url)))
     }
@@ -3245,6 +3243,9 @@ pub(super) mod tests {
             .clone();
         let marker = find_marker(&thread, BOT);
         assert_eq!((marker.rounds, marker.run), (1, Some(1234)));
+        // It names the repository the run was dispatched on, which a later
+        // pass reads it on whatever dispatchRepo is then.
+        assert_eq!(marker.run_repo.as_deref(), Some(DISPATCH));
         assert_eq!(marker.comments, ["issuecomment-100", "discussion_r200"]);
         // On someone else's pull request, the round is one comment of the
         // bot's: its claim, written over as its marker (agent-board#223).
