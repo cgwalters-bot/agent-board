@@ -46,6 +46,10 @@ const MAX_WORKFLOW_REFERENCES: usize = 128;
 /// A caller reference at this branch of the wrappers follows them on purpose:
 /// it is never edited, and discovery checks once what the branch serves.
 const FOLLOWED_BRANCH: &str = "main";
+/// How many of the newest commits changing Cargo.toml to search for the one
+/// that raised the workspace to the train's version, when another PR
+/// superseded the train's bump.
+const SUPERSEDING_COMMITS: u64 = 10;
 
 fn image_pin(version: &str, digest: &str) -> Result<String> {
     if !digest.strip_prefix("sha256:").is_some_and(|s| {
@@ -1026,6 +1030,23 @@ pub fn bump_cargo(toml: &str, lock: &str, from: &str, to: &str) -> Result<(Strin
         Some(raised) if lock_raised != lock => Ok((raised, lock_raised)),
         _ => stall(format!("no workspace version {from} to raise")),
     }
+}
+
+/// The names of the path packages (no `source`) in Cargo.lock at `version`.
+fn path_packages<'l>(lock: &'l str, version: &str) -> BTreeSet<&'l str> {
+    let field = |block: &'l str, key: &str| {
+        block.lines().find_map(|l| {
+            l.strip_prefix(key)?
+                .strip_prefix(" = \"")?
+                .strip_suffix('"')
+        })
+    };
+    lock.split("\n\n")
+        .filter(|block| block.starts_with("[[package]]"))
+        .filter(|block| field(block, "source").is_none())
+        .filter(|block| field(block, "version") == Some(version))
+        .filter_map(|block| field(block, "name"))
+        .collect()
 }
 
 /// After `s`, which starts with `TARGET/.github/workflows/` of length
@@ -2167,6 +2188,87 @@ impl Pass<'_> {
         Ok(workspace_version(&decode(&toml["content"])?).map(str::to_owned))
     }
 
+    /// The PR that merged the version bump to `version` into the release
+    /// repository's default branch, if its head carries `version` in
+    /// Cargo.toml and Cargo.lock: another PR may carry the bump, closing the
+    /// train's own (tracker#1726). Stalls unless the commit that raised it
+    /// is the merge of exactly one PR into that branch, as nothing else
+    /// went through its review.
+    fn superseding(&mut self, version: &str) -> Result<Option<Pull>> {
+        let repo = &self.config.release.repository;
+        let base = self.default_branch(repo)?;
+        let head = string(
+            &self.get(&format!("/repos/{repo}/commits/{}", encode(&base)))?,
+            "/sha",
+        )?;
+        let paths = ["Cargo.toml".to_owned(), "Cargo.lock".to_owned()];
+        let files = self.contents(repo, &head, &paths)?;
+        if workspace_version(&files[0].1) != Some(version) {
+            return Ok(None);
+        }
+        let path = format!(
+            "/repos/{repo}/commits?sha={head}&path=Cargo.toml&per_page={SUPERSEDING_COMMITS}"
+        );
+        let commits = self.get(&path)?;
+        // Each commit's version, read as the previous one's parent.
+        let mut known: Option<(String, Option<String>)> = None;
+        for commit in list(&commits)? {
+            let sha = string(commit, "/sha")?;
+            let at = match known.take() {
+                Some((parent, at)) if parent == sha => at,
+                _ => self.workspace(repo, &sha)?,
+            };
+            if at.as_deref() != Some(version) {
+                return stall(format!(
+                    "{repo}'s {base} is at {version}, but not since {sha} changed Cargo.toml"
+                ));
+            }
+            let parent = string(commit, "/parents/0/sha")?;
+            let before = self.workspace(repo, &parent)?;
+            known = Some((parent.clone(), before.clone()));
+            let Some(before) = before else {
+                return stall(format!("{repo} has no workspace version at {parent}"));
+            };
+            if before == version {
+                continue;
+            }
+            // A path package may keep its own version, as agentic-job's
+            // safe-outputs does, so only one raised with the workspace is sure.
+            let parent_lock = self.contents(repo, &parent, &paths[1..])?;
+            let before_lock = path_packages(&parent_lock[0].1, &before);
+            if before_lock.is_disjoint(&path_packages(&files[1].1, version)) {
+                return stall(format!(
+                    "{repo}'s {base} raised Cargo.toml to {version} in {sha}, but not its path packages in Cargo.lock from {before}"
+                ));
+            }
+            let pulls = self.get(&format!("/repos/{repo}/commits/{sha}/pulls"))?;
+            let merged: Vec<&Value> = list(&pulls)?
+                .iter()
+                .filter(|pr| {
+                    pr["merged_at"].as_str().is_some_and(|m| !m.is_empty())
+                        && pr["merge_commit_sha"].as_str() == Some(sha.as_str())
+                        && pr["base"]["repo"]["full_name"].as_str() == Some(repo.as_str())
+                        && pr["base"]["ref"].as_str() == Some(base.as_str())
+                })
+                .collect();
+            let [pr] = merged[..] else {
+                return stall(format!(
+                    "{sha} raised {repo}'s {base} to {version}, but is not the merge of one PR into it"
+                ));
+            };
+            return Ok(Some(Pull {
+                state: string(pr, "/state")?,
+                merged_at: pr["merged_at"].as_str().map(str::to_owned),
+                html_url: string(pr, "/html_url")?,
+                merge_commit_sha: Some(sha),
+                stray: None,
+            }));
+        }
+        stall(format!(
+            "none of the last {SUPERSEDING_COMMITS} commits changing {repo}'s Cargo.toml raised it to {version}"
+        ))
+    }
+
     /// The bot's records on `issue` of dispatching the release workflow for
     /// `version`, earliest first: the comment's id, the commit dispatched
     /// and when.
@@ -2505,6 +2607,23 @@ impl Pass<'_> {
             Err(e) if status(&e) == Some(404) => None,
             release => Some(release?),
         };
+        let superseded = facts.release.is_none()
+            && (facts.bump.as_ref()).is_some_and(|b| b.stray.is_none() && b.closed_unmerged());
+        if superseded {
+            match self.superseding(&version) {
+                Ok(Some(pr)) => {
+                    let ours = facts.bump.as_ref().map_or("", |b| b.html_url.as_str());
+                    self.log(&format!(
+                        "the version bump {ours} was closed unmerged, but {} merged v{version}: following it",
+                        pr.html_url
+                    ))?;
+                    facts.bump = Some(pr);
+                }
+                Ok(None) => {}
+                Err(e) if e.is::<Stall>() => return self.halt(&issue, &e),
+                Err(e) => return Err(e),
+            }
+        }
         // Only the train's own dispatch, as recorded on the tracking issue,
         // is this release's run: anyone else's run of the workflow is not.
         let dispatched =

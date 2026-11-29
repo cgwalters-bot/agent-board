@@ -19,7 +19,15 @@ The steps of a train, each a pass:
    release workflow with `version`. A tracking comment records the dispatch
    first, and only the bot's run of the workflow at the recorded commit counts
    as its run, so a later pass never dispatches it again; a recorded dispatch
-   with no run after an hour stalls.
+   with no run after an hour stalls. If the train's bump closed unmerged
+   because another PR carried the same bump
+   ([tracker#1726](https://github.com/cgwalters-forge/tracker/issues/1726)),
+   the train follows that PR instead of stalling: the default branch's head
+   must have the version in `Cargo.toml` and in a path package of
+   `Cargo.lock` raised from the previous version, and the newest commit
+   raising `Cargo.toml` to it, among the last ten changing that file, must be
+   the merge commit of exactly one merged PR into that branch: a squash merge,
+   or a rebase merge whose last commit is the bump. Anything less stalls.
 3. **secure-host** (optional, off by default): once the release is out, resolve
    `ghcr.io/cgwalters-forge/secure-host:vX.Y.Z` with `skopeo inspect`, then verify
    the immutable digest with `gh attestation verify`. This stops an unattested
