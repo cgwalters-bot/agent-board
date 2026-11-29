@@ -83,7 +83,10 @@ half the remaining request share (up to 192 requests). A decision's reads stop
 at that floor; once it writes, such as posting a claim, it finishes under the
 normal pass bounds. It logs skips and
 incomplete search coverage. It considers only followed,
-admitted own-space PRs; fresh checks and round markers decide whether a hit
+admitted own-space PRs, and drops hits from unfollowed or other-space
+repositories without logging them, since the search also sees private ones the
+pass output must not name.
+Fresh checks and round markers decide whether a hit
 needs attention. It does not override holds, fix-round limits, dispatch caps,
 or request and time bounds, so a hit is not a guarantee of a dispatch.
 
