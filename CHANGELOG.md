@@ -11,6 +11,12 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- The pass's new GitHub-only `ciRepair` and the job plan's `ci_repair: true`
+  admit at most one CI repair per repository at a time. The claim is a ref in
+  `dispatchRepo`, taken atomically at the dispatch and bound to the repair's
+  pull request. Another repair's start or rerun waits until that pull request
+  closes (agent-board#1173).
+
 - The pass's new `trackingRepo` (`dispatchRepo` unless set) names the host
   for tracking issues and `midstream` direction staged when a fork has no
   issues. Dispatch can move within the same owner while tracking receipts

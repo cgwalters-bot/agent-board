@@ -204,7 +204,7 @@ pub fn read(client: &impl Rest, repo: &str, now: OffsetDateTime) -> Result<Vec<F
 /// Points ref `name` of `repo` at a new commit with `message`: created where
 /// `parent` is `None`, otherwise moved from `parent` by a fast forward.
 /// Whether it was; not where another write created or moved it first.
-fn write(
+pub(super) fn write(
     client: &impl Rest,
     repo: &str,
     (name, parent): (&str, Option<&str>),
@@ -509,6 +509,10 @@ pub struct Dispatch<'a, C, D> {
     pub status: Cell<Option<u16>>,
     pub reserved: RefCell<Option<Held>>,
     pub rerun: Option<u64>,
+    /// A CI repair's start ([`ci_repair`]): it takes its repository's claim
+    /// before anything else, and gives it back where it sends nothing.
+    pub ci_repair: bool,
+    pub claimed: RefCell<Option<ci_repair::Claim>>,
 }
 
 impl<'a, C, D> Dispatch<'a, C, D> {
@@ -531,6 +535,8 @@ impl<'a, C, D> Dispatch<'a, C, D> {
             status: Cell::new(None),
             reserved: RefCell::new(None),
             rerun: None,
+            ci_repair: false,
+            claimed: RefCell::new(None),
         }
     }
 }
@@ -571,6 +577,44 @@ impl<C: Rest, D: Rest> Rest for Dispatch<'_, C, D> {
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        if !self.ci_repair {
+            return self.send_leased(method, url, body);
+        }
+        if self.claimed.borrow().is_none() {
+            // Nothing was sent, whatever failed, so the plan's records are
+            // released rather than left for a person as an ambiguous start.
+            let claim = match ci_repair::claim(self.client, self.config, self.item, self.now) {
+                Ok(Ok(claim)) => claim,
+                Ok(Err(why)) => bail!(plan::Refused(format!("CI repair admission: {why}"))),
+                Err(error) => bail!(plan::Refused(format!("CI repair admission: {error:#}"))),
+            };
+            *self.claimed.borrow_mut() = Some(claim);
+        }
+        let answer = self.send_leased(method, url, body);
+        // A refused lease, or a request GitHub turned down, started nothing,
+        // so it leaves the repository's repairs free. An ambiguous answer
+        // keeps the claim until it lapses or this issue starts again.
+        let unsent = match &answer {
+            Ok((status, _)) => (400..500).contains(status),
+            Err(_) => !self.sent.get(),
+        };
+        if unsent && let Some(claim) = self.claimed.borrow_mut().take() {
+            let why = format!(
+                "given back: the start of {} sent nothing",
+                self.item.display()
+            );
+            // Left in place, it lapses; the answer's own error comes first.
+            if let Err(error) = ci_repair::unclaim(self.client, self.config, &claim, &why) {
+                return answer.and(Err(error.context("giving back the CI repair claim")));
+            }
+        }
+        answer
+    }
+}
+
+impl<C: Rest, D: Rest> Dispatch<'_, C, D> {
+    /// [`Rest::send`] of the request, with its lease where `leases` is on.
+    fn send_leased(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
         if !self.config.leases {
             self.sent.set(true);
             let answer = self.dispatcher.send(method, url, body)?;

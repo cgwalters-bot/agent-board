@@ -66,6 +66,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         "fixPlans",
         "sessionPlans",
         "stackHeld",
+        "ciRepair",
         "triageClose",
         "replanInvalid",
         "operatorQuestionsOnly",

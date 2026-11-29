@@ -720,6 +720,11 @@ pub struct Config {
     /// [`crate::stack::resolve`] accepts it as a base (agent-board#1144).
     #[serde(default)]
     pub stack_held: bool,
+    /// Off unless set: an implement plan with `ci_repair` starts only under
+    /// its repository's one CI repair claim, bound to the repair's pull
+    /// request ([`ci_repair`], agent-board#1173).
+    #[serde(default)]
+    pub ci_repair: bool,
     /// Off unless set: a triage verdict of [`CLOSE_VERDICTS`] closes the
     /// issue rather than asking the operator; needs `triageFollowUpDays`.
     #[serde(default)]
@@ -7136,7 +7141,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let holds = self.report.holds.len();
         let decisions = self.report.lines.len();
         let leases = LEASE_RECHECK_REQUESTS * slots.leased.len();
-        let reserve = START_RESERVE + leases;
+        let claims = match config.ci_repair {
+            true => ci_repair::CI_REPAIR_REQUESTS,
+            false => 0,
+        };
+        let reserve = START_RESERVE + leases + claims;
         if config.reserve_scheduling {
             // Parent discovery must leave both the start's reserve and room
             // to read the best candidate's plan before its recheck begins.
@@ -9227,6 +9236,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 return Ok(step);
             }
         }
+        if let Some(held) = self.ci_repair_hold(&dest, &plan)? {
+            return Ok(Step::Hold(held));
+        }
         let line = match stacked {
             Some((_, pull)) => format!("{line} stacked={}#{pull}", dest.repository),
             None => line,
@@ -9326,7 +9338,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         // plans only, and the pass asks for no batch either way.
         let bot = implement.then_some(config.bot.as_str());
         let options = (0, bot, None, scheduled);
-        let dispatcher = self.lease_dispatch(&dest, &pool);
+        let dispatcher = lease::Dispatch {
+            ci_repair: config.ci_repair && plan.ci_repair,
+            ..self.lease_dispatch(&dest, &pool)
+        };
         self.dispatcher.start_kind(start_line_kind(&line));
         let done = plan::dispatch_with(&self.client, &dispatcher, issue, &writers, target, options);
         if !dispatcher.sent.get()
@@ -9405,6 +9420,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 return Ok(step);
             }
         }
+        // Another repair may have taken the claim since the run failed.
+        if let Some(mut held) = self.ci_repair_hold(dest, plan)? {
+            held.reason = format!("{ended}; {}", held.reason);
+            return Ok(Step::Hold(held));
+        }
         let on = match dest == issue {
             true => String::new(),
             false => format!(" target={}", dest.display()),
@@ -9435,6 +9455,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         // the run once GitHub accepts its rerun.
         let dispatcher = lease::Dispatch {
             rerun: Some(id),
+            ci_repair: self.config.ci_repair && plan.ci_repair,
             ..self.lease_dispatch(dest, &pool)
         };
         self.dispatcher.start_kind("run rerun");
@@ -11601,6 +11622,7 @@ mod active;
 pub mod authored;
 mod blockers;
 pub(crate) mod changed;
+pub mod ci_repair;
 mod cost;
 pub(crate) mod epics;
 mod focus;

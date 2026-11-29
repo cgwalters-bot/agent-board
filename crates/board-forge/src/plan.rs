@@ -113,6 +113,7 @@ const FIELDS: &[&str] = &[
     "brief",
     "stacks_on",
     "past_cap",
+    "ci_repair",
 ];
 
 /// A plan's pool: lowercase letters, digits, `-` and `_`, led by a letter or digit.
@@ -168,6 +169,10 @@ pub struct JobPlan {
     /// pass's `openPrCap`: the coordinator's override, logged by the pass
     /// ([`PAST_CAP_LIMIT`] characters, one line).
     pub past_cap: Option<String>,
+    /// This implement run repairs its repository's red CI: with the pass's
+    /// `ciRepair`, it starts only under that repository's one CI repair
+    /// claim ([`crate::pass::ci_repair`]). Only `true` is accepted.
+    pub ci_repair: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,6 +312,20 @@ impl JobPlan {
                 Some(why.trim().to_owned())
             }
         };
+        let ci_repair = match object.get("ci_repair") {
+            None => false,
+            Some(value) => {
+                ensure!(value == true, "plan ci_repair must be true or omitted");
+                ensure!(kind == "implement", "plan ci_repair needs kind implement");
+                // The claim is the work repository's, and its pull request
+                // is the issue's own: a staged or stacked run has neither.
+                ensure!(
+                    target_repo.is_none() && stacks_on.is_none(),
+                    "plan ci_repair does not support target_repo or stacks_on"
+                );
+                true
+            }
+        };
         Ok(Self {
             repo: repo.into(),
             target_repo,
@@ -318,6 +337,7 @@ impl JobPlan {
             brief: brief.into(),
             stacks_on,
             past_cap,
+            ci_repair,
         })
     }
 
@@ -1914,6 +1934,21 @@ mod tests {
                 json!("a run=https://x/9"),
                 "past_cap must be one line",
             ),
+            (
+                "ci_repair",
+                Value::Null,
+                "ci_repair must be true or omitted",
+            ),
+            (
+                "ci_repair",
+                json!(false),
+                "ci_repair must be true or omitted",
+            ),
+            (
+                "ci_repair",
+                json!("true"),
+                "ci_repair must be true or omitted",
+            ),
         ] {
             let mut edited = plan();
             edited[key] = value;
@@ -1927,6 +1962,20 @@ mod tests {
         past["kind"] = json!("triage");
         let message = JobPlan::from_json(&past).unwrap_err().to_string();
         assert!(message.contains("needs kind implement"), "{message}");
+        assert!(!JobPlan::from_json(&plan()).unwrap().ci_repair);
+        let mut repair = plan();
+        repair["ci_repair"] = json!(true);
+        assert!(JobPlan::from_json(&repair).unwrap().ci_repair);
+        for (key, value, error) in [
+            ("kind", json!("fix"), "ci_repair needs kind implement"),
+            ("stacks_on", json!(3664), "does not support target_repo"),
+            ("target_repo", json!("a/b"), "does not support target_repo"),
+        ] {
+            let mut edited = repair.clone();
+            edited[key] = value;
+            let message = JobPlan::from_json(&edited).unwrap_err().to_string();
+            assert!(message.contains(error), "{key}: {message}");
+        }
         let mut stacked = plan();
         stacked["stacks_on"] = json!(3664);
         assert_eq!(JobPlan::from_json(&stacked).unwrap().stacks_on, Some(3664));

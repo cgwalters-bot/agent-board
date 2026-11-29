@@ -18821,6 +18821,111 @@ fn capped_forge(
     (forge, cfg)
 }
 
+/// `ciRepair` (agent-board#1173): a start of a `ci_repair` implement plan
+/// waits while another repair holds its repository's claim, which a preview
+/// reads but never writes; off, or with the claim free, it starts.
+#[test]
+fn ci_repair_start_waits_on_its_repositorys_claim() {
+    use crate::pass::ci_repair::{CLAIM_SECONDS, Claim, ref_name};
+    let repo = "cgwalters-forge/tracker";
+    let name = "hold cgwalters-forge/tracker#446: ";
+    // Whether ciRepair is on, the claim's issue and pull request (none:
+    // no claim), the open pull requests' authors, and the hold it gives.
+    type Case<'a> = (
+        bool,
+        Option<(u64, Option<u64>)>,
+        &'a [&'a str],
+        Option<&'a str>,
+    );
+    #[rustfmt::skip]
+    let cases: [Case; 6] = [
+        (false, Some((445, None)), &[], None),
+        (true, None, &[], None),
+        (true, Some((446, None)), &[], None),
+        (true, Some((445, None)), &[], Some("the CI repair of cgwalters-forge/tracker#445, claimed")),
+        (true, Some((445, None)), &["cgwalters-bot"], Some("CI repair cgwalters-forge/tracker#999 of cgwalters-forge/tracker#445 is open; later causes belong there; a preview does not bind its claim")),
+        (true, Some((445, Some(999))), &[], Some("CI repair cgwalters-forge/tracker#999 of cgwalters-forge/tracker#445 is open; later causes belong there")),
+    ];
+    for (enabled, claim, authors, held) in cases {
+        let case = format!("{enabled}/{claim:?}/{authors:?}");
+        let mut forge = Forge::new(None, false);
+        let replay = &mut forge.replay;
+        only(replay, &["cgwalters-forge/tracker#446"]);
+        job_plan(replay, ("implement", 446), "cgwalters", None);
+        unpathed(replay);
+        let comments = &mut answer(replay, r#""name":"tracker","number":446"#)["data"]["repository"]
+            ["issue"]["comments"]["nodes"];
+        let comment = comments.as_array_mut().unwrap().last_mut().unwrap();
+        let body = comment["body"].as_str().unwrap().replace(
+            r#""kind":"implement""#,
+            r#""ci_repair":true,"kind":"implement""#,
+        );
+        comment["body"] = body.into();
+        let git = format!("{API_ROOT}repos/{repo}/git");
+        let mut get = |url: String, status: u16, body: Value| {
+            let answer = json!({"status": status, "link": null, "body": body});
+            replay
+                .requests
+                .push(json!({"request": {"get": url}, "answer": answer}));
+        };
+        let at = format!("{git}/ref/{}", ref_name(repo));
+        match claim {
+            None => get(at, 404, json!({"message": "Not Found"})),
+            Some((item, pull)) => {
+                let taken = forge.replay.now - time::Duration::seconds(60);
+                let claim = Claim {
+                    repo: repo.into(),
+                    item,
+                    pull,
+                    taken_at: taken.format(&Rfc3339).unwrap(),
+                    expires_at: (taken + time::Duration::seconds(CLAIM_SECONDS))
+                        .format(&Rfc3339)
+                        .unwrap(),
+                };
+                let message = serde_json::to_string(&claim).unwrap();
+                let mut get = |url: String, body: Value| {
+                    let answer = json!({"status": 200, "link": null, "body": body});
+                    forge
+                        .replay
+                        .requests
+                        .push(json!({"request": {"get": url}, "answer": answer}));
+                };
+                get(at, json!({"object": {"sha": "c0"}}));
+                get(format!("{git}/commits/c0"), json!({"message": message}));
+                let pulls: Vec<Value> = (authors.iter())
+                    .map(|login| {
+                        json!({"number": 999, "user": {"login": login},
+                        "head": {"ref": "dispatch/445"}, "body": "Closes #445"})
+                    })
+                    .collect();
+                get(
+                    format!("{API_ROOT}repos/{repo}/pulls?state=open&per_page=100"),
+                    pulls.into(),
+                );
+                get(
+                    format!("{API_ROOT}repos/{repo}/pulls/999"),
+                    json!({"state": "open"}),
+                );
+            }
+        }
+        let config = config(json!({"wip": 3, "ciRepair": enabled}));
+        let report = preview(&config, &forge.replay);
+        assert_eq!(report.failures, 0, "{case}: {:#?}", report.lines);
+        let started = (report.lines.iter())
+            .any(|l| l.starts_with("start implement cgwalters-forge/tracker#446 "));
+        assert_eq!(started, held.is_none(), "{case}: {:#?}", report.lines);
+        if let Some(held) = held {
+            let line = (report.lines.iter()).find(|l| l.starts_with(name));
+            let reason = line.map(|l| &l[name.len()..]);
+            assert!(
+                reason.is_some_and(|r| r.starts_with(held)),
+                "{case}: {:#?}",
+                report.lines
+            );
+        }
+    }
+}
+
 #[test]
 fn open_pr_cap_candidate_matrix() {
     for cap in [None, Some(2)] {
