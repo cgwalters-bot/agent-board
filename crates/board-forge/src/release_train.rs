@@ -41,6 +41,12 @@ const NOTES_LIMIT: usize = 30_000;
 /// Holds quoted in a stall comment, in bytes, below GitHub's 65,536-character
 /// comment limit; the pass output lists them all.
 const HOLDS_LIMIT: usize = 60_000;
+/// What the tracking issue says in place of a comment, or of a halt's
+/// reason, that would name a repository it may not.
+const NOT_PUBLIC_COMMENT: &str =
+    "A step on a repository that is not public needs a look; the pass output names it.";
+const NOT_PUBLIC_HALT: &str =
+    "a step on a repository that is not public stalled, named in the pass output";
 const SECURE_HOST_PIN: &str = "secure-host/Containerfile.pin";
 const SECURE_HOST_IMAGE: &str = "ghcr.io/cgwalters-forge/secure-host";
 // Repeated reference strings could otherwise multiply full YAML parses during
@@ -955,6 +961,22 @@ fn issue_holds(followed: Option<String>, held: &BTreeMap<String, bool>) -> Vec<S
     count.into_iter().chain(followed).chain(public).collect()
 }
 
+/// Whether `text` names `repo` other than within a longer name, such as
+/// `xowner/repo`, `owner/repo-two` or `owner/repo.io`; a sentence's
+/// period, a URL's path or `repo:path` after it still match.
+fn mentions(text: &str, repo: &str) -> bool {
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "_-".contains(c));
+    text.match_indices(repo).any(|(at, _)| {
+        let mut after = text[at + repo.len()..].chars();
+        let next = match after.next() {
+            Some('.') => after.next(),
+            next => next,
+        };
+        let before = text[..at].chars().next_back();
+        !part(before) && before != Some('.') && !part(next)
+    })
+}
+
 /// `holds` joined within `HOLDS_LIMIT`, counting those left out.
 fn joined_holds(holds: &[String]) -> String {
     let mut text = String::new();
@@ -1423,10 +1445,12 @@ struct Pass<'a> {
     /// Ancestry results for the caller pins against this pass's wrappers merge.
     pin_states: BTreeMap<String, CallerPin>,
     /// Why caller pins the train leaves alone may not run the bump, each
-    /// with whether its caller is public and so may be named on the issue.
-    held: BTreeMap<String, bool>,
-    /// The inventory's repositories that say they are public.
-    public: BTreeSet<String>,
+    /// with its caller, which the issue names only if `Pass::named` says so.
+    held: BTreeMap<String, String>,
+    /// The inventory's repositories, each with whether it says it is public.
+    inventoried: BTreeMap<String, bool>,
+    /// Whether each repository read in this pass says it is public.
+    visibility: BTreeMap<String, bool>,
     /// The commit at which discovery judged each repository the train does
     /// not track with a fork: callers without one found current, callers
     /// that only follow the wrappers and repositories with no caller, including
@@ -1483,7 +1507,8 @@ pub fn pass_with_cache(
         listed: BTreeMap::new(),
         pin_states: BTreeMap::new(),
         held: BTreeMap::new(),
-        public: BTreeSet::new(),
+        inventoried: BTreeMap::new(),
+        visibility: BTreeMap::new(),
         forkless: BTreeMap::new(),
         followed: None,
         discovering: None,
@@ -1612,9 +1637,8 @@ impl Pass<'_> {
                 .as_bool()
                 .context("inventory missing fork flag")?;
             // Only an explicit `false` makes it public: anything else stays unnamed.
-            if repo["private"].as_bool() == Some(false) {
-                self.public.insert(name.clone());
-            }
+            self.inventoried
+                .insert(name.clone(), repo["private"].as_bool() == Some(false));
             if archived || fork {
                 continue;
             }
@@ -1897,6 +1921,12 @@ impl Pass<'_> {
     }
 
     fn comment(&mut self, issue: &Issue, body: &str) -> Result<()> {
+        let body = self.issue_safe(body, NOT_PUBLIC_COMMENT, 1)?;
+        self.post_issue_comment(issue, &body)
+    }
+
+    /// Posts text that has already been rendered for the tracking issue.
+    fn post_issue_comment(&mut self, issue: &Issue, body: &str) -> Result<()> {
         if self.announce(&format!("comment on {}: {body}", issue.html_url))? {
             let path = format!(
                 "/repos/{}/issues/{}/comments",
@@ -1909,6 +1939,13 @@ impl Pass<'_> {
 
     fn halt(&mut self, issue: &Issue, error: &anyhow::Error) -> Result<()> {
         let stalled = &self.config.labels.stalled;
+        // Render before either write. Optional reads must leave room for both.
+        let error = self.issue_safe(&error.to_string(), NOT_PUBLIC_HALT, 2)?;
+        let body = self.issue_safe(
+            &format!("Halted: {error}. Fix it, then remove the `{stalled}` label."),
+            NOT_PUBLIC_COMMENT,
+            2,
+        )?;
         // Label first, so a failed comment does not repeat on the next pass.
         if self.announce(&format!("label {} {stalled}", issue.html_url))? {
             let path = format!(
@@ -1917,10 +1954,7 @@ impl Pass<'_> {
             );
             self.request("POST", &path, &json!({"labels": [stalled]}))?;
         }
-        self.comment(
-            issue,
-            &format!("Halted: {error}. Fix it, then remove the `{stalled}` label."),
-        )
+        self.post_issue_comment(issue, &body)
     }
 
     fn title(&self, version: &str) -> String {
@@ -2027,8 +2061,65 @@ impl Pass<'_> {
         Ok(None)
     }
 
+    /// Reads `repo`, noting for `Pass::named` whether it says it is public.
+    fn repository(&mut self, repo: &str) -> Result<Value> {
+        let read = self.get(&format!("/repos/{repo}"));
+        let public = match &read {
+            // Only an explicit `false` makes it public: anything else stays unnamed.
+            Ok(repository) => repository["private"].as_bool() == Some(false),
+            // Gone from this token's view: not public.
+            Err(e) if status(e) == Some(404) => false,
+            Err(_) => return read,
+        };
+        self.visibility.insert(repo.to_owned(), public);
+        read
+    }
+
     fn default_branch(&mut self, repo: &str) -> Result<String> {
-        string(&self.get(&format!("/repos/{repo}"))?, "/default_branch")
+        string(&self.repository(repo)?, "/default_branch")
+    }
+
+    /// Whether the public tracking issue may name `repo`: the inventory
+    /// says it is public, and so does a read of it in this pass, as it may
+    /// have turned private since. `Pass::open` has read each caller it
+    /// opened a PR on, so naming those costs no request. Uncached reads are
+    /// optional: leave enough requests for the writes that use this text.
+    fn named(&mut self, repo: &str, writes: u32) -> Result<bool> {
+        if self.inventoried.get(repo) != Some(&true) {
+            return Ok(false);
+        }
+        if !self.visibility.contains_key(repo) {
+            if self.config.request_limit - self.requests <= writes {
+                return Ok(false);
+            }
+            match self.repository(repo) {
+                Err(e) if status(&e) == Some(404) => {}
+                read => {
+                    read?;
+                }
+            }
+        }
+        Ok(self.visibility.get(repo) == Some(&true))
+    }
+
+    /// `text`, or `instead` if it mentions a caller the issue may not name
+    /// or a repository the inventory does not say is public; the pass
+    /// output keeps `text`.
+    fn issue_safe(&mut self, text: &str, instead: &str, writes: u32) -> Result<String> {
+        let lower = text.to_lowercase();
+        let callers = self.callers.iter().map(|c| c.repository.clone());
+        let private = self.inventoried.iter().filter(|(_, public)| !**public);
+        let mentioned: BTreeSet<String> = callers
+            .chain(private.map(|(repo, _)| repo.clone()))
+            .filter(|repo| mentions(&lower, &repo.to_lowercase()))
+            .collect();
+        for repo in mentioned {
+            if !self.named(&repo, writes)? {
+                self.log(&format!("not on the issue: {text}"))?;
+                return Ok(instead.to_owned());
+            }
+        }
+        Ok(text.to_owned())
     }
 
     fn contents(
@@ -2110,10 +2201,9 @@ impl Pass<'_> {
             CallerPin::Current => false,
             CallerPin::Held(why) => {
                 let repo = &self.config.wrappers.repository;
-                let public = self.public.contains(caller);
                 self.held.insert(format!(
                     "{caller}:{path} pins {repo}@{pin}, which {why}; the train left it alone, so if it still runs this release, close this issue instead"
-                ), public);
+                ), caller.to_owned());
                 false
             }
         })
@@ -2792,7 +2882,17 @@ impl Pass<'_> {
                 for hold in all {
                     self.log(&format!("hold: {hold}"))?;
                 }
-                facts.holds = issue_holds(followed, &self.held);
+                // By the inventory alone, so no read comes before the
+                // callers' bumps; `Pass::halt` checks the named ones again
+                // when it posts them.
+                let held = self
+                    .held
+                    .iter()
+                    .map(|(hold, caller)| {
+                        (hold.clone(), self.inventoried.get(caller) == Some(&true))
+                    })
+                    .collect();
+                facts.holds = issue_holds(followed, &held);
             }
             Ok(())
         })();
@@ -3063,7 +3163,7 @@ impl Pass<'_> {
                     pin: merge,
                     version: version.into(),
                 };
-                let mut urls = vec![];
+                let (mut urls, mut unnamed) = (vec![], 0);
                 for repo in repositories {
                     let caller = self
                         .callers
@@ -3088,8 +3188,19 @@ impl Pass<'_> {
                         Ok(edits)
                     })?;
                     if changed {
-                        urls.push(url.unwrap_or_else(|| format!("(dry run on {repo})")));
+                        let url = url.unwrap_or_else(|| format!("(dry run on {repo})"));
+                        if self.named(repo, 1)? {
+                            urls.push(url);
+                        } else {
+                            self.log(&format!("opened, not named on the issue: {url}"))?;
+                            unnamed += 1;
+                        }
                     }
+                }
+                if unnamed > 0 {
+                    urls.push(format!(
+                        "{unnamed} in callers that are not public, listed in the pass output"
+                    ));
                 }
                 if urls.is_empty() {
                     return Ok(());
