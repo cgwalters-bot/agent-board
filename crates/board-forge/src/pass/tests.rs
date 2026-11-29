@@ -18926,6 +18926,43 @@ fn ci_repair_start_waits_on_its_repositorys_claim() {
     }
 }
 
+/// A multi-item implement plan (agent-board#1082) is held for the operator,
+/// never started as a one-item run that would drop its members.
+#[test]
+fn members_plan_is_held_not_started() {
+    for members in [None, Some(r#"[{"pull":3817},{"issue":12}]"#)] {
+        let mut forge = Forge::new(None, false);
+        let replay = &mut forge.replay;
+        only(replay, &["cgwalters-forge/tracker#446"]);
+        job_plan(replay, ("implement", 446), "cgwalters", None);
+        unpathed(replay);
+        if let Some(members) = members {
+            let comments = &mut answer(replay, r#""name":"tracker","number":446"#)["data"]["repository"]
+                ["issue"]["comments"]["nodes"];
+            let comment = comments.as_array_mut().unwrap().last_mut().unwrap();
+            let body = comment["body"].as_str().unwrap().replace(
+                r#""kind":"implement""#,
+                &format!(r#""members":{members},"kind":"implement""#),
+            );
+            comment["body"] = body.into();
+        }
+        let report = preview(&config(json!({"wip": 3})), &forge.replay);
+        assert_eq!(report.failures, 0, "{members:?}: {:#?}", report.lines);
+        let started = (report.lines.iter())
+            .any(|l| l.starts_with("start implement cgwalters-forge/tracker#446 "));
+        let held = (report.lines.iter()).any(|l| {
+            l.starts_with("hold cgwalters-forge/tracker#446: plan ")
+                && l.contains(plan::MEMBERS_UNSUPPORTED)
+        });
+        assert_eq!(
+            (started, held),
+            (members.is_none(), members.is_some()),
+            "{members:?}: {:#?}",
+            report.lines
+        );
+    }
+}
+
 #[test]
 fn open_pr_cap_candidate_matrix() {
     for cap in [None, Some(2)] {

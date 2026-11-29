@@ -2069,6 +2069,18 @@ fn stack_plan_selection_ignores_a_later_pr_fix_plan() {
             .unwrap()
             .replace("\"item\":34", "\"item\":0")
     );
+    // A members plan replacing a stacked one must not read as unstacked.
+    let mut members = plan_node(None);
+    members["url"] = json!(format!(
+        "https://github.com/{REPO}/issues/31#issuecomment-5"
+    ));
+    members["createdAt"] = json!("2026-10-23T00:02:00Z");
+    members["body"] = json!(
+        members["body"]
+            .as_str()
+            .unwrap()
+            .replace("\"item\":31", "\"item\":31,\"members\":[{\"pull\":35}]")
+    );
     for (nodes, expected) in [
         (json!([pr_fix_plan_node()]), candidate(false)),
         (
@@ -2087,12 +2099,13 @@ fn stack_plan_selection_ignores_a_later_pr_fix_plan() {
             [expected, REMAINING.into()]
         );
     }
-    for (node, reason) in [
-        (foreign, "was last edited by visitor"),
-        (invalid, "newest plan"),
+    for (lower, node, reason) in [
+        (None, foreign, "was last edited by visitor"),
+        (None, invalid, "newest plan"),
+        (Some(30), members, "plan names members"),
     ] {
         let mut replay = scenario();
-        plan_comments(&mut replay, json!([plan_node(None), node]));
+        plan_comments(&mut replay, json!([plan_node(lower), node]));
         let lines = run(replay, &config).0.unwrap();
         assert!(
             lines[0].starts_with("hold promote") && lines[0].contains(reason),

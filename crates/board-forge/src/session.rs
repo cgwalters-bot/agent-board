@@ -509,6 +509,11 @@ fn job_plan(value: &Value, issue: &IssueRef) -> Result<JobPlan> {
         !object.contains_key("stacks_on"),
         "names stacks_on; a session's plan builds on the default branch"
     );
+    // Its lowering would drop them, and no caller takes such a run yet.
+    ensure!(
+        !object.contains_key("members"),
+        "names members; a multi-item plan is written by hand"
+    );
     object.insert("repo".into(), issue.repo.as_str().into());
     object.insert("item".into(), issue.number.into());
     let plan = JobPlan::from_json(&Value::Object(object))?;
@@ -859,6 +864,7 @@ mod tests {
             ("a plan naming its repo", vec![planned("repo", json!("cgwalters-forge/tracker"))], "plan: names repo, which is the issue's"),
             ("a plan naming its item", vec![planned("item", json!(7))], "plan: names item, which is the issue's"),
             ("a stacked plan", vec![planned("stacks_on", json!(829))], "names stacks_on"),
+            ("a multi-item plan", vec![planned("members", json!([{"pull": 829}]))], "names members"),
             ("a fix plan", vec![planned("kind", json!("fix"))], "kind \"fix\" is not one of implement, triage, research"),
             ("a session plan", vec![planned("kind", json!(SESSION_KIND))], "a session may not start another"),
             ("a runner selector", vec![planned("runner", json!("../devspace"))], "plan runner must be hosted"),

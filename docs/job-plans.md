@@ -47,8 +47,9 @@ start of a line, holding one JSON object:
 | `stacks_on` | no | Another issue number in `repo` whose pull request this implement run builds on ([stacking](#stacking)) |
 | `past_cap` | no | Why this implement plan starts although its repository is at the pass's [`openPrCap`](pass.md#repository-pr-backpressure): one line of at most 200 characters, which the start line records |
 | `ci_repair` | no | Only `true`: this implement plan repairs its repository's red CI, and with the pass's `ciRepair` starts only under that repository's one [CI repair claim](#ci-repair-claims). Not with `target_repo` or `stacks_on` |
+| `members` | no | 1 to 5 more items of one implement run, in order: `{"issue": N}` or `{"pull": N}` in `repo` ([multi-item plans](#multi-item-plans)). Not with `target_repo`, `stacks_on` or `ci_repair`; no caller takes one yet, so it is held |
 
-Every field but `schema`, `past_cap` and `ci_repair` maps onto one input of the caller's dispatch workflow
+Every field but `schema`, `past_cap`, `ci_repair` and `members` maps onto one input of the caller's dispatch workflow
 ([dispatch](dispatch.md#the-request); `brief` is `task`; `stacks_on` becomes
 `base`, a branch dispatch finds).
 Anything else, including `null` for a field, is refused: the caller has no inputs
@@ -109,6 +110,30 @@ which PR holds the claim, and the operator or planner folds the cause into
 it. Nor does it change how the first repair is published, or ordinary fix
 rounds. `stackHeld` never stacks a CI repair. Only the pass takes the claim:
 `agent-board dispatch` does not. The field and option are GitHub only.
+
+### Multi-item plans
+
+One implement run may take several related items and land them together
+rather than one run per issue, each waiting on and conflicting with the
+next ([agent-board#1082](https://github.com/cgwalters-forge/agent-board/issues/1082)).
+`members` names them after the plan's own `item`: issues the run also does
+and pull requests it supersedes, six items in all at most, each number once.
+Unlike [batching](#batching), the plan names its items itself, and they need
+not be small siblings of one epic. Only the contract exists so far.
+Without a caller that takes such a run, starting it as an ordinary run would
+drop its members. So the pass holds the plan for the operator, the Forgejo pass
+holds it too, and every other reader of an issue's newest plan, such as
+`agent-board dispatch`, batching and promotion's stack gate, refuses it as it
+would an invalid plan. Epic and session plans may
+not name members, since their lowering would drop them. Nothing yet checks
+that a `pull` member is a pull request or that its head is the bot's.
+
+Naming a pull request grants nothing: grouping ready items into one run,
+waiving the overlap with the pull requests it supersedes and closing them
+once its work merges are left to later slices and
+[agent-board#1081](https://github.com/cgwalters-forge/agent-board/issues/1081).
+They depend on a caller that preserves the run's ordered commits or publishes
+a series ([agentic-job#3438](https://github.com/cgwalters-forge/agentic-job/issues/3438)).
 
 ### Issues staged outside the work repository
 

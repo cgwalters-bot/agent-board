@@ -633,6 +633,11 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             plan.stacks_on.is_none(),
             "stacked plans are not wired on Forgejo; held"
         );
+        ensure!(
+            plan.members.is_empty(),
+            "held: {}",
+            plan::MEMBERS_UNSUPPORTED
+        );
         ensure!(!revisit || plan.kind == "triage", "revisit is not triage");
         ensure!(
             plan.kind != "fix",
