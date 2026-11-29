@@ -2810,7 +2810,8 @@ mod tests {
                     "baseRefName": "main", "baseRepository": {"defaultBranchRef": {"name": "main"}},
                     "labels": {"nodes": [], "pageInfo": {"hasNextPage": false}},
                     "stackChange": {"nodes": [{"__typename": "AutomaticBaseChangeSucceededEvent",
-                        "oldBase": "dispatch/1", "createdAt": UPDATED}], "pageInfo": {"hasPreviousPage": false}}
+                        "oldBase": "dispatch/1", "createdAt": UPDATED}], "pageInfo": {"hasPreviousPage": false}},
+                    "stackRewrite": {"nodes": [], "pageInfo": {"hasPreviousPage": false}}
                 }));
             }
             if case == "fix bounds" {

@@ -218,10 +218,11 @@ is not automatically retried and goes to `needs-supervisor`; a person can update
 the branch and remove that label. A released marker prevents the poll from
 promoting a later human-created draft again. Unfinished checkpoints, partial work
 and placeholder titles stay draft. A draft with no recorded dependency hold is
-not automatically promoted. [Stack follow-up](#stacked-pull-requests) normally
-retargets eligible bot PRs when their lower PR merges, without the supervisor.
-Dependency release takes precedence on a draft with a recorded dependency hold;
-that release still asks the supervisor to retarget a non-default base.
+not automatically promoted. The poll itself retargets an eligible bot PR when
+its lower PR merges ([stack follow-up](#stacked-pull-requests)); that needs no
+supervisor. Only a draft with a recorded dependency hold differs: its release
+takes precedence and does not retarget, so a non-default base there goes to
+`needs-supervisor` for a person to retarget.
 
 Remaining #936 work: derived pin blockers and minimum-revision CI diagnostics,
 pin workflow starts and `depends_on` plan/dispatch plumbing. This is not the
@@ -1229,17 +1230,25 @@ operator to review the head against the new base; with the pass's
 instead, and its push asks for that review.
 
 `pr.stackRecovery: true` (`stackRecovery: true` in standalone poll) detects
-a former stack; it does not repair one. A current stack is handled as above.
-The poll reads up to 100 retargets, including GitHub's automatic retargets,
-which then also count for review freshness. Once the bot's pull request moved
-off any `dispatch/` branch other than the default, by the poll's own retarget,
-a person or GitHub, it may still carry the lower PR's obsolete commits, which
-a retarget event cannot identify. Until the operator reviews its head after
-that move, the poll puts it in the operator's `needs-human` list without
-labelling it or starting a review, update, or repair round. A push alone does
+a former or rewritten stack; it does not repair one. An unchanged current
+stack is handled as above. The poll reads up to 100 retargets, including
+GitHub's automatic retargets, and separately up to 100 base force-pushes, so
+that default-branch force-pushes cannot crowd out a retarget; retargets and
+force-pushes of a stack branch then also count for review freshness. Once the
+bot's pull request moved off any `dispatch/` branch other than the default, by
+the poll's own retarget, a person or GitHub, or that branch below it was
+force-pushed under the same name (as the lower PR's own rebase round does), it
+may still carry the lower PR's obsolete commits, which neither event can
+identify. Until the operator reviews its head after that move or rewrite, the
+poll puts it in the operator's `needs-human` list without labelling it or
+starting a review, update, or repair round. A push alone does
 not clear it, since a round started before the move can still push those
 commits. Incomplete history waits the same way, since it could hide such a
-move. A force-push of a lower branch under a current stack is not detected.
+move; with more than 100 force-pushes, only a review after the oldest one read
+clears it. A force-push of a branch GitHub no longer names, or unread
+force-pushes, count only when complete retarget history leaves a stack base
+possible by then. Recordings made with the option before force-pushes were read no
+longer match the poll's query and need re-recording.
 
 Verify the inherited work, rebasing it away if needed, then review the head.
 The hold is computed from the PR, not a label. When auto-merge or a

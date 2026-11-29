@@ -20012,6 +20012,7 @@ fn accepted_fix_plans_start_on_the_bots_pull_request() {
                 } else {
                     json!({"nodes": [], "pageInfo": {"hasPreviousPage": false}})
                 };
+                p["stackRewrite"] = json!({"nodes": [], "pageInfo": {"hasPreviousPage": false}});
                 forge.replay.requests.push(json!({
                     "request": graphql_key(poll::STACK_PULL_QUERY,
                         &json!({"owner": owner, "name": repo_name, "number": number})),

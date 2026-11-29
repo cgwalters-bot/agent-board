@@ -424,11 +424,17 @@ macro_rules! draft_origin_fields {
 }
 
 // A deleted lower branch can produce an automatic retarget instead of a
-// BaseRefChangedEvent.
+// BaseRefChangedEvent. A rewrite of the lower branch under its name is a
+// BaseRefForcePushedEvent on the upper pull request; those have their own
+// window so that default-branch force-pushes cannot crowd out a retarget.
 macro_rules! stack_change_fields {
     () => {
         r#"      stackChange: timelineItems(last: 100, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
         nodes { __typename ... on BaseRefChangedEvent { id createdAt previousRefName } ... on AutomaticBaseChangeSucceededEvent { id createdAt oldBase } }
+        pageInfo { hasPreviousPage }
+      }
+      stackRewrite: timelineItems(last: 100, itemTypes: [BASE_REF_FORCE_PUSHED_EVENT]) {
+        nodes { __typename ... on BaseRefForcePushedEvent { id createdAt ref { name } } }
         pageInfo { hasPreviousPage }
       }
 "#
@@ -3103,12 +3109,14 @@ fn stack_base(branch: &str, default: &str) -> bool {
 /// When the pull request's base last changed: `None` if it never did, and
 /// `Some(None)` if a change's time cannot be read. With stack recovery the
 /// pull request also carries GitHub's automatic retargets, which
-/// `baseChange` leaves out; every freshness gate reads them here.
+/// `baseChange` leaves out, and force-pushes of a stack base, but not of
+/// another; every freshness gate reads them here.
 fn base_changed(pull: &Value) -> Option<Option<OffsetDateTime>> {
     let changes: Vec<&Value> = nodes(pull, "/baseChange/nodes")
         .last()
         .into_iter()
         .chain(nodes(pull, "/stackChange/nodes"))
+        .chain(stack_rewrites(pull))
         .collect();
     if changes.is_empty() {
         return None;
@@ -3119,6 +3127,62 @@ fn base_changed(pull: &Value) -> Option<Option<OffsetDateTime>> {
         .collect::<Option<Vec<_>>>()
         .map(|times| times.into_iter().max())
         .or(Some(None))
+}
+
+/// The read force-pushes of a stack base, or of a branch GitHub no longer
+/// names while the pull request may have had a stack base, oldest first.
+fn stack_rewrites(pull: &Value) -> impl Iterator<Item = &Value> {
+    let default = text(pull, "/baseRepository/defaultBranchRef/name");
+    nodes(pull, "/stackRewrite/nodes").iter().filter(move |c| {
+        let rewritten = text(c, "/ref/name");
+        if rewritten.is_empty() {
+            stack_base_until(pull, timestamp(c["createdAt"].as_str()))
+        } else {
+            stack_base(rewritten, default)
+        }
+    })
+}
+
+/// The branch a stack-recovery retarget event moved the pull request off.
+fn retarget_from(event: &Value) -> Option<&str> {
+    match text(event, "/__typename") {
+        "AutomaticBaseChangeSucceededEvent" => Some(text(event, "/oldBase")),
+        "BaseRefChangedEvent" => Some(text(event, "/previousRefName")),
+        _ => None,
+    }
+}
+
+/// Whether the pull request may have had a stack base at any time up to
+/// `at` (`None`: any time). Only complete retarget history with readable
+/// times can rule one out; force-push evidence that does not name its
+/// branch rests on it.
+fn stack_base_until(pull: &Value, at: Option<OffsetDateTime>) -> bool {
+    if pull.pointer("/stackChange/pageInfo/hasPreviousPage") != Some(&Value::Bool(false))
+        || !pull["stackChange"]["nodes"].is_array()
+    {
+        return true;
+    }
+    let default = text(pull, "/baseRepository/defaultBranchRef/name");
+    // Each retarget's source was the base from the previous retarget (or
+    // the start) until it; the current base has been since the last. A
+    // time that cannot be read may be before `at`.
+    let mut since = None;
+    let mut bases = Vec::new();
+    for event in nodes(pull, "/stackChange/nodes") {
+        let Some(from) = retarget_from(event) else {
+            return true;
+        };
+        bases.push((from, since));
+        since = Some(timestamp(event["createdAt"].as_str()));
+    }
+    bases.push((text(pull, "/baseRefName"), since));
+    bases.into_iter().any(|(base, since)| {
+        stack_base(base, default)
+            && since
+                .flatten()
+                .zip(at)
+                .is_none_or(|(since, at)| since <= at)
+    })
 }
 
 /// The run of the review job a pass reads to decide `pull`: the one its marker
@@ -9454,40 +9518,72 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// stack branch, or whose history is incomplete, to the operator until
     /// they review its head after the move. A push does not clear it: a fix
     /// round started before the move can still push the inherited commits.
-    /// A current stack follows [`Self::stacked`] as without the option.
+    /// A force-push of the stack branch below, such as the lower PR's own
+    /// rebase, leaves its old commits in this one the same way; a branch
+    /// GitHub no longer names counts as one, and so do force-pushes GitHub
+    /// left out of their window, which are no newer than the oldest one
+    /// read, unless complete retarget history shows no stack base by then
+    /// (see [`stack_base_until`]). Otherwise a
+    /// current stack follows [`Self::stacked`] as without the option.
     fn stack_hold(&self, pull: &Value) -> Option<String> {
         if !self.config.policy.stack_recovery || text(pull, "/author/login") != self.config.bot {
             return None;
         }
         let default = text(pull, "/baseRepository/defaultBranchRef/name");
+        let incomplete = |window: &str| {
+            pull.pointer(&format!("/{window}/pageInfo/hasPreviousPage"))
+                != Some(&Value::Bool(false))
+                || !pull[window]["nodes"].is_array()
+        };
+        let mut moves = Vec::new();
+        if let Some(event) = stack_rewrites(pull).last() {
+            let rewritten = match text(event, "/ref/name") {
+                "" => "an unnamed base branch".to_owned(),
+                name => format!("stack branch {name}"),
+            };
+            moves.push((
+                format!(
+                    "{rewritten} was force-pushed; verify the inherited work, then review the head"
+                ),
+                timestamp(event["createdAt"].as_str()),
+            ));
+        } else if incomplete("stackRewrite") {
+            let oldest = nodes(pull, "/stackRewrite/nodes")
+                .iter()
+                .map(|event| timestamp(event["createdAt"].as_str()))
+                .min_by_key(|at| (at.is_none(), *at))
+                .flatten();
+            if stack_base_until(pull, oldest) {
+                moves.push((
+                    "base force-push history is incomplete; verify whether this pull request inherited stack work, then review the head".into(),
+                    oldest,
+                ));
+            }
+        }
         let from_lower = nodes(pull, "/stackChange/nodes")
             .iter()
             .rev()
             .find_map(|event| {
-                let from = match text(event, "/__typename") {
-                    "AutomaticBaseChangeSucceededEvent" => text(event, "/oldBase"),
-                    "BaseRefChangedEvent" => text(event, "/previousRefName"),
-                    _ => return None,
-                };
+                let from = retarget_from(event)?;
                 stack_base(from, default).then_some((from, event))
             });
-        let (reason, moved) = if let Some((from, event)) = from_lower {
-            (
+        if let Some((from, event)) = from_lower {
+            moves.push((
                 format!(
                     "retargeted from stack branch {from}; verify the inherited work, then review the head"
                 ),
                 timestamp(event["createdAt"].as_str()),
-            )
-        } else if pull.pointer("/stackChange/pageInfo/hasPreviousPage") != Some(&Value::Bool(false))
-            || !pull["stackChange"]["nodes"].is_array()
-        {
-            (
+            ));
+        } else if incomplete("stackChange") {
+            moves.push((
                 "base retarget history is incomplete; verify whether this pull request inherited stack work, then review the head".into(),
                 base_changed(pull).flatten(),
-            )
-        } else {
-            return None;
-        };
+            ));
+        }
+        // The latest move counts, and a time that cannot be read is newest.
+        let (reason, moved) = moves
+            .into_iter()
+            .max_by_key(|(_, at)| (at.is_none(), *at))?;
         // A time that cannot be read is newer than any review.
         let reviewed = verdicts(pull, self.config).0.is_some_and(|(_, r)| {
             moved
@@ -9513,8 +9609,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             (self.config.policy.stack_recovery
                 && text(decided, "/author/login") == self.config.bot
                 && (current["baseRefName"] != decided["baseRefName"]
-                    || current["stackChange"] != decided["stackChange"]))
-                .then(|| "base retarget history changed after the decision".into())
+                    || current["stackChange"] != decided["stackChange"]
+                    || stack_rewrites(current).ne(stack_rewrites(decided))))
+            .then(|| "base retarget history changed after the decision".into())
         })
     }
 
@@ -16535,8 +16632,13 @@ mod tests {
             }
             if !stack {
                 pull.as_object_mut().unwrap().remove("stackChange");
-            } else if pull.get("stackChange").is_none() {
-                pull["stackChange"] = json!({"nodes": [], "pageInfo": {"hasPreviousPage": false}});
+                pull.as_object_mut().unwrap().remove("stackRewrite");
+            } else {
+                for window in ["stackChange", "stackRewrite"] {
+                    if pull.get(window).is_none() {
+                        pull[window] = json!({"nodes": [], "pageInfo": {"hasPreviousPage": false}});
+                    }
+                }
             }
             if !draft_origin {
                 pull.as_object_mut().unwrap().remove("redrafts");
@@ -20666,6 +20768,7 @@ mod tests {
         const LOWER: &str = "dispatch/469";
         const AT: &str = "2026-10-12T00:55:00Z";
         let retarget = |from: &str| json!({"__typename": "BaseRefChangedEvent", "createdAt": AT, "previousRefName": from});
+        let force_push = |rewritten: Value| json!({"__typename": "BaseRefForcePushedEvent", "createdAt": AT, "ref": rewritten});
         // A current stack is `stacked_pull_requests_are_retargeted_and_never_queued`'s.
         // Only the operator's review after the move clears the hold; a push
         // after it may come from a round started before it.
@@ -20700,6 +20803,45 @@ mod tests {
                 "retargeted from stack branch",
             ),
             ("ordinary retargets", "main", " -> merged"),
+            // A rewrite of the lower branch under the same name, as the
+            // lower PR's own rebase round does, holds a current stack.
+            (
+                "lower force-pushed",
+                LOWER,
+                "stack branch dispatch/469 was force-pushed",
+            ),
+            (
+                "unnamed base force-pushed",
+                LOWER,
+                "an unnamed base branch was force-pushed",
+            ),
+            (
+                "force-pushed then retargeted",
+                "main",
+                "retargeted from stack branch dispatch/469",
+            ),
+            ("default branch force-pushed", "main", " -> merged"),
+            // Complete retarget history shows the unnamed branch was not a
+            // stack base when it was force-pushed.
+            (
+                "unnamed force-push before ordinary retarget",
+                "main",
+                " -> merged",
+            ),
+            // Default-branch force-pushes have their own window, so they
+            // cannot crowd a retarget out of the history read.
+            (
+                "unread force-push history",
+                "main",
+                "base force-push history is incomplete",
+            ),
+            ("reviewed after unread force-pushes", "main", " -> merged"),
+            ("unread force-pushes, never stacked", "main", " -> merged"),
+            (
+                "force-push during admission",
+                "main",
+                "not taken: stack branch dispatch/469 was force-pushed",
+            ),
             (
                 "unread retarget history",
                 "main",
@@ -20712,13 +20854,47 @@ mod tests {
             ),
         ] {
             let mut fake = github();
-            let moved = case == "retarget during admission";
-            if moved {
+            let moved = matches!(
+                case,
+                "retarget during admission" | "force-push during admission"
+            );
+            if case == "retarget during admission" {
                 fake.late_pull_fields = Some(json!({"stackChange": {
                     "nodes": [retarget("main"), retarget(LOWER)],
                     "pageInfo": {"hasPreviousPage": false}
                 }}));
             }
+            if case == "force-push during admission" {
+                fake.late_pull_fields = Some(json!({"stackRewrite": {
+                    "nodes": [force_push(json!({"name": LOWER}))],
+                    "pageInfo": {"hasPreviousPage": false}
+                }}));
+            }
+            let unread_rewrites = matches!(
+                case,
+                "unread force-push history"
+                    | "reviewed after unread force-pushes"
+                    | "unread force-pushes, never stacked"
+            );
+            let rewrites = match case {
+                "lower force-pushed" | "force-pushed then retargeted" => {
+                    vec![force_push(json!({"name": LOWER}))]
+                }
+                "unnamed base force-pushed" => vec![force_push(Value::Null)],
+                "unnamed force-push before ordinary retarget" => {
+                    let mut unnamed = force_push(Value::Null);
+                    unnamed["createdAt"] = "2026-10-12T00:40:00Z".into();
+                    vec![unnamed]
+                }
+                "default branch force-pushed" => vec![force_push(json!({"name": "main"}))],
+                // Unread force-pushes predate the oldest one read.
+                _ if unread_rewrites => {
+                    let mut oldest = force_push(json!({"name": "main"}));
+                    oldest["createdAt"] = "2026-10-12T00:40:00Z".into();
+                    vec![oldest, force_push(json!({"name": "main"}))]
+                }
+                _ => vec![],
+            };
             let changes = match case {
                 "automatic retarget"
                 | "pending auto-merge"
@@ -20735,10 +20911,19 @@ mod tests {
                     vec![retarget(LOWER)]
                 }
                 "retarget from a wider ref" => vec![retarget("dispatch/469+old")],
+                "force-pushed then retargeted" => vec![retarget(LOWER)],
+                "unnamed force-push before ordinary retarget" => vec![retarget("release")],
+                // Off the stack before the oldest force-push read.
+                "unread force-push history" | "reviewed after unread force-pushes" => {
+                    let mut early = retarget(LOWER);
+                    early["createdAt"] = "2026-10-12T00:20:00Z".into();
+                    vec![early]
+                }
                 _ => vec![],
             };
             let mut change = json!({"baseRefName": base,
-                "stackChange": {"nodes": changes, "pageInfo": {"hasPreviousPage": case == "unread retarget history"}}});
+                "stackChange": {"nodes": changes, "pageInfo": {"hasPreviousPage": case == "unread retarget history"}},
+                "stackRewrite": {"nodes": rewrites, "pageInfo": {"hasPreviousPage": unread_rewrites}}});
             let action_first = case == "pending auto-merge";
             if action_first {
                 change["autoMergeRequest"] = json!({"enabledAt": AT});
@@ -20768,13 +20953,30 @@ mod tests {
                 commits["nodes"][0]["commit"]["committedDate"] = "2026-10-12T01:00:00Z".into();
                 change["commits"] = commits;
             }
-            if matches!(case, "ordinary retargets" | "reviewed after retarget") || action_first {
+            if matches!(
+                case,
+                "ordinary retargets"
+                    | "reviewed after retarget"
+                    | "default branch force-pushed"
+                    | "unnamed force-push before ordinary retarget"
+                    | "unread force-push history"
+                    | "reviewed after unread force-pushes"
+                    | "unread force-pushes, never stacked"
+            ) || action_first
+            {
                 let mut approval = review("APPROVED", user("cgwalters"), HEAD, "");
-                // Before the move, so it cannot clear the hold.
-                approval["submittedAt"] = if action_first {
-                    "2026-10-12T00:50:00Z"
-                } else {
-                    "2026-10-12T01:30:00Z"
+                // Before the move, so it cannot clear the hold; a default
+                // branch's force-push does not make it stale, but one GitHub
+                // left unread may postdate a review before the oldest read.
+                approval["submittedAt"] = match case {
+                    "unread force-push history" | "unread force-pushes, never stacked" => {
+                        "2026-10-12T00:30:00Z"
+                    }
+                    "default branch force-pushed" | "reviewed after unread force-pushes" => {
+                        "2026-10-12T00:50:00Z"
+                    }
+                    _ if action_first => "2026-10-12T00:50:00Z",
+                    _ => "2026-10-12T01:30:00Z",
                 }
                 .into();
                 change["reviews"] =
