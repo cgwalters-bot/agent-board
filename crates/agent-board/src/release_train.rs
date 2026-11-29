@@ -26,6 +26,10 @@ fn checked_tool(tool: &str, args: &[&str]) -> Result<String> {
 }
 
 impl<A: Api> Api for VerifiedRegistry<A> {
+    fn graphql(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value> {
+        self.0.graphql(query, variables)
+    }
+
     fn cache_context(&self) -> Option<String> {
         self.0.cache_context()
     }
