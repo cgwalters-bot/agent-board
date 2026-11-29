@@ -239,6 +239,10 @@ mod tests {
     }
 
     impl Api for Fake {
+        fn graphql(&self, _: &str, _: Value) -> Result<Value> {
+            panic!("broker does not query GraphQL")
+        }
+
         fn request(&self, method: &str, path: &str, _: &Value) -> Result<Value> {
             match (method, path) {
                 ("GET", "/user") => Ok(json!({"login": "example-bot"})),

@@ -70,17 +70,23 @@ The steps of a train, each a pass:
    it names pins in callers the inventory reported public when discovery
    read it, and only counts the rest. Other messages on the tracking issue
    may still name callers, and the pass output names every caller and hold,
-   so it is only as private as the log that holds it. A caller without
-   a fork whose pins need no move is judged at the commit discovery read, and
-   its head is read once more before the pass closes the train or stalls on
-   held pins; a different head there ends the pass with an error, and the
-   next one retries. The other callers' bumps do not wait on that read. A
-   move after a caller's re-read is not seen. For a
-   caller with a fork, the workflows are listed again at its newer head, so a
+   so it is only as private as the log that holds it. A repository the
+   train does not track with a fork (a caller whose pins need no move, one
+   that only follows `main`, or one with no caller, which may add a stale pin)
+   is judged at the commit discovery read. Before closing the train or
+   stalling on held pins, the pass reads fresh default-branch heads in GraphQL
+   batches of up to 25 repositories, charging one request per batch. A changed
+   or unreadable head ends the pass with an error, and the next one retries.
+   The other callers' bumps do not wait on that read. A move or first push
+   after a repository's re-read is not seen, nor is a repository created
+   after the inventory read. For a
+   caller with a fork, the head is read individually after its pull request
+   and just before its files. The workflows are listed again at a newer head, so a
    bump also moves a caller workflow added since discovery.
    Discover callers across every non-archived, non-fork repository of the
    wrappers repository's owner, not just the configuration's exceptions.
-6. **done**: close the tracking issue.
+6. **done**: close the tracking issue and comment. A pass that has no
+   requests left for both reports the error in preview as well as apply.
 
 A pass doesn't keep state: it reads the stage from the only open tracking issue (an
 issue by the bot titled `NAME vX.Y.Z release train`, carrying the tracking
@@ -102,8 +108,10 @@ stalled label and says why in a comment; the train waits until the label is
 removed. Close the tracking issue to drop a train.
 
 Before deciding callers or done, each pass lists the owner's repositories with
-complete pagination, resolves their current default-branch heads, reads their
-complete recursive trees, and inspects `.github/workflows/*.yml` and `*.yaml`.
+complete pagination, resolves their current default-branch heads in GraphQL
+batches of up to 25, reads their complete recursive trees, and inspects
+`.github/workflows/*.yml` and `*.yaml`. Only repositories confirmed empty
+may skip the tree read for a missing head; their heads are still rechecked.
 Only actual workflow `jobs.<job>.uses` values naming an exact workflow path in
 `wrappers.files` count. Each must use a full 40-character lowercase hexadecimal
 commit SHA or `main`; other paths and repositories do not count. A caller at

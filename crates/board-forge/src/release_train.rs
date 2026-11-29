@@ -13,13 +13,14 @@
 //! it only reads and prints each write as `would: ...`, line for line as
 //! train.cjs printed it but for the release and wrappers steps it checks
 //! more, so the two can be diffed on the same state.
-use crate::github::{API_ROOT, Client, is_github_login};
+use crate::github::{API_ROOT, Client, Transport, is_github_login};
 use crate::poll::{Rest, check_keys, validate_repository, validate_workflow};
 use crate::supervise::encode;
 use crate::supervise::health::base64_decode;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::Write;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -32,6 +33,8 @@ pub const REQUEST_LIMIT: u32 = 200;
 pub const MAX_REQUEST_LIMIT: u32 = 2000;
 /// Maximum page size; inventory listings continue to an empty/short page.
 pub const PAGE_SIZE: u64 = 100;
+/// Bound the number of repositories in a single head query.
+const HEAD_BATCH_SIZE: usize = 25;
 pub const CACHE_SCHEMA: &str = "agent-board.release-train-cache.v1";
 /// Release notes carried into a pin bump's description, in characters.
 const NOTES_LIMIT: usize = 30_000;
@@ -435,11 +438,13 @@ fn status(error: &anyhow::Error) -> Option<u16> {
     error.downcast_ref::<Http>().map(|e| e.status)
 }
 
-/// The REST API, by path such as `/repos/O/R/issues`. A status outside 2xx
-/// is an [`Http`] error; anything else that fails (the network, the token)
-/// is another error.
+/// GitHub API reads and writes. REST paths such as `/repos/O/R/issues` return
+/// [`Http`] for unsuccessful HTTP statuses.
 pub trait Api {
     fn request(&self, method: &str, path: &str, body: &Value) -> Result<Value>;
+
+    /// Read GraphQL data, rejecting any partial response.
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value>;
 
     fn cache_context(&self) -> Option<String> {
         None
@@ -460,6 +465,10 @@ pub trait Api {
 }
 
 impl Api for Client {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        Transport::graphql(self, query, variables)
+    }
+
     fn cache_context(&self) -> Option<String> {
         Rest::cache_context(self)
     }
@@ -1418,8 +1427,11 @@ struct Pass<'a> {
     held: BTreeMap<String, bool>,
     /// The inventory's repositories that say they are public.
     public: BTreeSet<String>,
-    /// The commit at which each caller without a fork was found current.
-    forkless: BTreeMap<String, String>,
+    /// The commit at which discovery judged each repository the train does
+    /// not track with a fork: callers without one found current, callers
+    /// that only follow the wrappers and repositories with no caller, including
+    /// those found empty (no head).
+    forkless: BTreeMap<String, Option<String>>,
     /// Once checked, why callers at `FOLLOWED_BRANCH` may not run the merged
     /// wrappers bump, if they may not.
     followed: Option<Option<String>>,
@@ -1552,23 +1564,22 @@ impl Pass<'_> {
             "release train requires the configured bot identity"
         );
         let owner = owner(&c.wrappers.repository);
-        let owner_info = self.get(&format!("/users/{owner}"))?;
-        let inventory = match owner_info["type"].as_str() {
-            Some("Organization") => {
-                format!("/orgs/{owner}/repos?type=all&sort=full_name&direction=asc")
-            }
-            Some("User") if owner.eq_ignore_ascii_case(&c.bot) => {
-                "/user/repos?affiliation=owner&visibility=all&sort=full_name&direction=asc".into()
-            }
-            _ => anyhow::bail!(
-                "cannot read a complete repository inventory for {owner} with this identity"
-            ),
-        };
-        let repos = self.inventory(&inventory)?;
-        let owner_metadata = if owner_info["type"] == "Organization" {
-            self.get(&format!("/orgs/{owner}"))?
+        // Only the authenticated user and organizations have a supported
+        // private-inclusive inventory. The organization endpoint proves the
+        // owner type itself, without a separate /users/{owner} lookup.
+        let bot_owned = owner.eq_ignore_ascii_case(&c.bot);
+        let inventory = if bot_owned {
+            "/user/repos?affiliation=owner&visibility=all&sort=full_name&direction=asc".into()
         } else {
+            format!("/orgs/{owner}/repos?type=all&sort=full_name&direction=asc")
+        };
+        let repos = self.inventory(&inventory).with_context(|| {
+            format!("cannot read a complete repository inventory for {owner} with this identity")
+        })?;
+        let owner_metadata = if bot_owned {
             self.get("/user")?
+        } else {
+            self.get(&format!("/orgs/{owner}"))?
         };
         complete_inventory(&owner_metadata, &repos, owner)?;
         let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -1587,7 +1598,7 @@ impl Pass<'_> {
                 .or_default()
                 .extend(caller.files.iter().cloned());
         }
-        let mut heads = BTreeMap::new();
+        let mut active = Vec::new();
         for repo in repos {
             let name = string(&repo, "/full_name")?;
             ensure!(
@@ -1607,19 +1618,22 @@ impl Pass<'_> {
             if archived || fork {
                 continue;
             }
-            self.discovering = Some(name.clone());
-            let base = string(&repo, "/default_branch")?;
-            let head = match self.get(&format!("/repos/{name}/commits/{}", encode(&base))) {
-                Err(e) if status(&e) == Some(409) && repo["size"] == 0 => continue,
-                head => head?,
+            active.push(name);
+        }
+        self.discovering = Some("default-branch heads".into());
+        let mut heads = BTreeMap::new();
+        let snapshot = self.heads(&active)?;
+        for (name, sha) in active.into_iter().zip(snapshot) {
+            let Some(sha) = sha else {
+                self.forkless.insert(name, None);
+                continue;
             };
-            let sha = string(&head, "/sha")?;
-            ensure!(full_sha(&sha), "invalid default-branch head for {name}");
-            heads.insert(name.clone(), sha.clone());
+            self.discovering = Some(name.clone());
             let found = self.wrapper_workflows(&name, &sha)?;
             if !found.is_empty() {
                 files.entry(name.clone()).or_default().extend(found);
             }
+            heads.insert(name, sha);
         }
         // A repository whose references all follow the wrappers needs no
         // edit or PR lookup. For pinned callers, keep tracking existing PRs
@@ -1633,11 +1647,13 @@ impl Pass<'_> {
             let sha = match heads.get(&repo) {
                 Some(sha) => sha.clone(),
                 None => {
-                    let base = self.default_branch(&repo)?;
-                    string(
-                        &self.get(&format!("/repos/{repo}/commits/{}", encode(&base)))?,
-                        "/sha",
-                    )?
+                    // Do not adopt a first push from a configured-file read:
+                    // discovery skipped the tree and would miss other callers.
+                    ensure!(
+                        self.forkless.get(&repo) != Some(&None),
+                        "{repo} was empty at discovery and has configured caller files; the next pass retries"
+                    );
+                    self.head(&repo)?
                 }
             };
             let mut has_pin = false;
@@ -1663,6 +1679,15 @@ impl Pass<'_> {
             }
             if has_pin {
                 pinned.insert(repo, (sha, paths));
+            } else {
+                self.forkless.insert(repo, Some(sha));
+            }
+        }
+        // A repository with no caller at discovery may add a stale pin
+        // before done, so done checks its head too (`revalidate_forkless`).
+        for (repo, sha) in heads {
+            if !pinned.contains_key(&repo) {
+                self.forkless.entry(repo).or_insert(Some(sha));
             }
         }
         // Include private and renamed bot forks; the short name conveys no
@@ -1716,7 +1741,7 @@ impl Pass<'_> {
                 // commit whose files discovery listed; the pass checks its
                 // head once more before it writes (`revalidate_forkless`).
                 if candidates.is_empty() && self.caller_is_current(&repo, &sha, &files, merge)? {
-                    self.forkless.insert(repo, sha);
+                    self.forkless.insert(repo, Some(sha));
                     continue;
                 }
                 ensure!(
@@ -2126,26 +2151,76 @@ impl Pass<'_> {
         })
     }
 
-    /// `repo`'s current default-branch head.
+    /// A single caller's head, read immediately before inspecting its files.
     fn head(&mut self, repo: &str) -> Result<String> {
-        let base = self.default_branch(repo)?;
-        let sha = string(
-            &self.get(&format!("/repos/{repo}/commits/{}", encode(&base)))?,
-            "/sha",
-        )?;
-        ensure!(full_sha(&sha), "invalid default-branch head for {repo}");
-        Ok(sha)
+        self.heads(&[repo.to_owned()])?
+            .pop()
+            .flatten()
+            .with_context(|| format!("missing default-branch head for {repo}"))
     }
 
-    /// Fails if a caller without a fork, judged at the commit discovery
-    /// read, has a new default-branch head: it may pin an older release or
-    /// add a caller, and the next pass judges it again. One read each, after
-    /// the other reads and before closing or stalling on held pins, so a
-    /// move seen here stops either; a move after its read is not seen.
+    /// Each of `repos`' current default-branch heads, read in bounded
+    /// GraphQL batches of one request each. Only a confirmed empty repository
+    /// may have no head, and only inventory discovery may skip it.
+    fn heads(&mut self, repos: &[String]) -> Result<Vec<Option<String>>> {
+        let mut heads = Vec::with_capacity(repos.len());
+        for batch in repos.chunks(HEAD_BATCH_SIZE) {
+            let mut query = String::from("query ReleaseTrainHeads(");
+            let mut fields = String::new();
+            let mut variables = serde_json::Map::new();
+            for (i, repo) in batch.iter().enumerate() {
+                let (owner, name) = repo.split_once('/').context("expected owner/repository")?;
+                write!(query, "$owner{i}:String!,$name{i}:String!,")?;
+                write!(
+                    fields,
+                    "repo{i}:repository(owner:$owner{i},name:$name{i}){{nameWithOwner isEmpty defaultBranchRef{{target{{oid}}}}}} "
+                )?;
+                variables.insert(format!("owner{i}"), json!(owner));
+                variables.insert(format!("name{i}"), json!(name));
+            }
+            write!(query, "){{{fields}}}")?;
+            self.spend()?;
+            let data = self
+                .api
+                .graphql(&query, Value::Object(variables))
+                .context("read default-branch heads")?;
+            for (i, repo) in batch.iter().enumerate() {
+                let current = &data[format!("repo{i}")];
+                ensure!(
+                    current["nameWithOwner"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(repo)),
+                    "missing or mismatched repository when reading {repo}'s head"
+                );
+                if current["isEmpty"] == true
+                    && current.get("defaultBranchRef") == Some(&Value::Null)
+                {
+                    heads.push(None);
+                    continue;
+                }
+                ensure!(
+                    current["isEmpty"] == false,
+                    "invalid empty state for {repo}"
+                );
+                let oid = string(current, "/defaultBranchRef/target/oid")
+                    .with_context(|| format!("read current default-branch head for {repo}"))?;
+                ensure!(full_sha(&oid), "invalid default-branch head for {repo}");
+                heads.push(Some(oid));
+            }
+        }
+        Ok(heads)
+    }
+
+    /// Fails if a repository the train does not track with a fork, judged
+    /// at the commit discovery read or found empty, has a new default-branch
+    /// head: it may pin an older release or add a caller, and the next pass
+    /// judges it again. Read after the other reads and before closing or
+    /// stalling on held pins; a move after its batch is not seen.
     fn revalidate_forkless(&mut self) -> Result<()> {
-        for (repo, sha) in self.forkless.clone() {
+        let (repos, discovered): (Vec<_>, Vec<_>) = self.forkless.clone().into_iter().unzip();
+        for ((repo, sha), current) in repos.iter().zip(discovered).zip(self.heads(&repos)?) {
             ensure!(
-                self.head(&repo)? == sha,
+                current == sha,
                 "{repo}'s default branch moved since discovery; the next pass retries"
             );
         }
@@ -2678,6 +2753,8 @@ impl Pass<'_> {
                 ))?;
                 for i in 0..self.callers.len() {
                     let mut caller = self.callers[i].clone();
+                    // Read this caller's head after its PR and just before
+                    // its files, not before inspecting other callers.
                     let mut pr = self.pull(&caller, &branch, since)?;
                     let sha = self.head(&caller.repository)?;
                     // A newer commit than discovery listed may add a caller
@@ -3026,7 +3103,13 @@ impl Pass<'_> {
             Step::Done => {
                 // The close first: a pass that failed between the two would
                 // otherwise say "Done" again every hour; a closed train is
-                // not followed again, so a failed comment is only lost.
+                // not followed again, so a failed comment is only lost. The
+                // budget for both is reserved, so it cannot fail the comment.
+                ensure!(
+                    self.requests + 2 <= c.request_limit,
+                    "request budget of {} exhausted before closing; raise requestLimit",
+                    c.request_limit
+                );
                 if self.announce(&format!("close {}", issue.html_url))? {
                     let path = format!("/repos/{}/issues/{}", c.tracking, issue.number);
                     let closed = json!({"state": "closed", "state_reason": "completed"});

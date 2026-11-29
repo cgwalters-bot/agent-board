@@ -77,6 +77,58 @@ impl Api for Fake {
         Ok(digest.into())
     }
 
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        // Match the whole document against the fixture contract, including
+        // variable declarations, alias bindings and the selection set.
+        let variables = variables.as_object().unwrap();
+        let count = variables.len() / 2;
+        assert!((1..=25).contains(&count) && variables.len() == count * 2);
+        let declarations = (0..count)
+            .map(|i| format!("$owner{i}:String!,$name{i}:String!,"))
+            .collect::<String>();
+        let fields = (0..count)
+            .map(|i| {
+                format!("repo{i}:repository(owner:$owner{i},name:$name{i}){{nameWithOwner isEmpty defaultBranchRef{{target{{oid}}}}}} ")
+            })
+            .collect::<String>();
+        assert_eq!(
+            query,
+            format!("query ReleaseTrainHeads({declarations}){{{fields}}}")
+        );
+        if let Some(response) = self.responses.borrow().get("/graphql") {
+            return crate::github::response_data(response.clone());
+        }
+        let mut data = serde_json::Map::new();
+        for i in 0..count {
+            let repo = format!(
+                "{}/{}",
+                variables[&format!("owner{i}")].as_str().unwrap(),
+                variables[&format!("name{i}")].as_str().unwrap()
+            );
+            let metadata = self.request("GET", &format!("/repos/{repo}"), &Value::Null)?;
+            if let Some(empty) = metadata.get("empty") {
+                data.insert(
+                    format!("repo{i}"),
+                    json!({"nameWithOwner": repo,
+                    "isEmpty": empty, "defaultBranchRef": null}),
+                );
+                continue;
+            }
+            let base = string(&metadata, "/default_branch")?;
+            let head = self.request(
+                "GET",
+                &format!("/repos/{repo}/commits/{}", encode(&base)),
+                &Value::Null,
+            )?;
+            data.insert(
+                format!("repo{i}"),
+                json!({"nameWithOwner": repo, "isEmpty": false,
+                "defaultBranchRef": {"target": {"oid": head["sha"]}}}),
+            );
+        }
+        Ok(Value::Object(data))
+    }
+
     fn request(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
         if method != "GET" {
             assert!(self.apply, "a preview wrote: {method} {path}");
@@ -1117,7 +1169,6 @@ fn discovery_fixture(current: bool) -> Value {
         "/repos/cgwalters-forge/actions/compare/{WRAPPER_MERGE}...{CALLER_HEAD}?per_page=1"
     )] = json!({"status": "behind"});
     r["/user"] = json!({"login": "cgwalters-bot", "public_repos": 4, "owned_private_repos": 0});
-    r["/users/cgwalters-forge"] = json!({"type": "Organization"});
     r["/orgs/cgwalters-forge"] = json!({"public_repos": 6, "owned_private_repos": 0});
     let names = [
         "tracker",
@@ -1191,6 +1242,146 @@ fn discovery_fixture(current: bool) -> Value {
         r[format!("/repos/cgwalters-forge/{repo}/contents/{path}?ref={CALLER_HEAD}")] = json!({"encoding": "base64", "content": base64(&format!("assert pin == '{reference}'\n"))});
     }
     f
+}
+
+#[test]
+fn caller_free_inventory_completes_at_the_old_budget() {
+    let mut f = discovery_fixture(true);
+    f["config"]["callers"] = json!([]);
+    let r = &mut f["responses"];
+    let mut repos = vec![];
+    for i in 0..26 {
+        let repo = format!("cgwalters-forge/repo-{i:02}");
+        r[format!("/repos/{repo}")] = json!({"default_branch": "main"});
+        r[format!("/repos/{repo}/commits/main")] = json!({"sha": CALLER_HEAD});
+        r[format!("/repos/{repo}/git/trees/{CALLER_HEAD}?recursive=1")] =
+            json!({"truncated": false, "tree": []});
+        repos.push(json!({"full_name": repo, "archived": false, "fork": false,
+            "private": false, "default_branch": "main", "size": 1}));
+    }
+    r[OWNER_REPOS] = json!(repos);
+    r["/orgs/cgwalters-forge"]["public_repos"] = json!(repos.len());
+
+    // Before the late recheck there were 26 head reads and 26 tree reads,
+    // 10 other reads, and two writes. At the pinned head the cap needed 66.
+    f["config"]["requestLimit"] = json!(64);
+    let out = replay(&f, true).unwrap();
+    assert!(
+        out.contains("PATCH /repos/cgwalters-forge/tracker/issues/"),
+        "{out}"
+    );
+    assert!(out.contains("Done: v0.6.4"), "{out}");
+
+    // A singleton saves nothing by batching, but no longer needs a
+    // separate owner-type lookup. Its former cap is also sufficient.
+    let mut singleton = f.clone();
+    singleton["config"]["requestLimit"] = json!(14);
+    singleton["responses"][OWNER_REPOS] = json!([repos[0]]);
+    singleton["responses"]["/orgs/cgwalters-forge"]["public_repos"] = json!(1);
+    assert!(replay(&singleton, true).unwrap().contains("Done: v0.6.4"));
+
+    // A move after discovery of the repository in the second head batch
+    // must prevent both writes. Drive the move from its discovery tree read.
+    let repo = "/repos/cgwalters-forge/repo-25";
+    let tree = format!("{repo}/git/trees/{CALLER_HEAD}?recursive=1");
+    let r = &mut f["responses"];
+    r[&tree] = json!({"body": r[&tree], THEN: {
+        format!("{repo}/commits/main"): {"sha": WRAPPER_AHEAD}
+    }});
+    let (out, result) = replay_all(&f, true);
+    assert!(
+        result
+            .unwrap_err()
+            .contains("repo-25's default branch moved since discovery")
+    );
+    assert!(!out.contains("PATCH ") && !out.contains("POST "), "{out}");
+
+    // Empty repositories are skipped only when the response confirms they
+    // are empty. An unreadable nonempty repo is a coverage error.
+    let repo = "/repos/cgwalters-forge/repo-25";
+    f["responses"][repo] = json!({"empty": true});
+    assert!(replay(&f, true).unwrap().contains("Done: v0.6.4"));
+    let mut first_push = f.clone();
+    let earlier = format!("/repos/cgwalters-forge/repo-00/git/trees/{CALLER_HEAD}?recursive=1");
+    let r = &mut first_push["responses"];
+    r[&earlier] = json!({"body": r[&earlier], THEN: {repo: {"default_branch": "main"}}});
+    let (out, result) = replay_all(&first_push, true);
+    assert!(
+        result
+            .unwrap_err()
+            .contains("repo-25's default branch moved since discovery")
+    );
+    assert!(!out.contains("PATCH ") && !out.contains("POST "), "{out}");
+
+    // Even a configured file following main cannot promote the new head
+    // into the discovery snapshot: the first push also added a stale workflow.
+    let extra = "fixtures/pin.txt";
+    first_push["config"]["callers"] = json!([{
+        "repository": "cgwalters-forge/repo-25", "fork": "cgwalters-bot/repo-25", "files": [extra]
+    }]);
+    let r = &mut first_push["responses"];
+    let reference = "cgwalters-forge/actions/.github/workflows/cgwalters-review.yml";
+    r[format!("{repo}/contents/{extra}?ref={CALLER_HEAD}")] = json!({"encoding": "base64",
+        "content": base64(&format!("pin = '{reference}@main'\n"))});
+    r["/repos/cgwalters-forge/actions/git/matching-refs/tags/main"] = json!([]);
+    r["/repos/cgwalters-forge/actions/git/ref/heads/main"] =
+        json!({"object": {"sha": WRAPPER_MERGE}});
+    r[&tree] = json!({"truncated": false, "tree": [
+        {"path": CALLER_WORKFLOW, "type": "blob", "mode": "100644"}
+    ]});
+    r[format!("{repo}/contents/{CALLER_WORKFLOW}?ref={CALLER_HEAD}")] = json!({"encoding": "base64",
+        "content": base64(&format!("jobs:\n  review:\n    uses: {reference}@{CALLER_HEAD}\n"))});
+    let (out, result) = replay_all(&first_push, true);
+    assert!(
+        result
+            .unwrap_err()
+            .contains("was empty at discovery and has configured caller files")
+    );
+    assert!(!out.contains("PATCH ") && !out.contains("POST "), "{out}");
+
+    f["responses"][repo]["empty"] = json!(false);
+    let (out, result) = replay_all(&f, true);
+    assert!(
+        result
+            .unwrap_err()
+            .contains("read current default-branch head for cgwalters-forge/repo-25")
+    );
+    assert!(!out.contains("PATCH ") && !out.contains("POST "), "{out}");
+}
+
+#[test]
+fn later_forked_caller_is_read_after_earlier_caller_files() {
+    let mut f = discovery_fixture(true);
+    let r = &mut f["responses"];
+    let first = "/repos/cgwalters-forge/agent-board";
+    let later = "/repos/cgwalters-forge/tracker";
+    let first_head = format!("{first}/commits/main");
+    r[&first_head] = json!({SEQUENCE: [r[&first_head], {"sha": WRAPPER_AHEAD}]});
+    for (repo, sha) in [(first, WRAPPER_AHEAD), (later, WRAPPER_MERGE)] {
+        r[format!("{repo}/git/trees/{sha}?recursive=1")] =
+            r[format!("{repo}/git/trees/{CALLER_HEAD}?recursive=1")].clone();
+        let extra = if repo == first {
+            ".github/agentic-job/test_review.py"
+        } else {
+            ".github/poll/poll.test.cjs"
+        };
+        for path in [extra, CALLER_WORKFLOW] {
+            r[format!("{repo}/contents/{path}?ref={sha}")] =
+                r[format!("{repo}/contents/{path}?ref={CALLER_HEAD}")].clone();
+        }
+    }
+    let file = format!("{first}/contents/{CALLER_WORKFLOW}?ref={WRAPPER_AHEAD}");
+    r[&file] = json!({"body": r[&file], THEN: {
+        format!("{later}/commits/main"): {"sha": WRAPPER_MERGE}
+    }});
+    let stale = format!(
+        "jobs:\n  review:\n    uses: cgwalters-forge/actions/.github/workflows/cgwalters-review.yml@{CALLER_HEAD}\n"
+    );
+    r[format!("{later}/contents/{CALLER_WORKFLOW}?ref={WRAPPER_MERGE}")] =
+        json!({"encoding": "base64", "content": base64(&stale)});
+    let out = replay(&f, false).unwrap();
+    assert!(out.contains("v0.6.4: callers"), "{out}");
+    assert!(!out.contains("would: close"), "{out}");
 }
 
 #[test]
@@ -1424,11 +1615,18 @@ fn caller_pinned_ahead_of_the_wrappers_merge_is_current() {
     r[lookup] = json!({THEN: {format!("{repo}/commits/main"): moved}, "body": r[lookup]});
     let mut held = later.clone();
     trees(&mut held, &"6".repeat(40));
+    // So does a repository with no caller at discovery, which may add a stale pin.
+    let mut uncalled = no_fork.clone();
+    let r = &mut uncalled["responses"];
+    let other = "/repos/cgwalters-forge/unrelated/commits/main";
+    r[lookup] = json!({THEN: {other: moved}, "body": r[lookup]});
     for (f, apply) in [
         (&later, false),
         (&later, true),
         (&held, false),
         (&held, true),
+        (&uncalled, false),
+        (&uncalled, true),
     ] {
         let (out, result) = replay_all(f, apply);
         let error = result.unwrap_err();
@@ -1447,37 +1645,64 @@ fn caller_pinned_ahead_of_the_wrappers_merge_is_current() {
         "{out}"
     );
 
-    // That check costs no more than discovery's did: a done pass with exactly
-    // the requests it needs closes and comments, and one fewer is refused.
-    let budget = |limit: u32| {
+    // Batched discovery and late forkless reads keep completion within the
+    // former cap, even when every pinned caller has a fork (`f`).
+    for (fixture, minimum, before) in [(&no_fork, 37, 44), (&f, 40, 46)] {
+        let budget = |limit: u32, apply| {
+            let mut f = fixture.clone();
+            f["config"]["requestLimit"] = json!(limit);
+            replay_all(&f, apply)
+        };
+        let limit = (1..=REQUEST_LIMIT)
+            .find(|&limit| budget(limit, true).1.is_ok())
+            .expect("a done pass within the default limit");
+        assert_eq!(limit, minimum, "requests for done");
+        for cap in [limit, before] {
+            let (out, result) = budget(cap, true);
+            result.unwrap();
+            assert!(out.contains("v0.6.4: done"), "{out}");
+            assert!(
+                out.contains("PATCH /repos/cgwalters-forge/tracker/issues/"),
+                "{out}"
+            );
+            assert!(out.contains("Done: v0.6.4"), "{out}");
+        }
+        for apply in [false, true] {
+            let (out, result) = budget(limit - 1, apply);
+            let error = result.unwrap_err();
+            assert!(error.contains("exhausted before closing"), "{error}");
+            assert!(!out.contains("PATCH ") && !out.contains("POST "), "{out}");
+            assert!(
+                !out.contains("would: close") && !out.contains("Done:"),
+                "{out}"
+            );
+        }
+    }
+
+    for (response, expected) in [
+        (
+            json!({"errors": [{"message": "incomplete read"}], "data": {}}),
+            "read default-branch heads",
+        ),
+        (
+            json!({"data": {"repo0": null}}),
+            "missing or mismatched repository",
+        ),
+    ] {
         let mut f = no_fork.clone();
-        f["config"]["requestLimit"] = json!(limit);
-        replay(&f, true)
-    };
-    let limit = (1..=REQUEST_LIMIT)
-        .find(|&limit| budget(limit).is_ok())
-        .expect("a done pass within the default limit");
-    // As many as when discovery itself read the head: one read, not two.
-    assert_eq!(limit, 44, "requests for a done pass with a forkless caller");
-    let out = budget(limit).unwrap();
-    assert!(out.contains("v0.6.4: done"), "{out}");
-    assert!(
-        out.contains("PATCH /repos/cgwalters-forge/tracker/issues/"),
-        "{out}"
-    );
-    assert!(out.contains("Done: v0.6.4"), "{out}");
-    let error = budget(limit - 1).unwrap_err();
-    assert!(error.contains("request budget of"), "{error}");
+        f["responses"]["/graphql"] = response;
+        let (out, result) = replay_all(&f, true);
+        let error = result.unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert!(!out.contains("POST ") && !out.contains("PATCH "), "{out}");
+    }
 
     // Inventory saw the ahead pin, but the default branch has moved since, which
     // could have reverted it or added a caller: retry rather than drop the repository.
     let repo = "/repos/cgwalters-forge/cgwalters-forge.github.io";
     let r = &mut no_fork["responses"];
-    r[OWNER_REPOS][2]["default_branch"] = json!("previous");
-    r[format!("{repo}/commits/previous")] = r[format!("{repo}/commits/main")].clone();
-    r[format!("{repo}/commits/main")]["sha"] = json!(WRAPPER_MERGE);
-    r[format!("{repo}/contents/{CALLER_WORKFLOW}?ref={WRAPPER_MERGE}")] =
-        json!({"encoding": "base64", "content": base64(&format!("jobs:\n  review:\n{old}\n"))});
+    r[lookup] = json!({THEN: {repo: {"default_branch": "new-default"}}, "body": r[lookup]});
+    r[format!("{repo}/commits/new-default")] = json!({"sha": WRAPPER_MERGE});
     let error = replay(&no_fork, true).unwrap_err();
     assert!(error.contains("moved since discovery"), "{error}");
 
@@ -1669,6 +1894,21 @@ fn callers_following_the_wrappers_main_hold_done_until_it_serves_the_bump() {
                 !current,
                 "{out}"
             );
+            if expected == "v0.6.4: done" {
+                // Tracker only follows main at discovery, but may add a stale
+                // pin while the pass reads another caller's PRs.
+                let r = &mut f["responses"];
+                let lookup = "/repos/cgwalters-forge/agent-board/pulls?state=all&head=cgwalters-bot:release-train/v0.6.4&per_page=100";
+                let head = "/repos/cgwalters-forge/tracker/commits/main";
+                r[lookup] = json!({THEN: {head: {"sha": ahead}}, "body": r[lookup]});
+                let (out, result) = replay_all(&f, apply);
+                let error = result.unwrap_err();
+                assert!(
+                    error.contains("tracker's default branch moved since discovery"),
+                    "{error}"
+                );
+                assert!(!out.contains("POST ") && !out.contains("PATCH "), "{out}");
+            }
         }
     }
 }
@@ -1947,6 +2187,10 @@ fn inventories_paginate_and_never_accept_partial_coverage() {
 
     struct Endless(std::cell::Cell<u32>);
     impl Api for Endless {
+        fn graphql(&self, _: &str, _: Value) -> Result<Value> {
+            panic!("inventory does not query GraphQL")
+        }
+
         fn request(&self, _: &str, _: &str, _: &Value) -> Result<Value> {
             let page = self.0.get();
             self.0.set(page + 1);
@@ -1999,6 +2243,10 @@ fn cached_discovery_revalidates_and_never_authorizes_a_fork_write() {
         hits: Cell<u32>,
     }
     impl Api for Cached {
+        fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+            self.inner.graphql(query, variables)
+        }
+
         fn request(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
             self.inner.request(method, path, body)
         }
@@ -2100,6 +2348,7 @@ fn request_limit_bounds_discovery_and_names_where_it_stopped() {
             .unwrap()
             .push(json!({"full_name": repo,
             "archived": false, "fork": false, "default_branch": "main"}));
+        r[format!("/repos/{repo}")] = json!({"default_branch": "main"});
         r[format!("/repos/{repo}/commits/main")] = json!({"sha": CALLER_HEAD});
         r[format!("/repos/{repo}/git/trees/{CALLER_HEAD}?recursive=1")] =
             json!({"truncated": false, "tree": []});
@@ -2107,8 +2356,8 @@ fn request_limit_bounds_discovery_and_names_where_it_stopped() {
     r["/orgs/cgwalters-forge"]["public_repos"] = json!(6 + EXTRA);
     for (limit, expected) in [
         (
-            None,
-            Err("request budget of 200 exhausted during discovery at cgwalters-forge/extra-"),
+            Some(100),
+            Err("request budget of 100 exhausted during discovery at cgwalters-forge/extra-"),
         ),
         (Some(MAX_REQUEST_LIMIT), Ok("v0.6.4: callers\n")),
     ] {
@@ -2128,7 +2377,7 @@ fn request_limit_bounds_discovery_and_names_where_it_stopped() {
                     .and_then(|l| l.strip_suffix(&format!(" of {MAX_REQUEST_LIMIT} requests")))
                     .and_then(|n| n.parse::<u32>().ok())
                     .unwrap_or_else(|| panic!("no discovery count\n{out}"));
-                assert!(used > REQUEST_LIMIT, "{used}");
+                assert!(used > 100, "{used}");
             }
             (result, _) => panic!("{limit:?}: {result:?}"),
         }
