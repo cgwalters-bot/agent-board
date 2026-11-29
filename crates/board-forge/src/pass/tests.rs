@@ -21870,6 +21870,18 @@ fn config_table() {
             json!({"pr": {"reviewWorkflow": "review.yml", "reviewPools": ["tier-1"]}}),
             "pr pool \"tier-1\" is not a pool name",
         ),
+        (
+            json!({"pr": {"reviewFailureReruns": true}}),
+            "pr reviewFailureReruns needs pr reviewWorkflow, the workflow whose runs it re-runs",
+        ),
+        (
+            json!({"pr": {"reviewWorkflow": "review.yml", "reviewPools": ["a"], "reviewFailureReruns": true}}),
+            "pr reviewFailureReruns is not supported with pr reviewPools",
+        ),
+        (
+            json!({"pr": {"reviewFailureReruns": null}}),
+            "config.pr.reviewFailureReruns is null",
+        ),
         (json!({"wip": 101}), "wip is not 0 to 100"),
         (
             json!({"scan": {"candidateRequests": 0}}),
