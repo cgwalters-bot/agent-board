@@ -144,15 +144,22 @@ class ReviewContracts(unittest.TestCase):
         self.assertIn("## Merge policy", task)
         self.assertNotIn("# Pull request review task", task)
         # The decision diff (#887): the base's script, on pass changes, with
-        # its output in the review. AGENTS.md asks the same of implement runs.
+        # its changes in the review. AGENTS.md asks for it in implement runs.
         self.assertIn("`node workflow/decision-diff.cjs . HEAD`", task)
-        self.assertIn("`Decision diff` heading", task)
-        self.assertIn(
+        text = " ".join(task.split())
+        # Only the changed rows (#1212, after tracker#1908's short verdict),
+        # but still the base script's line, a failed build or replay and a
+        # persisting symptom.
+        for rule in [
+            "Under a `Decision diff` heading, in a code block, show the script's first line, which names "
+            "the script that ran, and only the changed rows; if none changed, follow that line with just "
+            "`Decision diff: no change`. Never paste the full output, and always report a failed build or "
+            "replay on either side.",
             "If the recording exercises the symptom of a claimed live fix, compare the targeted decision "
             "even if other rows changed and report if the symptom persists. Treat these findings as important "
             "unless the evidence meets a blocker rule above.",
-            " ".join(task.split()),
-        )
+        ]:
+            self.assertIn(rule, text)
         agents = (ROOT / "AGENTS.md").read_text()
         self.assertIn("Run the decision diff against the start commit", agents)
         self.assertIn("[compare two revisions](docs/setup.md#compare-two-revisions)", agents)
