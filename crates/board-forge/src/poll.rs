@@ -668,6 +668,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "reviewDispatchRepositories",
     "draftReviewRepositories",
     "readyFirstPartyDrafts",
+    "landAutoMerge",
     "headOwners",
     "noMerge",
     "operatorPaths",
@@ -1003,6 +1004,10 @@ pub struct PollPolicy {
     pub draft_review_repositories: Vec<String>,
     /// Return unheld first-party bot drafts without checkpoints to normal review.
     pub ready_first_party_drafts: bool,
+    /// The pass's `pr.landAutoMerge`: a pull request with auto-merge on but
+    /// left outside its base's merge queue is enqueued when it reaches the
+    /// merge step, rather than being skipped. Off by default.
+    pub land_auto_merge: bool,
     /// Caller workflow already inventoried by pass, to avoid counting its reviews twice.
     pub review_caller_workflow: Option<String>,
     /// The pass's `wip` as its fix, rebase, continuation, answer, triage and
@@ -1351,6 +1356,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub ready_first_party_drafts: bool,
     #[serde(default)]
+    pub land_auto_merge: bool,
+    #[serde(default)]
     pub head_owners: Vec<String>,
     #[serde(default)]
     pub no_merge: Vec<String>,
@@ -1556,6 +1563,7 @@ impl PrOptions {
             review_dispatch_repositories,
             draft_review_repositories,
             ready_first_party_drafts,
+            land_auto_merge,
             head_owners,
             no_merge,
             operator_paths,
@@ -1592,6 +1600,7 @@ impl PrOptions {
         policy.review_dispatch_repositories = review_dispatch_repositories;
         policy.draft_review_repositories = draft_review_repositories;
         policy.ready_first_party_drafts = ready_first_party_drafts;
+        policy.land_auto_merge = land_auto_merge;
         policy.head_owners = head_owners;
         policy.no_merge = no_merge;
         policy.operator_paths = operator_paths;
@@ -1785,6 +1794,7 @@ impl PollPolicy {
             review_dispatch_repositories: Vec::new(),
             draft_review_repositories: Vec::new(),
             ready_first_party_drafts: false,
+            land_auto_merge: false,
             assign_holds: get("assignHolds")?
                 .map(|a| a.as_bool().context("assignHolds is not a boolean"))
                 .transpose()?
@@ -5103,6 +5113,30 @@ pub fn decide(
         && matches!(text(pull, "/mergeStateStatus"), BEHIND | "DIRTY")
         && review_at_head(pull, config, review_run) == Some(Review::Approved);
     if auto_merge && !auto_refresh {
+        // Auto-merge requested on a head that was not green yet does not
+        // queue it once it is; with `landAutoMerge` such a head takes the
+        // same merge step, with every gate, as one without auto-merge.
+        // Only on a merge-queue base, whose checks are the required ones
+        // (`!checks.every`): there the step is an enqueue, never a branch
+        // update or a direct merge past what auto-merge waits for. Anything
+        // short of that step still leaves it to auto-merge. The clone has no
+        // auto-merge, so this recurses once.
+        if config.policy.land_auto_merge && !checks.every {
+            let mut without = pull.clone();
+            without["autoMergeRequest"] = Value::Null;
+            let decision = decide(
+                config,
+                &without,
+                checks,
+                marker,
+                (fix_run, review_run),
+                outages,
+                now,
+            );
+            if decision.action == "merge" {
+                return decision;
+            }
+        }
         return step("skip", AUTO_MERGE).followed(None);
     }
     let partial = truncated(pull);
@@ -10776,6 +10810,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 )
             }
         };
+        // A merge of an auto-merge PR is `landAutoMerge`'s enqueue; a queue
+        // removal that turns it into anything else leaves it to auto-merge.
+        let landing = self.config.policy.land_auto_merge
+            && decision.action == "merge"
+            && !pull["autoMergeRequest"].is_null();
         let mut decision = match (tries, removal) {
             (Some(tries), Some((removal, state))) => {
                 let exhausted = self.config.policy.agent_recovery
@@ -10790,6 +10829,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }
             _ => decision,
         };
+        if landing && decision.action != "merge" {
+            decision = step("skip", AUTO_MERGE).followed(None);
+        }
         if decision.action == "ready" {
             // Without the option this draft goes to the operator, so what
             // readiness cannot read or confirm goes there too.
@@ -18159,6 +18201,90 @@ mod tests {
                         );
                     }
                     assert!(dispatcher.writes.borrow().is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn land_auto_merge_enqueues_once_approved_and_green() {
+        // `removed`: a person took the head out of the queue since the last
+        // marker, which would be a stop on a PR without auto-merge.
+        for (queued, removed) in [(false, false), (true, false), (true, true)] {
+            for enabled in [false, true] {
+                for held in [false, true] {
+                    let mut fake = github();
+                    if queued {
+                        fake.rest
+                            .get_mut(&format!("{API_ROOT}repos/{REPO}/rules/branches/main"))
+                            .unwrap()
+                            .3
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"type": "merge_queue"}));
+                    }
+                    if removed {
+                        fake.pulls.insert(
+                            470,
+                            pull(
+                                "pull-470",
+                                json!({"timelineItems": {"nodes": [{"id": "R2",
+                                    "reason": "manually_removed", "createdAt": "2026-10-12T01:30:00Z"}]}}),
+                            ),
+                        );
+                        let state = json!({"rounds": 0, "queue": {"head": HEAD, "seen": "R1",
+                            "tries": 1, "queued": HEAD}});
+                        fake.page(
+                            &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+                            None,
+                            None,
+                            json!([{"id": 5, "user": {"login": BOT}, "body": marker_body(&state, "queue")}]),
+                        );
+                    }
+                    let pull = fake.pulls.get_mut(&470).unwrap();
+                    pull["autoMergeRequest"] = json!({"enabledAt": "2026-10-12T00:00:00Z"});
+                    if held {
+                        pull["labels"]["nodes"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"name": HOLD_LABEL}));
+                    }
+                    let mut cfg = config();
+                    cfg.policy.land_auto_merge = enabled;
+                    if removed {
+                        cfg.policy.merge_queue = Some(3);
+                    }
+                    let dispatcher = Fake::default();
+                    let outcome = run(
+                        &fake,
+                        &fake,
+                        &cfg,
+                        State::default(),
+                        &[],
+                        &[REPO.into()],
+                        applying(&dispatcher),
+                        now(),
+                    )
+                    .unwrap();
+                    let case =
+                        format!("queued {queued} removed {removed} enabled {enabled} held {held}");
+                    assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+                    let writes = fake.writes.borrow();
+                    if enabled && queued && !removed && !held {
+                        assert_eq!(writes.len(), 1, "{case}: {:?}", outcome.lines);
+                        assert!(
+                            writes[0].0.contains("enqueuePullRequest"),
+                            "{case}: {}",
+                            writes[0].0
+                        );
+                        assert_eq!(
+                            writes[0].1,
+                            json!({"id": fake.pulls[&470]["id"], "head": HEAD})
+                        );
+                    } else {
+                        assert!(writes.is_empty(), "{case}: {:?}", outcome.lines);
+                    }
+                    assert!(dispatcher.writes.borrow().is_empty(), "{case}");
                 }
             }
         }
@@ -29712,6 +29838,123 @@ mod tests {
                 now(),
             );
             assert_eq!(decision.action, expected, "{change}: {}", decision.reason);
+        }
+    }
+
+    #[test]
+    fn land_auto_merge_takes_only_the_merge_step() {
+        // The standalone poll reads the option at top level, off by default.
+        for (value, expected) in [
+            (json!({}), Some(false)),
+            (json!({"landAutoMerge": true}), Some(true)),
+            (json!({"landAutoMerge": "yes"}), None),
+        ] {
+            let got = PollPolicy::from_json(&value)
+                .ok()
+                .map(|p| p.land_auto_merge);
+            assert_eq!(got, expected, "{value}");
+        }
+        let pending = json!({"contexts": {"ci": {"status": "IN_PROGRESS", "conclusion": null}}});
+        // Short of a merge, the pull request is left to auto-merge as before:
+        // no fix, update or stop is started on it.
+        for (change, enabled, expected) in [
+            (json!({}), false, ("skip", AUTO_MERGE)),
+            (
+                json!({}),
+                true,
+                ("merge", "review approved and checks green"),
+            ),
+            (
+                json!({"mergeQueueEntry": {"state": "QUEUED"}}),
+                true,
+                ("skip", QUEUED),
+            ),
+            (
+                json!({"labels": {"nodes": [{"name": LABEL}]}}),
+                true,
+                ("skip", "labelled needs-human"),
+            ),
+            (
+                json!({"reviews": {"nodes": []}}),
+                true,
+                ("skip", AUTO_MERGE),
+            ),
+            (
+                json!({"mergeable": CONFLICTING, "mergeStateStatus": "DIRTY"}),
+                true,
+                ("skip", AUTO_MERGE),
+            ),
+            (json!({"mergeable": "UNKNOWN"}), true, ("skip", AUTO_MERGE)),
+            (json!({"isDraft": true}), true, ("skip", AUTO_MERGE)),
+            (pending, true, ("skip", AUTO_MERGE)),
+        ] {
+            let mut cfg = config();
+            cfg.policy.land_auto_merge = enabled;
+            let mut p = pull("pull-470", change.clone());
+            p["autoMergeRequest"] = json!({"enabledAt": "2026-10-12T00:00:00Z"});
+            let checks = classify_checks(&p, &[]);
+            let run = review_run(&p);
+            let decision = decide(
+                &cfg,
+                &p,
+                &checks,
+                &Marker::default(),
+                (None, run.as_ref()),
+                &Outages::Off,
+                now(),
+            );
+            assert_eq!(
+                (decision.action, decision.reason.as_str()),
+                expected,
+                "{change}"
+            );
+        }
+        // Without a merge queue (every check judged) the merge step would be
+        // a direct merge or a branch update, so the PR stays with
+        // auto-merge; so do the merge step's own waits.
+        for (case, direct, no_merge, change) in [
+            ("no queue", true, false, json!({})),
+            (
+                "no queue, behind",
+                true,
+                false,
+                json!({"mergeStateStatus": BEHIND}),
+            ),
+            ("noMerge", false, true, json!({})),
+            (
+                "not the default base",
+                false,
+                false,
+                json!({"baseRefName": "next"}),
+            ),
+        ] {
+            let mut cfg = config();
+            cfg.policy.land_auto_merge = true;
+            if no_merge {
+                cfg.policy.no_merge = vec![REPO.into()];
+            }
+            let mut p = pull("pull-470", change);
+            p["autoMergeRequest"] = json!({"enabledAt": "2026-10-12T00:00:00Z"});
+            let checks = if direct {
+                classify_all_checks(&p, &[])
+            } else {
+                classify_checks(&p, &[])
+            };
+            let run = review_run(&p);
+            let decision = decide(
+                &cfg,
+                &p,
+                &checks,
+                &Marker::default(),
+                (None, run.as_ref()),
+                &Outages::Off,
+                now(),
+            );
+            assert_eq!(
+                (decision.action, decision.reason.as_str()),
+                ("skip", AUTO_MERGE),
+                "{case}"
+            );
         }
     }
 

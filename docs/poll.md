@@ -743,7 +743,7 @@ policy either way: `maintainers`, `checkReruns`, `unstall`, `stackRecovery`, `di
 and `notifications` read before the followed repositories rather than after
 them), `ownerBranches`, `ownSpaceOnly`,
 `foldRounds`, `reviewPools`, `reviewDispatchRepositories`,
-`draftReviewRepositories`, `readyFirstPartyDrafts`, `headOwners`, `noMerge`, `operatorPaths`,
+`draftReviewRepositories`, `readyFirstPartyDrafts`, `landAutoMerge`, `headOwners`, `noMerge`, `operatorPaths`,
 `staleDays`, `fixRounds` and `stalledHeadReports`, besides `mergeAuthors`, `toilFixPool`, `conflictFixPool`,
 `mergeQueue` and `rebaseRounds` above. As in the pass, `reviewPools` needs
 `reviewWorkflow`, and `reviewDispatchRepositories` names only followed

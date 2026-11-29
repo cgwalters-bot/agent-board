@@ -41,7 +41,8 @@ and the [prompt and policy migration audit](#prompt-and-policy-migration-audit) 
 ## Pull requests
 
 [Repository PR backpressure](pass/pr-backpressure.md), [one pull request on demand](pass/one-pr.md),
-[first-party bot drafts](pass/bot-drafts.md), [quiet waits](pass/quiet-waits.md),
+[first-party bot drafts](pass/bot-drafts.md),
+[auto-merge without a queue entry](pass/auto-merge-queue.md), [quiet waits](pass/quiet-waits.md),
 [action-first pull requests](pass/action-first.md) and [reviews](pass/reviews.md).
 
 ## Issues, epics and intake

@@ -22776,6 +22776,21 @@ fn config_table() {
             .policy
             .ready_first_party_drafts
     );
+    assert!(!parsed.poll(None).policy.land_auto_merge);
+    routed["pr"]["landAutoMerge"] = true.into();
+    assert!(
+        Config::parse(&routed.to_string())
+            .unwrap()
+            .poll(None)
+            .policy
+            .land_auto_merge
+    );
+    routed["pr"]["landAutoMerge"] = "yes".into();
+    assert!(Config::parse(&routed.to_string()).is_err());
+    routed["pr"]
+        .as_object_mut()
+        .unwrap()
+        .remove("landAutoMerge");
     for bad in [
         json!(["o/elsewhere"]),
         json!(["o/*"]),

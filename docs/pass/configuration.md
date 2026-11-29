@@ -285,6 +285,7 @@ remain open; this inventory is not an implementation claim for proposed behavior
 | `pr.reviewDispatchRepositories` | Exact followed base repositories using ordinary `dispatch.yml` reviews and separate all-author intake; `[]` by default; needs `pr.reviewPools`; at most 50; GitHub only |
 | `pr.draftReviewRepositories` | Review-only bot drafts and informational head-bound quick/deep buckets; `[]` by default; subset of `pr.reviewDispatchRepositories` and `pr.noMerge`; at most 50; GitHub only; see [draft buckets](reviews.md#midstream-draft-buckets-opt-in-producer-slice-of-648) |
 | `pr.readyFirstPartyDrafts` | Return eligible unheld bot drafts without a checkpoint to normal review; `false` by default; [GitHub only](bot-drafts.md#first-party-bot-drafts-github) |
+| `pr.landAutoMerge` | Enqueue an approved, green auto-merge PR left outside its base's merge queue; `false` by default; [GitHub only](auto-merge-queue.md#auto-merge-without-a-queue-entry-github) |
 | `pr.fixPools` | Ordered fix-round pools; `[]` leaves caller default, unpaced, so required when `follow` and `usage` are set |
 | `pr.toilFixPool`, `pr.conflictFixPool` | Special fix pools; absent uses ordinary fix choice |
 | `pr.mergeAuthors` | Extra authors eligible for existing green-check merge path; `[]` |
