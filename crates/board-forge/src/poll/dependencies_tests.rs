@@ -283,7 +283,7 @@ fn dependency_work_path(action: &'static str) {
         let marker = Marker::default();
         let why = match action {
             "continue" | "rebase" => pass.start_fix(REPO, pull, &checks,
-                (&marker, &[]), 1, action, None).unwrap(),
+                (&marker, &[]), (1, false), action, None).unwrap(),
             "update" => pass.update(REPO, pull, "not rebased: ").unwrap(),
             "merge" => pass.take(REPO, pull, &checks, (&marker, &[]),
                 &step("merge", "approved and green"), None).unwrap().unwrap(),

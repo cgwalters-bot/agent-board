@@ -60,6 +60,7 @@ pub(super) fn granted(marker: &Marker) -> Marker {
     next.run = None;
     next.continuing = false;
     next.rebasing = false;
+    next.rescoping = false;
     next.stopped = false;
     if let Some(recovery) = &mut next.recovery {
         recovery.granted = true;

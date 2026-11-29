@@ -669,6 +669,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "agentRecovery",
     "holdMissingData",
     "stopReasons",
+    "rescopeEmptyFix",
     "stackRecovery",
     "fixRounds",
     "stalledHeadReports",
@@ -939,6 +940,11 @@ pub struct PollPolicy {
     /// completed run left unchanged quotes that run's checked reason, which
     /// decides nothing. Off by default.
     pub stop_reasons: bool,
+    /// The pass's `pr.rescopeEmptyFix` (agent-board#1086): a fix round the
+    /// poll started that succeeded without a new head gets one re-scope
+    /// round on that head, within the fix rounds, before its stop. Off by
+    /// default.
+    pub rescope_empty_fix: bool,
     /// The caller's dispatch workflow, including during previews.
     pub fix_caller_workflow: Option<String>,
     /// The pass's `pr.directionFirst` (agent-board#840): the operator's
@@ -1283,6 +1289,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub stop_reasons: bool,
     #[serde(default)]
+    pub rescope_empty_fix: bool,
+    #[serde(default)]
     pub hold_dependencies: bool,
     #[serde(default)]
     pub supervisor_holds: bool,
@@ -1494,6 +1502,7 @@ impl PrOptions {
             queue_only_repository,
             hold_missing_data,
             stop_reasons,
+            rescope_empty_fix,
             stack_recovery,
             hold_dependencies,
             supervisor_holds,
@@ -1528,6 +1537,7 @@ impl PrOptions {
         policy.hold_dependencies = hold_dependencies;
         policy.hold_missing_data = hold_missing_data;
         policy.stop_reasons = stop_reasons;
+        policy.rescope_empty_fix = rescope_empty_fix;
         policy.stack_recovery = stack_recovery;
         policy.action_first = action_first;
         policy.red_checks = red_checks;
@@ -1715,6 +1725,7 @@ impl PollPolicy {
             unstall: false,
             hold_missing_data: false,
             stop_reasons: false,
+            rescope_empty_fix: false,
             stack_recovery: false,
             fix_caller_workflow: None,
             direction_first: false,
@@ -3344,6 +3355,9 @@ pub struct Marker {
     pub answering: bool,
     /// Rebase rounds used ([`PollPolicy::rebase_rounds`]), counted apart.
     pub rebased: u64,
+    /// Whether the run `sha` and `run` name is the re-scope round after an
+    /// empty one on that head ([`PollPolicy::rescope_empty_fix`]).
+    pub rescoping: bool,
     /// Whether the run `sha` and `run` name is a rebase round.
     pub rebasing: bool,
 
@@ -3525,6 +3539,9 @@ impl Marker {
         if self.rebasing {
             state["rebasing"] = true.into();
         }
+        if self.rescoping {
+            state["rescoping"] = true.into();
+        }
         if let Some(head) = &self.checks_rerun {
             state["checks_rerun"] = plain(head).into();
             state["checks_runs"] = json!(self.checks_runs);
@@ -3552,6 +3569,7 @@ impl Marker {
             at: None,
             continuing: false,
             rebasing: false,
+            rescoping: false,
             raised: self.raised && !self.raising,
             raising: false,
             ..self.clone()
@@ -3694,6 +3712,7 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
                 .as_u64()
                 .map_or(0, |r| r.min(REBASE_ROUNDS_LIMIT)),
             rebasing: state["rebasing"].as_bool().unwrap_or(false),
+            rescoping: state["rescoping"].as_bool().unwrap_or(false),
             checks_rerun: state["checks_rerun"].as_str().map(str::to_owned),
             checks_keys: nodes(&state, "/checks_keys")
                 .iter()
@@ -4405,6 +4424,14 @@ fn conflict_text(base: &str) -> String {
     )
 }
 
+/// What a re-scope round ([`PollPolicy::rescope_empty_fix`]) adds to its fix
+/// task: the empty round's run, and what to do instead of stopping.
+fn rescope_text(dispatch_repo: &str, run: u64, base: &str) -> String {
+    format!(
+        "This is a re-scope round: the previous round, run https://github.com/{dispatch_repo}/actions/runs/{run}, succeeded but changed nothing. A failure that comes from {base}, or whose fix lies outside the files this pull request changes, is still this round's work wherever your bounds admit the paths: fix it in this branch as a commit of its own that says why. A diff in the pull request's description or a comment is applied by no one. If this branch cannot carry the fix, change nothing and say in your report exactly which change, in which repository and path, is needed."
+    )
+}
+
 /// The task of a rebase round ([`PollPolicy::rebase_rounds`]): only the
 /// conflict, without claiming approval where there was none.
 pub fn rebase_task(repo: &str, pull: &Value, approved: bool, round: u64, rounds: u64) -> String {
@@ -4536,6 +4563,9 @@ pub struct Decision {
     pub empty_run: bool,
     /// This decision came from exhausting the ordinary fix-round budget.
     pub fix_limit: bool,
+    /// A fix round on the head an empty round left, which is its re-scope
+    /// round ([`PollPolicy::rescope_empty_fix`]).
+    pub rescope: bool,
 }
 
 /// Wait semantics decided by the poll, independent of diagnostic wording.
@@ -4610,6 +4640,7 @@ fn step(action: &'static str, reason: impl Into<String>) -> Decision {
         infrastructure: None,
         empty_run: false,
         fix_limit: false,
+        rescope: false,
     }
 }
 
@@ -4877,6 +4908,51 @@ fn started(
     step("wait", format!("{round}{RUNNING}{}", short(head))).followed(since)
 }
 
+/// The re-scope round ([`PollPolicy::rescope_empty_fix`]) that comes before
+/// [`started`]'s stop for a failing head: a fix round the poll started whose
+/// run succeeded with nothing to push stopped short of the fix, not on a
+/// failure, so it gets one more round on that head, within the fix rounds.
+fn rescoped(
+    config: &Config,
+    marker: &Marker,
+    fix_run: Option<&Value>,
+    (head, why): (&str, &str),
+    now: OffsetDateTime,
+) -> Option<Decision> {
+    let run = marker.run?;
+    let ended = fix_run.is_some_and(|r| {
+        r["status"] == "completed"
+            && r["conclusion"] == "success"
+            && older_than(now, r["updated_at"].as_str(), FIX_RUN_GRACE_SECONDS)
+    });
+    if !ended
+        || !config.policy.rescope_empty_fix
+        || marker.answering
+        || marker.continuing
+        || marker.rebasing
+        || marker.rescoping
+        || !marker.comments.is_empty()
+        || marker.fix_limit(config)
+    {
+        return None;
+    }
+    let next = marker.rounds + 1;
+    Some(Decision {
+        round: Some(next),
+        rescope: true,
+        ..step(
+            "fix",
+            format!(
+                "{}'s run https://github.com/{}/actions/runs/{} pushed no new head for {} ({why}), so re-scope round {next}",
+                marker.round_name(),
+                config.dispatch_repo,
+                run,
+                short(head)
+            ),
+        )
+    })
+}
+
 /// The one step for a pull request, as poll.cjs's `decide`, except that the
 /// verdict is the review of the head rather than a status and a comment.
 /// `fix_run` is the marker's run when the marker names one for this head;
@@ -5004,6 +5080,7 @@ pub fn decide(
                     infrastructure: None,
                     empty_run: false,
                     fix_limit: false,
+                    rescope: false,
                 };
                 let refits = !config.policy.agent_recovery
                     && config.policy.unstall
@@ -5042,6 +5119,7 @@ pub fn decide(
                     infrastructure: None,
                     empty_run: false,
                     fix_limit: false,
+                    rescope: false,
                 };
             }
         }
@@ -5083,7 +5161,8 @@ pub fn decide(
             return step("skip", format!("{why}; {not_ours}"));
         }
         if marker.sha.as_deref() == Some(head) {
-            return started(config, marker, (fix_run, outages), head, &why, now);
+            return rescoped(config, marker, fix_run, (head, &why), now)
+                .unwrap_or_else(|| started(config, marker, (fix_run, outages), head, &why, now));
         }
         // A conflict alone is mechanical, even before review. Keep it out of
         // the review-fix budget, but never retry beyond its own bounded budget.
@@ -5117,6 +5196,7 @@ pub fn decide(
                 infrastructure: None,
                 empty_run: false,
                 fix_limit: false,
+                rescope: false,
             };
         }
         // The diagnostic round is one more, counted in `rounds` as the next
@@ -5137,6 +5217,7 @@ pub fn decide(
                 infrastructure: None,
                 empty_run: false,
                 fix_limit: false,
+                rescope: false,
             };
         }
         if marker.rounds >= rounds || marker.diagnosed {
@@ -5173,6 +5254,7 @@ pub fn decide(
             infrastructure: None,
             empty_run: false,
             fix_limit: false,
+            rescope: false,
         };
     }
     let unwritten = undescribed(pull);
@@ -7005,7 +7087,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         pull: &Value,
         checks: &Checks,
         (marker, read): (&Marker, &[Value]),
-        round: u64,
+        (round, rescoping): (u64, bool),
         action: &str,
         review_run: Option<&Value>,
     ) -> Result<String> {
@@ -7084,6 +7166,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         });
         let fix_rounds = policy.fix_rounds();
         let diagnostic = !continuing && !rebasing && round > fix_rounds;
+        let rescoping = rescoping && action == "fix" && !diagnostic && marker.run.is_some();
         // A rebase is picked for as a first fix round is: the toil pool where
         // one is set, as an approved conflict is toil, else the first pool.
         let pool_round = if rebasing { 1 } else { round };
@@ -7171,6 +7254,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 "the diagnostic round".to_owned(),
                 format!("Diagnostic round for `{}`", short(head)),
             )
+        } else if rescoping {
+            (
+                format!("fix round {round}"),
+                format!(
+                    "Re-scope round {round} of {fix_rounds} for `{}`",
+                    short(head)
+                ),
+            )
         } else {
             (
                 format!("fix round {round}"),
@@ -7232,6 +7323,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             answering: false,
             rebased: if rebasing { round } else { carried.rebased },
             rebasing,
+            rescoping,
             checks_rerun: marker.checks_rerun.clone(),
             checks_runs: marker.checks_runs.clone(),
             checks_at: marker.checks_at.clone(),
@@ -7264,7 +7356,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     Some((Review::ChangesRequested, body)) => Some(body),
                     _ => None,
                 };
-                fix_task(repo, pull, checks, review, (round, fix_rounds))
+                let task = fix_task(repo, pull, checks, review, (round, fix_rounds));
+                match superseded.run.filter(|_| rescoping) {
+                    Some(run) => format!(
+                        "{task}\n\n{}",
+                        rescope_text(&self.config.dispatch_repo, run, text(pull, "/baseRefName"))
+                    ),
+                    None => task,
+                }
             }
         };
         let task = midstream_task(&self.config.policy, repo, task);
@@ -7546,7 +7645,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     pull,
                     checks,
                     (marker, read),
-                    round,
+                    (round, decision.rescope),
                     action,
                     review_run,
                 )
@@ -11060,7 +11159,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     &pull,
                     &checks,
                     (&marker, &comments),
-                    decision.round.unwrap_or(1),
+                    (decision.round.unwrap_or(1), decision.rescope),
                     decision.action,
                     review_run.as_ref(),
                 )
@@ -12723,6 +12822,7 @@ pub(crate) fn charge_planned_fix<R: Rest, G: Transport>(
         queue: marker.queue.clone(),
         continuing: false,
         rebasing: false,
+        rescoping: false,
         raising: false,
         comments: Vec::new(),
         pending: Vec::new(),
@@ -24318,6 +24418,176 @@ mod tests {
                 "{case}: {body}"
             );
         }
+    }
+
+    /// `rescopeEmptyFix` (#1086): a round the poll started that succeeded
+    /// without a new head gets one re-scope round, within the fix rounds,
+    /// before the stop; anything else stops as before.
+    #[test]
+    fn rescope_empty_fix_gives_one_round_before_the_stop() {
+        let empty = Marker {
+            rounds: 1,
+            sha: Some(HEAD.into()),
+            at: Some("2026-10-01T00:00:00Z".into()),
+            run: Some(79),
+            ..Marker::default()
+        };
+        let with = |f: fn(&mut Marker)| {
+            let mut marker = empty.clone();
+            f(&mut marker);
+            marker
+        };
+        let old = "2026-10-01T01:00:00Z";
+        for (case, enabled, marker, (conclusion, updated), action) in [
+            ("a poll round", true, empty.clone(), ("success", old), "fix"),
+            (
+                "off by default",
+                false,
+                empty.clone(),
+                ("success", old),
+                "needs-human",
+            ),
+            (
+                "a failed run",
+                true,
+                empty.clone(),
+                ("failure", old),
+                "needs-human",
+            ),
+            // Its push may still show.
+            (
+                "within the grace",
+                true,
+                empty.clone(),
+                ("success", "2026-10-12T01:59:00Z"),
+                "wait",
+            ),
+            (
+                "the re-scope round",
+                true,
+                with(|m| m.rescoping = true),
+                ("success", old),
+                "needs-human",
+            ),
+            (
+                "the last fix round",
+                true,
+                with(|m| m.rounds = 2),
+                ("success", old),
+                "needs-human",
+            ),
+            (
+                "an operator's comments",
+                true,
+                with(|m| m.comments = vec!["9".into()]),
+                ("success", old),
+                "needs-human",
+            ),
+            (
+                "an operator's answer",
+                true,
+                with(|m| m.answering = true),
+                ("success", old),
+                "needs-human",
+            ),
+            (
+                "a rebase round",
+                true,
+                with(|m| {
+                    m.rebasing = true;
+                    m.rebased = 1;
+                }),
+                ("success", old),
+                "needs-human",
+            ),
+            (
+                "a continuation",
+                true,
+                with(|m| {
+                    m.continuing = true;
+                    m.continued = 1;
+                }),
+                ("success", old),
+                "needs-human",
+            ),
+        ] {
+            let mut cfg = config();
+            cfg.policy.rescope_empty_fix = enabled;
+            let p = pull(
+                "pull-470",
+                json!({"contexts":{"ci":{"conclusion":"FAILURE"}}}),
+            );
+            let run = json!({"id":79,"status":"completed","conclusion":conclusion,
+                "updated_at":updated,"run_attempt":1});
+            let decision = decide(
+                &cfg,
+                &p,
+                &classify_checks(&p, &required()),
+                &marker,
+                (Some(&run), None),
+                &Outages::Off,
+                now(),
+            );
+            assert_eq!(decision.action, action, "{case}: {}", decision.reason);
+            assert_eq!(decision.rescope, action == "fix", "{case}");
+            if action == "fix" {
+                assert_eq!(decision.round, Some(2), "{case}");
+                assert!(decision.reason.contains("re-scope round 2"), "{case}");
+            }
+            // The stop after it is still the empty round's, which the
+            // supervisor holds, stop reasons and agent recovery route on.
+            if case == "the re-scope round" {
+                assert_eq!(
+                    (decision.infrastructure, decision.empty_run),
+                    (Some(crate::stop::Cause::EmptyFix), true),
+                    "{case}"
+                );
+            }
+        }
+
+        // Its round names the empty run and records itself, so that it is
+        // the only one on this head.
+        let caller = "cgwalters-forge/tracker";
+        let mut fake = github();
+        fake.page(
+            &format!("repos/{caller}/actions/runs/79"),
+            None,
+            None,
+            json!({"id":79,"repository":{"full_name":caller,"private":false},
+                "event":DISPATCH_EVENT,"head_branch":DISPATCH_REF,
+                "path":".github/workflows/dispatch.yml","status":"completed","conclusion":"success",
+                "created_at":"2026-10-01T00:30:00Z","updated_at":"2026-10-01T01:00:00Z","run_attempt":1}),
+        );
+        let (outcome, fake, dispatcher) = applied_policy(
+            fake,
+            PollPolicy {
+                rescope_empty_fix: true,
+                ..PollPolicy::default()
+            },
+            json!({"contexts":{"ci":{"conclusion":"FAILURE"}}}),
+            empty.state(),
+        );
+        assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+        let writes = dispatcher.writes.borrow();
+        let task = writes
+            .first()
+            .and_then(|(_, request)| request["inputs"]["task"].as_str())
+            .unwrap_or_else(|| panic!("no dispatch: {:?}", outcome.lines));
+        assert!(task.contains("This is fix round 2 of 2."), "{task}");
+        assert!(
+            task.contains(&format!(
+                "re-scope round: the previous round, run https://github.com/{caller}/actions/runs/79,"
+            )),
+            "{task}"
+        );
+        let writes = fake.writes.borrow();
+        let body = writes
+            .iter()
+            .filter_map(|(_, v)| v["body"].as_str())
+            .find(|b| b.contains("Re-scope round 2 of 2") && b.contains("[run]"))
+            .unwrap_or_else(|| panic!("no marker: {writes:?}"));
+        let marker = find_marker(&[json!({"id":9,"user":{"login":BOT},"body":body})], BOT);
+        assert_eq!((marker.rounds, marker.rescoping), (2, true), "{body}");
     }
 
     #[test]

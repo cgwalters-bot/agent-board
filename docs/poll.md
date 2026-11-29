@@ -141,6 +141,30 @@ Deployment requires tracker `.github/pass.json` key `pr.stopReasons` set to
 `true`; no caller configuration is changed here. There is no `pr.blockedRounds`
 key: the pass rejects its configuration with it.
 
+### Re-scope rounds (#1086)
+
+The concrete failure prevented is a fix round that rightly pushed nothing, because
+its fix needed a protected path or came from the base branch, parking the pull
+request on the operator's review (cgwalters-forge.github.io#18,
+atomic-linux-sandbox#76). `pr.rescopeEmptyFix: true` in the pass
+(`rescopeEmptyFix: true` in standalone poll) enables it; it is off by default.
+
+A fix round the poll started itself (not an operator's answer or comments, a
+continuation, a rebase or the diagnostic round) whose run succeeded and left a
+failing head unchanged gets one re-scope round on that head instead of the
+stop. It is the next fix round, so it only starts while the fix rounds last, and
+the marker records it, so a second empty round on that head stops as before,
+routed by `pr.agentRecovery` or `pr.supervisorHolds` where set. Its task names
+the empty run, asks for a fix that comes from the base branch or lies outside
+the pull request's files to be made in the branch where the bounds admit its
+paths, else for the exact change needed in the run's report, and says that
+nothing applies a diff in the description. The run's reason is not read for it,
+and the round is a normal fix dispatch under the caller's fix bounds and
+existing caps: it adds no write path and admits no path the bounds refuse.
+
+Deployment requires tracker `.github/pass.json` key `pr.rescopeEmptyFix` set to
+`true`; no caller configuration is changed here.
+
 ### Declared PR dependencies (first slice of #936)
 
 The concrete failure prevented is spending review and recovery rounds on a head
