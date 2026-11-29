@@ -72,9 +72,9 @@ is due, and plans its run:
    plan lists them again.
 3. Otherwise it lists the open pull requests of each repository, one REST
    request each, with no inference. Those the operator or the bot opened are
-   left out. A repository with more than 100 open pull requests, or more than
-   200 incoming in all, is not read whole and fails the stage
-   (`maintain error: …`, a failure); nothing is planned and nothing reserved.
+   left out. A repository with more than 100 open pull requests is not read
+   whole and fails the stage (`maintain error: …`, a failure); nothing is
+   planned and nothing reserved.
 4. A pull request is due a review when its head commit's first 12 hex
    characters differ from those acknowledged for it, or none are; a plan
    comment whose block cannot be read acknowledges none, and its line says
@@ -83,7 +83,13 @@ is due, and plans its run:
    Otherwise the line is `maintain: digest due: C of N incoming pull
    request(s) changed since URL; reviews OWNER/REPO#N, …`, the first 20 in
    the order of the repositories and then by number; the rest wait for the
-   next day.
+   next day. One plan comment keeps at most 200 heads, and the next record
+   keeps every acknowledged head still listed, so past 200 incoming pull
+   requests a digest reviews only as many as fit beside them
+   (`maintain: reviews only K: the 200 heads a record keeps hold A
+   acknowledged and still listed`). With no room, the day is done without a
+   digest (`maintain: C of N incoming pull request(s) changed since URL; none
+   reviewed: …`); the due ones wait until acknowledged ones close or change.
 5. Its run's job plan is a `research` plan on the digest issue, on a pool
    drawn as [scheduling](../pass.md#scheduling) draws one, but held where it has used
    more than its allowance (`allowed_percent`), so that it uses no burst.
