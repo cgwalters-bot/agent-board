@@ -1159,6 +1159,18 @@ request, for one, starts none. Exhausted, the pull request goes
 to [agent recovery](#agent-recovery-instead-of-operator-parking-992) where
 `agentRecovery` is on, else to `needs-human`. In pass it is `pr.fixRounds`.
 
+`waitPriorFix` (pass: `pr.waitPriorFix`, off by default, agent-board#1169)
+keeps the ordinary walk from starting a fix, continuation or rebase round on a
+new head while the fix recorded for the previous head may still be running. A
+fix run can push its replacement series before it finishes, and the review job
+can judge that head first; without the option a change request there starts a
+second run on the same branch. The pass reads the marker's run and waits while
+it is not completed, or, with no run id, until the round's timeout from the
+marker's time, as the red-check and review turns already do. A marker older
+than that timeout, a stopped marker, a legacy marker without a time and one on
+the current head are not read. It spends no round and writes nothing; bringing
+a branch up to date and stops are not held by it.
+
 `holdRecurringBlockers` (pass: `pr.holdRecurringBlockers`, off by default)
 pauses automatic fixes on a public bot-fork PR in our own space when the
 last fix round's head and the current head received consecutive trusted
