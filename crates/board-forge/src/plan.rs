@@ -114,7 +114,17 @@ const FIELDS: &[&str] = &[
     "stacks_on",
     "past_cap",
     "ci_repair",
+    "members",
 ];
+
+/// Items a multi-item implement plan names besides its own `item`: six in
+/// all, as agentic-job#4312's six superseded pull requests were.
+pub const MEMBER_LIMIT: usize = 5;
+
+/// Why a plan with `members` never starts: no caller takes such a run, and
+/// starting it as an ordinary one-item run would drop its members.
+pub const MEMBERS_UNSUPPORTED: &str = "its members need a caller that takes a multi-item \
+     implement run (agent-board#1082), and none does yet; it is not started as a one-item run";
 
 /// A plan's pool: lowercase letters, digits, `-` and `_`, led by a letter or digit.
 pub(crate) fn valid_pool(pool: &str) -> bool {
@@ -173,6 +183,49 @@ pub struct JobPlan {
     /// `ciRepair`, it starts only under that repository's one CI repair
     /// claim ([`crate::pass::ci_repair`]). Only `true` is accepted.
     pub ci_repair: bool,
+    /// The other items of a multi-item implement run, in order, in `repo`
+    /// (agent-board#1082): issues it also does and pull requests it
+    /// supersedes. Empty for an ordinary plan; a plan with any is held
+    /// ([`MEMBERS_UNSUPPORTED`]).
+    pub members: Vec<Member>,
+}
+
+/// One more item of a multi-item implement plan, written
+/// `{"issue": N}` or `{"pull": N}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Member {
+    /// An issue this run also does.
+    Issue(u64),
+    /// A pull request this run supersedes. Naming it authorizes nothing:
+    /// closing it and waiving its overlap are left to agent-board#1081.
+    Pull(u64),
+}
+
+impl Member {
+    pub fn number(self) -> u64 {
+        match self {
+            Self::Issue(n) | Self::Pull(n) => n,
+        }
+    }
+
+    fn from_json(value: &Value) -> Result<Self> {
+        let only = value
+            .as_object()
+            .filter(|o| o.len() == 1)
+            .and_then(|o| o.iter().next());
+        let Some((key, number)) = only else {
+            bail!("plan member must be one {{\"issue\": N}} or {{\"pull\": N}}");
+        };
+        let number = number
+            .as_u64()
+            .filter(|n| (1..1 << 53).contains(n))
+            .with_context(|| format!("plan member {key:?} is not a positive number"))?;
+        match key.as_str() {
+            "issue" => Ok(Self::Issue(number)),
+            "pull" => Ok(Self::Pull(number)),
+            _ => bail!("plan member {key:?} is not issue or pull"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,6 +379,37 @@ impl JobPlan {
                 true
             }
         };
+        let members = match object.get("members") {
+            None => Vec::new(),
+            Some(value) => {
+                let list = value.as_array().context("plan members is not a list")?;
+                ensure!(
+                    (1..=MEMBER_LIMIT).contains(&list.len()),
+                    "plan members must list 1 to {MEMBER_LIMIT} items"
+                );
+                ensure!(kind == "implement", "plan members needs kind implement");
+                // One run in one repository, on main: a staged, stacked or
+                // CI repair run has its own single-item protocol.
+                ensure!(
+                    target_repo.is_none() && stacks_on.is_none() && !ci_repair,
+                    "plan members does not support target_repo, stacks_on or ci_repair"
+                );
+                let members = list
+                    .iter()
+                    .map(Member::from_json)
+                    .collect::<Result<Vec<_>>>()?;
+                // Issues and pull requests share one number space.
+                let mut seen = std::collections::BTreeSet::from([item]);
+                for member in &members {
+                    ensure!(
+                        seen.insert(member.number()),
+                        "plan members names #{} twice or as the plan's item",
+                        member.number()
+                    );
+                }
+                members
+            }
+        };
         Ok(Self {
             repo: repo.into(),
             target_repo,
@@ -338,7 +422,18 @@ impl JobPlan {
             stacks_on,
             past_cap,
             ci_repair,
+            members,
         })
+    }
+
+    /// Refuses a plan with `members`, which nothing may start yet
+    /// ([`MEMBERS_UNSUPPORTED`]).
+    fn check_members(&self) -> Result<()> {
+        ensure!(
+            self.members.is_empty(),
+            "plan names members: {MEMBERS_UNSUPPORTED}"
+        );
+        Ok(())
     }
 
     pub fn work_repository(&self) -> &str {
@@ -392,6 +487,7 @@ impl JobPlan {
     /// Refuses a route or base [`Self::dispatch_request`] would not send.
     fn check_start(&self, target: &Target, base: Option<&str>) -> Result<()> {
         target.validate()?;
+        self.check_members()?;
         ensure!(
             base.is_some() == self.stacks_on.is_some(),
             "a base branch is sent for a stacked plan only, and always for one"
@@ -448,7 +544,23 @@ pub struct Comment {
 /// back to an older plan its writer meant to replace. That includes a writer's
 /// comment edited by someone else to no longer hold a plan: it is weighed
 /// before fences are, so removing a plan's fence cannot revive the one before.
+///
+/// A plan with `members` is an error here too, as an unknown field was before
+/// them, so no reader that predates them takes it for a one-item plan; only
+/// [`newest_plan_with_members`] admits one.
 pub fn newest_plan<'a>(
+    comments: &'a [Comment],
+    writers: &[&str],
+) -> Result<(JobPlan, &'a Comment)> {
+    let (plan, newest) = newest_plan_with_members(comments, writers)?;
+    plan.check_members()
+        .with_context(|| format!("newest plan {}", newest.url))?;
+    Ok((plan, newest))
+}
+
+/// [`newest_plan`], but a plan with `members` too, for the pass to record
+/// and hold it ([`MEMBERS_UNSUPPORTED`]).
+pub(crate) fn newest_plan_with_members<'a>(
     comments: &'a [Comment],
     writers: &[&str],
 ) -> Result<(JobPlan, &'a Comment)> {
@@ -458,17 +570,23 @@ pub fn newest_plan<'a>(
 
 /// Only implement plans can carry a stack. Skip valid plans of other kinds,
 /// but do not fall back past a malformed or foreign-edited plan: it could
-/// have replaced an implement plan, including by removing its fence.
+/// have replaced an implement plan, including by removing its fence. A plan
+/// with `members` is an error, as for [`newest_plan`].
 pub(crate) fn newest_implement_plan(
     comments: &[Comment],
     writers: &[&str],
 ) -> Result<Option<JobPlan>> {
-    newest_fenced_matching(comments, writers, PLAN_FENCE, |comment| {
+    let Some(newest) = newest_fenced_matching(comments, writers, PLAN_FENCE, |comment| {
         !JobPlan::from_comment(&comment.body)
             .is_ok_and(|p| p.is_some_and(|p| p.kind != "implement"))
     })?
-    .map(parse_plan)
-    .transpose()
+    else {
+        return Ok(None);
+    };
+    let plan = parse_plan(newest)?;
+    plan.check_members()
+        .with_context(|| format!("newest plan {}", newest.url))?;
+    Ok(Some(plan))
 }
 
 fn parse_plan(newest: &Comment) -> Result<JobPlan> {
@@ -1949,6 +2067,39 @@ mod tests {
                 json!("true"),
                 "ci_repair must be true or omitted",
             ),
+            ("members", Value::Null, "members is not a list"),
+            ("members", json!({"pull": 1}), "members is not a list"),
+            ("members", json!([]), "must list 1 to 5 items"),
+            (
+                "members",
+                json!((1..=6).map(|n| json!({"pull": n})).collect::<Vec<_>>()),
+                "must list 1 to 5 items",
+            ),
+            ("members", json!([7]), "must be one"),
+            ("members", json!([{}]), "must be one"),
+            ("members", json!([{"issue": 1, "pull": 2}]), "must be one"),
+            ("members", json!([{"pr": 1}]), "is not issue or pull"),
+            (
+                "members",
+                json!([{"pull": null}]),
+                "is not a positive number",
+            ),
+            ("members", json!([{"pull": 0}]), "is not a positive number"),
+            (
+                "members",
+                json!([{"issue": "12"}]),
+                "is not a positive number",
+            ),
+            (
+                "members",
+                json!([{"pull": 3665}]),
+                "twice or as the plan's item",
+            ),
+            (
+                "members",
+                json!([{"issue": 12}, {"pull": 12}]),
+                "twice or as the plan's item",
+            ),
         ] {
             let mut edited = plan();
             edited[key] = value;
@@ -1972,6 +2123,32 @@ mod tests {
             ("target_repo", json!("a/b"), "does not support target_repo"),
         ] {
             let mut edited = repair.clone();
+            edited[key] = value;
+            let message = JobPlan::from_json(&edited).unwrap_err().to_string();
+            assert!(message.contains(error), "{key}: {message}");
+        }
+        // A multi-item plan keeps its members' order, and is never started
+        // as an ordinary one-item run.
+        assert!(JobPlan::from_json(&plan()).unwrap().members.is_empty());
+        let mut group = plan();
+        group["members"] = json!([{"pull": 3817}, {"issue": 12}, {"pull": 3835}]);
+        let parsed = JobPlan::from_json(&group).unwrap();
+        assert_eq!(
+            parsed.members,
+            [Member::Pull(3817), Member::Issue(12), Member::Pull(3835)]
+        );
+        let message = format!(
+            "{:#}",
+            parsed.dispatch_request(&target(), None).unwrap_err()
+        );
+        assert!(message.contains("agent-board#1082"), "{message}");
+        for (key, value, error) in [
+            ("kind", json!("triage"), "members needs kind implement"),
+            ("target_repo", json!("a/b"), "does not support target_repo"),
+            ("stacks_on", json!(3664), "does not support target_repo"),
+            ("ci_repair", json!(true), "does not support target_repo"),
+        ] {
+            let mut edited = group.clone();
             edited[key] = value;
             let message = JobPlan::from_json(&edited).unwrap_err().to_string();
             assert!(message.contains(error), "{key}: {message}");
@@ -2204,6 +2381,8 @@ mod tests {
         replaced["kind"] = json!("research");
         let mut invalid = plan();
         invalid["runner"] = json!("../devspace");
+        let mut members = plan();
+        members["members"] = json!([{"pull": 9}]);
         let planned = || comment(1, PLANNER, None, "2026-10-13T10:00:00Z", body(&plan()));
         // Comments in issue order, then the comment number and kind expected, or an error.
         for (comments, expected) in [
@@ -2352,6 +2531,22 @@ mod tests {
                 (result, expected) => panic!("{:?} != {expected:?}", result.map(|r| r.0)),
             }
         }
+        // A newer plan with members replaces the older one but is refused,
+        // so dispatch, batching and promotion never read it as one item;
+        // only the pass's own reader admits it, to hold it.
+        let grouped = [
+            planned(),
+            comment(2, OPERATOR, None, "2026-10-13T11:00:00Z", body(&members)),
+        ];
+        for error in [
+            newest_plan(&grouped, &[OPERATOR, PLANNER]).map(|_| ()),
+            newest_implement_plan(&grouped, &[OPERATOR, PLANNER]).map(|_| ()),
+        ] {
+            let error = format!("{:#}", error.unwrap_err());
+            assert!(error.contains("plan names members"), "{error}");
+        }
+        let (admitted, _) = newest_plan_with_members(&grouped, &[OPERATOR, PLANNER]).unwrap();
+        assert_eq!(admitted.members, [Member::Pull(9)]);
         // Only the operator: the planner's plan no longer counts.
         assert!(newest_plan(&[planned()], &[OPERATOR]).is_err());
         assert!(newest_plan(&[planned()], &["bad login"]).is_err());
@@ -3572,6 +3767,8 @@ mod tests {
             ("three", 3, "", &["small"], Ok(&[541, 545, 546])),
             ("two", 2, "", &["small"], Ok(&[541, 545])),
             ("effort mismatch", 3, "heavy extra", &["small"], Ok(&[545, 546])),
+            // An extra's members would be lost in the primary's run.
+            ("extra members", 3, "members extra", &["small"], Ok(&[545, 546])),
             ("primary not small", 3, "", &["P2"], Ok(&[])),
             ("primary opted out", 3, "", &["small", "no-batch"], Ok(&[])),
             // Another pass taking an extra first leaves only that one out.
@@ -3589,15 +3786,18 @@ mod tests {
         ];
         for (name, batch, twist, labels, expected) in cases {
             let mut others = siblings();
-            if *twist == "heavy extra" {
-                let mut p = JobPlan::from_comment(others[&541][0]["body"].as_str().unwrap())
+            if let Some((key, edit)) = match *twist {
+                "heavy extra" => Some(("effort", json!("heavy"))),
+                "members extra" => Some(("members", json!([{"pull": 9}]))),
+                _ => None,
+            } {
+                let p = JobPlan::from_comment(others[&541][0]["body"].as_str().unwrap())
                     .unwrap()
                     .unwrap();
-                p.effort = Some(Effort::Heavy);
                 let mut value = plan();
                 value["repo"] = json!(p.repo);
                 value["item"] = json!(p.item);
-                value["effort"] = json!("heavy");
+                value[key] = edit;
                 others.get_mut(&541).unwrap()[0]["body"] = json!(body(&value));
             }
             if *twist == "long" {
@@ -3726,6 +3926,13 @@ mod tests {
                             dispatch(&forge, &again, &extra, &writers, &target(), 0, None, None);
                         assert_eq!(freed.unwrap().run.as_deref(), Some(run_url), "{name}");
                         continue;
+                    }
+                    if *name == "extra members" {
+                        let notes = done.notes.join("\n");
+                        assert!(
+                            notes.contains("541#issuecomment-541000: plan names members"),
+                            "{name}: {notes}"
+                        );
                     }
                     if *name == "epic fails" {
                         let notes = done.notes.join("\n");

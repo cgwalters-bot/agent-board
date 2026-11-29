@@ -8880,7 +8880,8 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 }
             }
         } else {
-            let (plan, from) = match plan::newest_plan(&comments, &writers) {
+            // Recorded and held below if it names members.
+            let (plan, from) = match plan::newest_plan_with_members(&comments, &writers) {
                 Ok(found) => found,
                 Err(error) => {
                     if (config.replan_invalid || config.operator_questions_only)
@@ -9131,6 +9132,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let mut records = self.report.records.borrow_mut();
         records.plans.insert(key(issue), accepted);
         drop(records);
+        // Accepted, so triage does not plan it again, but never started.
+        if !plan.members.is_empty() {
+            let why = format!("plan {id}: {}", plan::MEMBERS_UNSUPPORTED);
+            return Ok(Step::Hold(Hold::new(HoldKind::NeedsOperator, why)));
+        }
         let past = self.past_cap(&facts, board, &plan);
         let past = match self.pr_pressure((&dest.repository, &plan.kind), past.as_deref()) {
             pressure::Pressure::Clear => String::new(),

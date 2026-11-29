@@ -1154,6 +1154,11 @@ fn job_plan(value: &Value, repo: &str) -> Result<JobPlan> {
         !object.contains_key("stacks_on"),
         "names stacks_on, which the action names, as a slice of the epic"
     );
+    // Its lowering would drop them, and no caller takes such a run yet.
+    ensure!(
+        !object.contains_key("members"),
+        "names members; a multi-item plan is written by hand"
+    );
     object.insert("repo".into(), repo.into());
     // A placeholder that passes the number check; reset below.
     object.insert("item".into(), 1.into());
@@ -1860,6 +1865,8 @@ mod tests {
         };
         let mut job_stacked = create();
         job_stacked["plan"]["stacks_on"] = json!(63);
+        let mut job_members = create();
+        job_members["plan"]["members"] = json!([{"issue": 1}]);
         let mut unplanned = stacked(json!(1));
         unplanned.as_object_mut().unwrap().remove("plan");
         let mut research = stacked(json!(1));
@@ -2000,6 +2007,7 @@ mod tests {
                 vec![job_stacked],
                 "plan: names stacks_on, which the action names",
             ),
+            (vec![job_members], "plan: names members"),
             (vec![unplanned], "stacks_on needs an implement plan"),
             (vec![research], "stacks_on needs an implement plan"),
             (
