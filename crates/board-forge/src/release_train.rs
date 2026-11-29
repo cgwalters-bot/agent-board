@@ -2571,7 +2571,13 @@ impl Pass<'_> {
                     }
                     let current =
                         self.caller_is_current(&caller.repository, &sha, &caller.files, merge)?;
-                    if current && pr.is_none() {
+                    // A bump closed unmerged halts only a caller that still
+                    // needs it: one already current or held needs no PR of
+                    // its own, and a held one stalls on its hold instead.
+                    let unneeded = pr
+                        .as_ref()
+                        .is_none_or(|pr| pr.stray.is_none() && pr.closed_unmerged());
+                    if current && unneeded {
                         pr = Some(Pull {
                             state: "closed".into(),
                             merged_at: Some("already current".into()),

@@ -1086,6 +1086,60 @@ fn discovery_finds_the_unlisted_site_and_adds_fixture_exceptions() {
     }
 }
 
+/// A caller's bump closed unmerged halts the train only while the caller
+/// still has a pin to move (agent-board#1213).
+#[test]
+fn closed_caller_bump_halts_only_a_caller_that_needs_it() {
+    let repo = "cgwalters-forge/agent-board";
+    let closed = json!([{
+        "state": "closed",
+        "merged_at": null,
+        "html_url": format!("https://github.com/{repo}/pull/1171"),
+        "head": {"repo": {"full_name": "cgwalters-bot/agent-board"}, "ref": "release-train/v0.6.4"},
+        "base": {"repo": {"full_name": repo, "default_branch": "main"}, "ref": "main"},
+    }]);
+    let lookup = format!(
+        "/repos/{repo}/pulls?state=all&head=cgwalters-bot:release-train/v0.6.4&per_page=100"
+    );
+    let stalled = "v0.6.4: stall (cgwalters-forge/agent-board's pin bump was closed unmerged)";
+    // The other callers are current; agent-board's pin is behind the merge,
+    // at it, or on a diverged commit, which holds done.
+    let held = format!(
+        "cgwalters-forge/agent-board:{CALLER_WORKFLOW} pins cgwalters-forge/actions@{WRAPPER_AHEAD}, which diverges"
+    );
+    // A stray PR still stalls a current caller: it is not the train's step.
+    let stray = "v0.6.4: stall (cgwalters-forge/agent-board's pin bump is from other/agent-board:";
+    // The held stall is the only hold here, so it leads the joined holds.
+    for (pin, from, expected) in [
+        (CALLER_HEAD, "cgwalters-bot", stalled.to_owned()),
+        (WRAPPER_MERGE, "cgwalters-bot", "v0.6.4: done".to_owned()),
+        (
+            WRAPPER_AHEAD,
+            "cgwalters-bot",
+            format!("v0.6.4: stall ({held}"),
+        ),
+        (WRAPPER_MERGE, "other", stray.to_owned()),
+    ] {
+        let mut f = discovery_fixture(true);
+        let r = &mut f["responses"];
+        r[&lookup] = closed.clone();
+        r[&lookup][0]["head"]["repo"]["full_name"] = json!(format!("{from}/agent-board"));
+        let workflow = format!(
+            "jobs:\n  review:\n    uses: cgwalters-forge/actions/.github/workflows/cgwalters-review.yml@{pin}\n"
+        );
+        r[format!("/repos/{repo}/contents/{CALLER_WORKFLOW}?ref={CALLER_HEAD}")] =
+            json!({"encoding": "base64", "content": base64(&workflow)});
+        r[format!(
+            "/repos/cgwalters-forge/actions/compare/{WRAPPER_MERGE}...{WRAPPER_AHEAD}?per_page=1"
+        )] = json!({"status": "diverged"});
+        let out = replay(&f, false).unwrap();
+        assert!(out.contains(&expected), "{expected}: {out}");
+        if expected != stalled {
+            assert!(!out.contains(stalled), "{out}");
+        }
+    }
+}
+
 #[test]
 fn caller_pinned_ahead_of_the_wrappers_merge_is_current() {
     let mut f = discovery_fixture(true);
@@ -1674,7 +1728,8 @@ fn complete_discovery_controls_preview_and_apply_stages() {
             (false, None, false, "v0.6.4: callers"),
             (true, None, false, "v0.6.4: done"),
             (true, Some("open"), false, "v0.6.4: wait"),
-            (true, Some("closed"), false, "v0.6.4: stall"),
+            // Current, so its bump closed unmerged is not needed.
+            (true, Some("closed"), false, "v0.6.4: done"),
             (true, Some("closed"), true, "v0.6.4: done"),
         ] {
             let mut f = discovery_fixture(current);
