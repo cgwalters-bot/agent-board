@@ -98,9 +98,11 @@ has not reported at all still waits; the age of the PR alone does not prove the
 check is stuck. A fix can push a new head before its run ends, so neither the
 turn nor such a timeout starts another fix while the marker's run is still in
 flight, or, for a dispatch without a run id, within the fix-run timeout of the
-marker's time. Before acting on failed or overdue checks, the poll re-reads the
-PR and its checks; if the head or failure evidence has changed, it leaves the
-decision to a later pass.
+marker's time. A run that answers 404 counts as deleted when the poll's token
+can list the dispatch repository's runs; otherwise it may be live and hidden
+from the token, and the PR waits. Before acting on failed or overdue checks, the
+poll re-reads the PR and its checks; if the head or failure evidence has
+changed, it leaves the decision to a later pass.
 
 ## Changes-requested review turn (GitHub)
 
