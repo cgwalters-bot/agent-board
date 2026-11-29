@@ -105,6 +105,19 @@ No generic update_issue, create_project, dispatch_workflow, PR mutation, reposit
 
 Until these bounds exist in agentic-job, run the board caller in preview: publish artifacts or a separately authorized review comment, not board mutations. Land the narrow bounds/handler integration as an explicit prerequisite. Never work around it with agent-side gh credentials or a generic custom output that executes arbitrary APIs.
 
+### Stalled-item diagnosis
+
+This section is the proposed contract for agent-board#1139's diagnosis slice. None of it is implemented. Today the pass only logs report-only [stalled-head receipts](pass.md#stalled-head-reporting), which are off by default. The contract has to stop three things that the first attempt (agent-board#1140) ran into: review text from someone other than the operator steering a bot write, diagnosis taking a dispatch slot from primary fixes and reviews, and repeated diagnoses of the same stall using up the budget.
+
+* **Subject and deduplication.** A diagnosis covers exactly one observed subject. That is either a PR head (repository, PR number, head SHA from a receipt) or a hold class on one item (the pass's hold kind, repository, item number). The pass gives each subject key at most one diagnosis and records the key in a marker on the target issue. A new head or a different hold class is a new key. A recurrence on the same key is not.
+* **Target.** Ordinary research refuses PR targets (tracker run 44999243511). A PR diagnosis therefore targets the PR's linked issue, through a closing reference or a `Part of` line, and names the PR in the brief. If the PR has no linked issue, the pass keeps the receipt and dispatches nothing. Creating a tracking issue needs a separately reviewed path.
+* **Admission.** The diagnosis has its own per-pass cap, default 0. Its starts count against `--max-dispatch` and are admitted only after the primary fix, review and merge starts. It never takes a slot those starts could have used.
+* **Dossier.** It contains authenticated facts only: verdicts and fix-round outcomes from the operator, the bot or the configured review app, check names and conclusions, and the PR title and body, quoted as data. It contains no text from other authors and no fetched check URLs.
+* **Output.** The diagnosis runs on a dedicated tracker profile whose only outputs are one comment on the dispatched issue (a fixed destination that agentic-job checks) and noop. The comment is advisory. It names one option from a fixed menu: narrow the PR text, split the PR, close it as superseded, rebase, report a harness gap in a named repository, or ask the operator one question. The pass applies none of these. Acting on a PR, creating an issue or changing authority each needs its own reviewed path.
+* **Re-observation.** After a fix for a diagnosed class merges, later receipts and hold counts for that class are the metric. A recurrence after the fix is a new subject and gets a new diagnosis.
+
+Prerequisites, in order: verify the receipts on the reviewed caller once it enables `pr.stalledHeadReports`; add the tracker diagnosis profile; for the recurring PR-metadata class, land agent-board#1191; and coordinate the typed fix outcomes that the dossier would cite with agent-board#1119 and #1189. Other detectors, such as unchanged items and shared hold classes, need their own coverage and budgets.
+
 ## 4. Pure rules, judgment and drift repair
 
 `reconcile(snapshot, policy, now) -> plan` is pure. Plans contain stable action keys, prerequisites, reason codes, evidence references and expected relevant values; the same input yields byte-stable sorted output. A pass applies these deterministic plans itself ([architecture](architecture.md#writes)); agentic-job's independent check/apply is for agent output, and a model cannot obtain controller-only permissions merely by naming a deterministic rule.
