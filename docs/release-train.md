@@ -13,7 +13,16 @@ hourly.
 The steps of a train, each a pass:
 
 1. **bump**: a PR on the release repository raising the workspace version in
-   `Cargo.toml` and its path packages in `Cargo.lock`.
+   `Cargo.toml` and its path packages in `Cargo.lock`, except a crate that
+   declares its own version (agentic-job's `safe-outputs`, even at the
+   workspace's version) in every Cargo.toml in the tree naming it; a crate
+   released in lockstep must inherit `version.workspace`. It finds those
+   crates from the default branch's tree and one GraphQL request for its
+   Cargo.toml files. When it cannot see them all (too little `requestLimit`
+   left for the reads and the bump's writes, a truncated tree, a submodule,
+   more than 100 Cargo.toml files, one that does not parse) or the reads
+   fail, it logs that and raises every path package, as before. If no lock
+   entry needs to change, the PR leaves `Cargo.lock` alone.
 2. **release**: once it merges into the default branch, and that branch's
    workspace version is still the train's, dispatch the release repository's
    release workflow with `version`. A tracking comment records the dispatch

@@ -59,6 +59,46 @@ fn decoded(path: &str) -> String {
     format!("{path}?{}", pairs.join("&"))
 }
 
+impl Fake {
+    /// Answers the version bump's batch of Cargo.toml files from the
+    /// fixture's contents responses at the same commit.
+    fn manifests(&self, query: &str, variables: Value) -> Result<Value> {
+        let variables = variables.as_object().unwrap();
+        let count = variables.len() - 2;
+        assert!((1..=MANIFEST_LIMIT).contains(&count));
+        let declarations: String = (0..count).map(|i| format!(",$path{i}:String!")).collect();
+        let fields: String = (0..count)
+            .map(|i| format!("m{i}:object(expression:$path{i}){{...on Blob{{text isTruncated}}}} "))
+            .collect();
+        assert_eq!(
+            query,
+            format!(
+                "query ReleaseTrainManifests($owner:String!,$name:String!{declarations}){{repository(owner:$owner,name:$name){{{fields}}}}}"
+            )
+        );
+        let repo = format!(
+            "{}/{}",
+            variables["owner"].as_str().unwrap(),
+            variables["name"].as_str().unwrap()
+        );
+        let mut data = serde_json::Map::new();
+        for i in 0..count {
+            let expression = variables[&format!("path{i}")].as_str().unwrap();
+            let (sha, path) = expression.split_once(':').unwrap();
+            let file = self.request(
+                "GET",
+                &format!("/repos/{repo}/contents/{path}?ref={sha}"),
+                &Value::Null,
+            )?;
+            data.insert(
+                format!("m{i}"),
+                json!({"text": decode(&file["content"])?, "isTruncated": false}),
+            );
+        }
+        Ok(json!({ "repository": data }))
+    }
+}
+
 impl Api for Fake {
     fn secure_host_digest(&self, version: &str, source: &str, workflow: &str) -> Result<String> {
         let responses = self.responses.borrow();
@@ -78,6 +118,9 @@ impl Api for Fake {
     }
 
     fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        if query.starts_with("query ReleaseTrainManifests(") {
+            return self.manifests(query, variables);
+        }
         // Match the whole document against the fixture contract, including
         // variable declarations, alias bindings and the selection set.
         let variables = variables.as_object().unwrap();
@@ -601,6 +644,122 @@ fn edited(name: &str, edits: &[(&str, Value)]) -> Value {
     fixture
 }
 
+/// Adds to duplicate-882, which recorded only the two root files of
+/// agentic-job's tree, a tree listing with the made-up `manifests`.
+fn with_manifests(f: &mut Value, manifests: &[(&str, &str)]) {
+    let sha = "d32f1ecea1a1fcc925f71a19d6eab7ab85e096c1";
+    let repo = "/repos/cgwalters-forge/agentic-job";
+    let mut tree = vec![json!({"path": "Cargo.toml", "type": "blob"})];
+    for (dir, manifest) in manifests {
+        tree.push(json!({"path": dir, "type": "tree"}));
+        tree.push(json!({"path": format!("{dir}/Cargo.toml"), "type": "blob"}));
+        f["responses"][format!("{repo}/contents/{dir}/Cargo.toml?ref={sha}")] =
+            json!({"encoding": "base64", "content": base64(manifest)});
+    }
+    f["responses"][format!("{repo}/git/trees/{sha}?recursive=1")] =
+        json!({"truncated": false, "tree": tree});
+}
+
+#[test]
+fn the_version_bump_leaves_crates_that_pin_their_own_version() {
+    let mut f = edited(
+        "duplicate-882",
+        &[(
+            "/repos/cgwalters-forge/tracker/issues?state=open&labels=release-train&per_page=100",
+            json!([]),
+        )],
+    );
+    // secure-host and an added safe-outputs declare the workspace's version
+    // themselves and keep it.
+    with_manifests(
+        &mut f,
+        &[
+            (
+                "crates/agentic-job",
+                "[package]\nname = \"agentic-job\"\nversion.workspace = true\n",
+            ),
+            (
+                "crates/secure-host",
+                "[package]\nname = \"secure-host\"\nversion = \"0.6.3\"\n",
+            ),
+            (
+                "crates/safe-outputs",
+                "[package]\nname = \"safe-outputs\"\nversion = \"0.6.3\"\n",
+            ),
+        ],
+    );
+    let (sha, repo) = (
+        "d32f1ecea1a1fcc925f71a19d6eab7ab85e096c1",
+        "/repos/cgwalters-forge/agentic-job",
+    );
+    let lock = format!("{repo}/contents/Cargo.lock?ref={sha}");
+    let text = decode(&f["responses"][&lock]["content"]).unwrap();
+    let text = format!("{text}\n[[package]]\nname = \"safe-outputs\"\nversion = \"0.6.3\"\n");
+    f["responses"][&lock] = json!({"encoding": "base64", "content": base64(&text)});
+    f["responses"]["expectedTreeContent"] = json!([
+        "[workspace.package]\nversion = \"0.6.4\"",
+        "name = \"agentic-job\"\nversion = \"0.6.4\"",
+        "name = \"secure-host\"\nversion = \"0.6.3\"",
+        "name = \"safe-outputs\"\nversion = \"0.6.3\"",
+    ]);
+    let output = replay(&f, true).unwrap();
+    assert!(
+        output.contains("changing Cargo.toml, Cargo.lock:"),
+        "{output}"
+    );
+    // Without room to read the manifests, the bump raises every path
+    // package, as it did before it read them, and says so.
+    let fallback = "raising every path package of cgwalters-forge/agentic-job";
+    let previewed = (1..=REQUEST_LIMIT).find_map(|limit| {
+        f["config"]["requestLimit"] = json!(limit);
+        replay(&f, false).ok()
+    });
+    let previewed = previewed.expect("no budget previews the bump");
+    assert!(previewed.contains(fallback), "{previewed}");
+    // So it does when the tree or a manifest is not read in full.
+    f["config"]["requestLimit"] = json!(REQUEST_LIMIT);
+    let tree = format!("{repo}/git/trees/{sha}?recursive=1");
+    let manifest = format!("{repo}/contents/crates/secure-host/Cargo.toml?ref={sha}");
+    for (path, why) in [
+        (&tree, "its tree listing is unreadable or truncated"),
+        (&manifest, "reading its Cargo.toml files failed"),
+    ] {
+        let mut g = f.clone();
+        g["responses"]
+            .as_object_mut()
+            .unwrap()
+            .remove(path.as_str());
+        let previewed = replay(&g, false).unwrap();
+        assert!(
+            previewed.contains(&format!("{fallback}, as {why}")),
+            "{previewed}"
+        );
+    }
+    // A submodule, or a manifest that does not parse, may hold a
+    // same-named crate that inherits the version, which secure-host's own
+    // pin must not freeze.
+    let mut g = f.clone();
+    g["responses"][&tree]["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path": "vendor/secure-host", "type": "commit"}));
+    let mut h = f.clone();
+    h["responses"][&manifest]["content"] = json!(base64("[package\n"));
+    for (g, why) in [
+        (g, "its tree has a submodule"),
+        (h, "one of its Cargo.toml files does not parse"),
+    ] {
+        let previewed = replay(&g, false).unwrap();
+        assert!(
+            previewed.contains(&format!("{fallback}, as {why}")),
+            "{previewed}"
+        );
+    }
+    f["responses"][&tree]["truncated"] = json!(true);
+    let previewed = replay(&f, false).unwrap();
+    assert!(previewed.contains("truncated"), "{previewed}");
+}
+
 #[test]
 fn boundaries_hold_on_recorded_state() {
     let open = "/repos/cgwalters-forge/tracker/issues?state=open&labels=release-train&creator=cgwalters-bot&per_page=100";
@@ -748,6 +907,18 @@ fn boundaries_hold_on_recorded_state() {
             Err("merged pull requests truncated"),
         ),
     ] {
+        // A previewed bump reads the tree and its manifests.
+        let mut fixture = fixture;
+        let inherits =
+            |name: &str| format!("[package]\nname = \"{name}\"\nversion.workspace = true\n");
+        let (agentic_job, secure_host) = (inherits("agentic-job"), inherits("secure-host"));
+        with_manifests(
+            &mut fixture,
+            &[
+                ("crates/agentic-job", &agentic_job),
+                ("crates/secure-host", &secure_host),
+            ],
+        );
         match (replay(&fixture, false), expected) {
             (Ok(out), Ok(line)) => assert!(out.lines().any(|l| l == line), "{line}\n{out}"),
             (Err(error), Err(expected)) => assert!(error.contains(expected), "{error}"),
@@ -2729,7 +2900,8 @@ fn the_version_bump_raises_the_workspace_and_its_path_packages_only() {
         workspace_version("[workspace.package]\nedition = \"2024\"\n[x]\nversion = \"1.0.0\"\n"),
         None
     );
-    let (toml, lock) = bump_cargo(TOML, LOCK, "0.5.2", "0.5.3").unwrap();
+    let none = BTreeSet::new();
+    let (toml, lock) = bump_cargo(TOML, LOCK, &none, "0.5.2", "0.5.3").unwrap();
     assert_eq!(
         toml,
         TOML.replace(
@@ -2742,10 +2914,81 @@ fn the_version_bump_raises_the_workspace_and_its_path_packages_only() {
         LOCK.replace("tool\"\nversion = \"0.5.2\"", "tool\"\nversion = \"0.5.3\"")
     );
     assert!(
-        bump_cargo(TOML, LOCK, "0.5.1", "0.5.2")
+        bump_cargo(TOML, LOCK, &none, "0.5.1", "0.5.2")
             .unwrap_err()
             .is::<Stall>()
     );
+    // A crate pinning its own version keeps its lock entry, and a lock
+    // whose old-version entries are all kept stays as it is.
+    let pinned = format!("{LOCK}\n[[package]]\nname = \"pinned\"\nversion = \"0.5.2\"\n");
+    let keep = BTreeSet::from(["pinned".to_owned()]);
+    let (_, raised) = bump_cargo(TOML, &pinned, &keep, "0.5.2", "0.5.3").unwrap();
+    assert_eq!(
+        raised,
+        pinned.replace("tool\"\nversion = \"0.5.2\"", "tool\"\nversion = \"0.5.3\"")
+    );
+    let keep = BTreeSet::from(["pinned".to_owned(), "tool".to_owned()]);
+    let (_, raised) = bump_cargo(TOML, &pinned, &keep, "0.5.2", "0.5.3").unwrap();
+    assert_eq!(raised, pinned);
+    // Nothing at the old version to raise or keep still stalls.
+    let behind = LOCK.replace("tool\"\nversion = \"0.5.2\"", "tool\"\nversion = \"0.5.1\"");
+    assert!(
+        bump_cargo(TOML, &behind, &keep, "0.5.2", "0.5.3")
+            .unwrap_err()
+            .is::<Stall>()
+    );
+}
+
+#[test]
+fn only_crates_every_manifest_pins_keep_their_version() {
+    let package = |name: &str, version: &str| format!("[package]\nname = \"{name}\"\n{version}\n");
+    let own = |name: &str| package(name, "version = \"0.6.16\"");
+    let inherits = |name: &str| package(name, "version.workspace = true");
+    for (manifests, expected) in [
+        (
+            vec![
+                TOML.to_owned(),
+                own("safe-outputs"),
+                inherits("agentic-job"),
+            ],
+            Some(vec!["safe-outputs"]),
+        ),
+        // A same-named manifest that inherits, such as a member beside a
+        // fixture, leaves the entry to be raised.
+        (
+            vec![TOML.to_owned(), own("tool"), inherits("tool")],
+            Some(vec![]),
+        ),
+        // The root package pins its own version too.
+        (
+            vec![format!("{}{TOML}", own("root")), own("tool")],
+            Some(vec!["root", "tool"]),
+        ),
+        // A package-less manifest, or one without a version (0.0.0), pins
+        // nothing.
+        (
+            vec![
+                TOML.to_owned(),
+                "[workspace]\n".to_owned(),
+                package("bare", ""),
+                package("odd", "version = 1"),
+                own("secure-host"),
+            ],
+            Some(vec!["secure-host"]),
+        ),
+        // A broken manifest could be the same crate inheriting the version.
+        (
+            vec![TOML.to_owned(), "[package\n".to_owned(), own("tool")],
+            None,
+        ),
+    ] {
+        let kept = own_versions(manifests.iter().map(String::as_str));
+        assert_eq!(
+            kept.as_ref()
+                .map(|kept| kept.iter().map(String::as_str).collect::<Vec<_>>()),
+            expected
+        );
+    }
 }
 
 #[test]

@@ -35,6 +35,13 @@ pub const MAX_REQUEST_LIMIT: u32 = 2000;
 pub const PAGE_SIZE: u64 = 100;
 /// Bound the number of repositories in a single head query.
 const HEAD_BATCH_SIZE: usize = 25;
+/// The most Cargo.toml files the version bump reads, in one GraphQL
+/// request, to find the crates that pin their own version.
+const MANIFEST_LIMIT: usize = 100;
+/// Requests the version bump may make after reading the release
+/// repository's files: the stale PR listing, tree, commit, branch and its
+/// forced update, PR and tracking comment.
+const BUMP_WRITE_REQUESTS: u32 = 7;
 pub const CACHE_SCHEMA: &str = "agent-board.release-train-cache.v1";
 /// Release notes carried into a pin bump's description, in characters.
 const NOTES_LIMIT: usize = 30_000;
@@ -1002,10 +1009,45 @@ pub fn workspace_version(toml: &str) -> Option<&str> {
     })
 }
 
+/// The package names that every one of `manifests`, the root Cargo.toml
+/// and every other one in the release repository's tree, naming them gives
+/// a version of its own (`version = "..."`) rather than inheriting
+/// `version.workspace`. It needs them all: a crate whose manifest is not
+/// among them, such as one in a submodule, could inherit while a
+/// same-named fixture pins. So a manifest that does not parse, which could
+/// be such a crate, gives `None`.
+pub fn own_versions<'m>(manifests: impl IntoIterator<Item = &'m str>) -> Option<BTreeSet<String>> {
+    let mut pinned = BTreeMap::new();
+    for manifest in manifests {
+        let table = toml::from_str::<toml::Table>(manifest).ok()?;
+        let package = table.get("package").and_then(toml::Value::as_table);
+        let Some(package) = package else {
+            continue;
+        };
+        let Some(name) = package.get("name").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        let own = package.get("version").is_some_and(toml::Value::is_str);
+        *pinned.entry(name.to_owned()).or_insert(true) &= own;
+    }
+    let pinned = pinned
+        .into_iter()
+        .filter_map(|(name, own)| own.then_some(name));
+    Some(pinned.collect())
+}
+
 /// Raises the workspace version in Cargo.toml and every path package (no
 /// `source`) in Cargo.lock from `from` to `to`, as the release
-/// repository's own version bumps change them.
-pub fn bump_cargo(toml: &str, lock: &str, from: &str, to: &str) -> Result<(String, String)> {
+/// repository's own version bumps change them, except those named in
+/// `keep`: crates that pin their own version, as [`own_versions`] finds
+/// them.
+pub fn bump_cargo(
+    toml: &str,
+    lock: &str,
+    keep: &BTreeSet<String>,
+    from: &str,
+    to: &str,
+) -> Result<(String, String)> {
     let old = format!("version = \"{from}\"");
     let new = format!("version = \"{to}\"");
     let raised = workspace_lines(toml)
@@ -1016,7 +1058,14 @@ pub fn bump_cargo(toml: &str, lock: &str, from: &str, to: &str) -> Result<(Strin
         .split("\n\n")
         .map(|block| {
             let lines: Vec<&str> = block.split('\n').collect();
-            if !block.starts_with("[[package]]") || lines.iter().any(|l| l.starts_with("source = "))
+            let kept = lines.iter().any(|l| {
+                l.strip_prefix("name = \"")
+                    .and_then(|n| n.strip_suffix('"'))
+                    .is_some_and(|n| keep.contains(n))
+            });
+            if !block.starts_with("[[package]]")
+                || kept
+                || lines.iter().any(|l| l.starts_with("source = "))
             {
                 return block.to_owned();
             }
@@ -1035,8 +1084,10 @@ pub fn bump_cargo(toml: &str, lock: &str, from: &str, to: &str) -> Result<(Strin
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    // A lock left alone is current only if it keeps an old-version entry.
+    let kept = path_packages(lock, from).iter().any(|n| keep.contains(*n));
     match raised {
-        Some(raised) if lock_raised != lock => Ok((raised, lock_raised)),
+        Some(raised) if lock_raised != lock || kept => Ok((raised, lock_raised)),
         _ => stall(format!("no workspace version {from} to raise")),
     }
 }
@@ -2055,6 +2106,89 @@ impl Pass<'_> {
         Ok(files)
     }
 
+    /// The crates of `repo` at commit `sha` that pin their own version, as
+    /// [`own_versions`] finds them in its root manifest `root`, a recursive
+    /// tree read and one GraphQL batch of its other Cargo.toml files. When
+    /// those reads fail, do not fit their bounds, leave a manifest unread
+    /// or unparsed or meet a submodule, it finds none, and the bump raises
+    /// every path package as it did before it read manifests.
+    fn pinned_crates(&mut self, repo: &str, sha: &str, root: &str) -> Result<BTreeSet<String>> {
+        let skip = |pass: &mut Self, why: &str| {
+            pass.log(&format!("raising every path package of {repo}, as {why}"))?;
+            Ok(BTreeSet::new())
+        };
+        if self.requests + 2 + BUMP_WRITE_REQUESTS > self.config.request_limit {
+            return skip(self, "requestLimit leaves no room to read its manifests");
+        }
+        let path = format!("/repos/{repo}/git/trees/{}?recursive=1", encode(sha));
+        let tree = match self.get(&path) {
+            Ok(tree) if tree["truncated"] == false && tree["tree"].is_array() => tree,
+            _ => return skip(self, "its tree listing is unreadable or truncated"),
+        };
+        let entries = tree["tree"].as_array().into_iter().flatten();
+        // A submodule's manifests are not in the listing, so the rest
+        // cannot show that a crate pins its version everywhere.
+        if entries
+            .clone()
+            .any(|entry| entry["type"] != "blob" && entry["type"] != "tree")
+        {
+            return skip(self, "its tree has a submodule or an unknown entry");
+        }
+        let paths: Vec<&str> = entries
+            .filter(|entry| entry["type"] == "blob")
+            .filter_map(|entry| entry["path"].as_str())
+            .filter(|path| path.ends_with("/Cargo.toml"))
+            .collect();
+        if paths.is_empty() {
+            return Ok(own_versions([root]).unwrap_or_default());
+        }
+        if paths.len() > MANIFEST_LIMIT {
+            return skip(
+                self,
+                &format!("it has more than {MANIFEST_LIMIT} Cargo.toml files"),
+            );
+        }
+        let (owner, name) = repo.split_once('/').context("expected owner/repository")?;
+        let mut query = String::from("query ReleaseTrainManifests($owner:String!,$name:String!");
+        let mut fields = String::new();
+        let mut variables = serde_json::Map::new();
+        variables.insert("owner".into(), json!(owner));
+        variables.insert("name".into(), json!(name));
+        for (i, path) in paths.iter().enumerate() {
+            write!(query, ",$path{i}:String!")?;
+            write!(
+                fields,
+                "m{i}:object(expression:$path{i}){{...on Blob{{text isTruncated}}}} "
+            )?;
+            variables.insert(format!("path{i}"), json!(format!("{sha}:{path}")));
+        }
+        write!(
+            query,
+            "){{repository(owner:$owner,name:$name){{{fields}}}}}"
+        )?;
+        self.spend()?;
+        let Ok(data) = self.api.graphql(&query, Value::Object(variables)) else {
+            return skip(self, "reading its Cargo.toml files failed");
+        };
+        // A missing, binary or truncated manifest could be one that
+        // inherits the version.
+        let texts: Option<Vec<&str>> = (0..paths.len())
+            .map(|i| &data["repository"][format!("m{i}")])
+            .map(|blob| {
+                blob["text"]
+                    .as_str()
+                    .filter(|_| blob["isTruncated"] == false)
+            })
+            .collect();
+        let Some(texts) = texts else {
+            return skip(self, "one of its Cargo.toml files is unreadable");
+        };
+        match own_versions(std::iter::once(root).chain(texts)) {
+            Some(pinned) => Ok(pinned),
+            None => skip(self, "one of its Cargo.toml files does not parse"),
+        }
+    }
+
     /// The commit `tag` points at, which must be on the release
     /// repository's default branch: whoever can publish a release can tag
     /// a commit nobody reviewed, and the train would carry it into every
@@ -2448,7 +2582,7 @@ impl Pass<'_> {
         branch: &str,
         text: &Text,
         paths: &[String],
-        edit: impl FnOnce(&mut Self, &[(String, String)]) -> Result<Vec<(String, String)>>,
+        edit: impl FnOnce(&mut Self, &str, &[(String, String)]) -> Result<Vec<(String, String)>>,
     ) -> Result<Option<String>> {
         let (repo, fork) = (&target.repository, &target.fork);
         let parent = self.get(&format!("/repos/{fork}"))?;
@@ -2459,7 +2593,7 @@ impl Pass<'_> {
         let head = self.get(&format!("/repos/{repo}/commits/{}", encode(&base)))?;
         let sha = string(&head, "/sha")?;
         let files = self.contents(repo, &sha, paths)?;
-        let changed = edit(self, &files)?;
+        let changed = edit(self, &sha, &files)?;
         if changed.is_empty() {
             self.log(&format!("{repo} is already current"))?;
             return Ok(None);
@@ -2871,9 +3005,16 @@ impl Pass<'_> {
                     body,
                 };
                 let paths = ["Cargo.toml".to_owned(), "Cargo.lock".to_owned()];
-                let url = self.open(&c.release, branch, &text, &paths, |_, files| {
-                    let (toml, lock) = bump_cargo(&files[0].1, &files[1].1, &p.current, version)?;
-                    Ok(vec![(paths[0].clone(), toml), (paths[1].clone(), lock)])
+                let repo = &c.release.repository;
+                let url = self.open(&c.release, branch, &text, &paths, |pass, sha, files| {
+                    let keep = pass.pinned_crates(repo, sha, &files[0].1)?;
+                    let (toml, lock) = (&files[0].1, &files[1].1);
+                    let (toml, raised) = bump_cargo(toml, lock, &keep, &p.current, version)?;
+                    let mut changed = vec![(paths[0].clone(), toml)];
+                    if raised != *lock {
+                        changed.push((paths[1].clone(), raised));
+                    }
+                    Ok(changed)
                 })?;
                 let url = url.as_deref().unwrap_or("(dry run)");
                 self.comment(issue, &format!("Opened the version bump: {url}"))
@@ -2971,7 +3112,7 @@ impl Pass<'_> {
                     &format!("{branch}-secure-host"),
                     &text,
                     &target.files,
-                    |_, files| repin_image(files, &pin),
+                    |_, _, files| repin_image(files, &pin),
                 )?;
                 self.comment(
                     issue,
@@ -3031,7 +3172,7 @@ impl Pass<'_> {
                     branch,
                     &text,
                     &c.wrappers.files,
-                    |_, files| match &host {
+                    |_, _, files| match &host {
                         Some(merge) => {
                             let moved = repin_release(files, target, project, &to, false)?;
                             let moved = repin_host(&moved, merge, version)?;
@@ -3080,13 +3221,15 @@ impl Pass<'_> {
                         why,
                     };
                     let mut changed = false;
-                    let url = self.open(&caller, branch, &text, &caller.files, |pass, files| {
-                        let edits = repin_caller(files, &c.wrappers, project, &to, |path, pin| {
-                            pass.caller_pin_moves_forward(&to.pin, repo, path, pin)
+                    let url =
+                        self.open(&caller, branch, &text, &caller.files, |pass, _, files| {
+                            let edits =
+                                repin_caller(files, &c.wrappers, project, &to, |path, pin| {
+                                    pass.caller_pin_moves_forward(&to.pin, repo, path, pin)
+                                })?;
+                            changed = !edits.is_empty();
+                            Ok(edits)
                         })?;
-                        changed = !edits.is_empty();
-                        Ok(edits)
-                    })?;
                     if changed {
                         urls.push(url.unwrap_or_else(|| format!("(dry run on {repo})")));
                     }
