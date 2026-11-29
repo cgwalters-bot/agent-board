@@ -681,6 +681,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "fixRounds",
     "stalledHeadReports",
     "holdRecurringBlockers",
+    "waitPriorFix",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -862,6 +863,11 @@ pub struct PollPolicy {
     pub stalled_head_reports: usize,
     /// Pause automatic fixes for a repeated PR metadata blocker.
     pub hold_recurring_blockers: bool,
+    /// `waitPriorFix` (agent-board#1169): the ordinary walk starts no round
+    /// on a new head while the fix recorded for the previous head may still
+    /// be running, so a second round's run does not push the same branch.
+    /// Off by default.
+    pub wait_prior_fix: bool,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -1356,6 +1362,8 @@ pub struct PrOptions {
     pub fix_rounds: Option<u64>,
     #[serde(default)]
     pub hold_recurring_blockers: bool,
+    #[serde(default)]
+    pub wait_prior_fix: bool,
 }
 
 fn maintainer_names<'de, D: serde::Deserializer<'de>>(
@@ -1555,6 +1563,7 @@ impl PrOptions {
             fix_rounds,
             stalled_head_reports,
             hold_recurring_blockers,
+            wait_prior_fix,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1590,6 +1599,7 @@ impl PrOptions {
         policy.fix_rounds = fix_rounds;
         policy.stalled_head_reports = stalled_head_reports;
         policy.hold_recurring_blockers = hold_recurring_blockers;
+        policy.wait_prior_fix = wait_prior_fix;
     }
 }
 
@@ -1752,6 +1762,7 @@ impl PollPolicy {
             fix_rounds: None,
             stalled_head_reports: 0,
             hold_recurring_blockers: false,
+            wait_prior_fix: false,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,
@@ -11014,6 +11025,17 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 format!("open-pr-cap: land {repo}#{older} first; overlapping paths"),
             );
         }
+        // A fix can push its new head before it finishes, and a verdict on
+        // that head can come first: another round would push the same branch.
+        // A run is timed out past the round's timeout, so an older one is not
+        // read: its record may be gone, which would fail the pull request.
+        if self.config.policy.wait_prior_fix
+            && matches!(decision.action, "fix" | "continue" | "rebase")
+            && !older_than(self.now, marker.at.as_deref(), FIX_RUN_TIMEOUT_SECONDS)
+            && let Some(why) = self.prior_fix_running(&marker, head)?
+        {
+            decision = step("wait", why).followed(None);
+        }
         // Repairs and their triage share the fix scope checks here. The caller
         // independently checks each dispatched kind against its own bounds.
         // A fork PR's hand-over asks the same of its upstream PR
@@ -16872,6 +16894,71 @@ mod tests {
         .unwrap();
         assert!(fake.writes.borrow().is_empty(), "a preview wrote");
         outcome
+    }
+
+    /// With `waitPriorFix`, a change request on a head that the previous
+    /// head's fix pushed starts no round while that fix may still run.
+    #[test]
+    fn wait_prior_fix_table() {
+        let fresh = "2026-10-12T01:00:00Z";
+        let old = "2026-10-11T00:00:00Z";
+        let running = " wait: a recorded fix run is still in flight";
+        for (case, wait, run, at, expected) in [
+            ("off", false, Some("in_progress"), fresh, " fix: "),
+            ("running", true, Some("in_progress"), fresh, running),
+            ("rebase", true, Some("in_progress"), fresh, running),
+            ("finished", true, Some("completed"), fresh, " fix: "),
+            ("timed out", true, Some("in_progress"), old, " fix: "),
+            ("stopped", true, Some("in_progress"), fresh, " fix: "),
+            (
+                "unnamed",
+                true,
+                None,
+                fresh,
+                " wait: an unnamed fix run may still be in flight",
+            ),
+            ("unnamed timed out", true, None, old, " fix: "),
+        ] {
+            let mut fake = github();
+            let change = if case == "rebase" {
+                json!({"mergeable": CONFLICTING})
+            } else {
+                json!({"reviews": {"nodes": [review("CHANGES_REQUESTED", job(), HEAD, "VERDICT: CHANGES")]}})
+            };
+            fake.pulls.insert(470, pull("pull-470", change));
+            let mut cfg = config();
+            cfg.policy =
+                PollPolicy::from_json(&json!({"waitPriorFix": wait, "rebaseRounds": 1})).unwrap();
+            let mut state = json!({"rounds": 1, "sha": "older", "at": at});
+            if case == "stopped" {
+                state["stopped"] = true.into();
+            }
+            if let Some(status) = run {
+                state["run"] = 7.into();
+                fake.page(
+                    &format!("repos/{}/actions/runs/7", cfg.dispatch_repo),
+                    None,
+                    None,
+                    json!({"status": status, "conclusion": "success"}),
+                );
+            }
+            fake.page(
+                &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+                None,
+                None,
+                json!([{"id": 5, "user": {"login": BOT}, "body": marker_body(&state, "Fix round.")}]),
+            );
+            let outcome = configured_pass(&fake, &cfg, State::default(), &[], &[REPO]);
+            assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+            assert!(
+                outcome
+                    .lines
+                    .iter()
+                    .any(|l| l.starts_with(&format!("{REPO}#470 ")) && l.contains(expected)),
+                "{case}: {:?}",
+                outcome.lines
+            );
+        }
     }
 
     /// A pass says which followed pull requests wait on the operator, each
