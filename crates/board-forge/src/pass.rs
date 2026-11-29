@@ -1416,6 +1416,10 @@ pub struct Pr {
     #[serde(default)]
     pub rebase_rounds: u64,
     pub merge_queue: Option<MergeQueue>,
+    /// Diagnosis runs started per pass for stalled-head receipts
+    /// ([`diagnosis`]); 0, the default, starts none.
+    #[serde(default)]
+    pub stalled_head_diagnoses: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2149,6 +2153,12 @@ impl Config {
         ensure!(
             self.pr.rebase_rounds <= REBASE_ROUNDS_LIMIT,
             "pr rebaseRounds is not 0 to {REBASE_ROUNDS_LIMIT}"
+        );
+        // Each diagnosis needs a receipt, so the receipt cap bounds it too.
+        ensure!(
+            self.pr.stalled_head_diagnoses <= self.pr.poll.stalled_head_reports,
+            "pr stalledHeadDiagnoses is not 0 to stalledHeadReports ({})",
+            self.pr.poll.stalled_head_reports
         );
         if let Some(queue) = &self.pr.merge_queue {
             poll::check_flake_fixes(&queue.fixed_flakes)?;
@@ -5394,6 +5404,8 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         scheduler.holds_whole = false;
         scheduler.report.error("schedule", &error);
     }
+    // Stage 4a: stalled-head diagnoses, after every primary start.
+    scheduler.diagnose(&git_ref);
     scheduler.focus_unjudged();
     scheduler.refresh_pull_links();
     // Stage 4b: read-only visibility into approved fork PRs, never publication.
@@ -11785,6 +11797,7 @@ mod blockers;
 pub(crate) mod changed;
 pub mod ci_repair;
 mod cost;
+mod diagnosis;
 pub(crate) mod epics;
 mod focus;
 pub mod guidance;

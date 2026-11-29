@@ -219,6 +219,10 @@ A pass captures one clock and performs these stages in order:
     separate tracker schedule and recorded bot-fork staging verification are
     still required (tracker#1464); neither is enabled or claimed here.
 
+   With `pr.stalledHeadDiagnoses`, after every stage 4 start, start a
+   [stalled-head diagnosis](stall-alarms.md#stalled-head-diagnosis) for up to
+   that many of stage 2's stalled-head receipts, within `--max-dispatch`.
+
 5. Derive Status for every board item, closed issues and merged pull
    requests included (this stage reads those, which earlier stages skip),
    from this pass's facts and its own starts, and write each one that differs:
