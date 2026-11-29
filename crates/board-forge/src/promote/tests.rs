@@ -299,7 +299,7 @@ pub(crate) fn awaiting_scenario() -> (Replay, Config) {
     (replay, config)
 }
 
-fn awaiting_pull(replay: &mut Replay) -> &mut Value {
+pub(crate) fn awaiting_pull(replay: &mut Replay) -> &mut Value {
     &mut replay
         .requests
         .iter_mut()
@@ -311,9 +311,25 @@ fn awaiting_pull(replay: &mut Replay) -> &mut Value {
         .unwrap()["answer"]["body"]
 }
 
-pub(crate) fn cancel_awaiting(replay: &mut Replay) {
-    *comments(replay) = json!([{"id":1,"user":{"login":"cgwalters"},"created_at":COMMAND,"updated_at":COMMAND,"body":"/promote"}]);
+pub(crate) fn command_awaiting(replay: &mut Replay, at: &str) {
+    *comments(replay) = json!([{"id":1,"user":{"login":"cgwalters"},"created_at":at,"updated_at":at,"body":"/promote"}]);
     sync_metadata(replay);
+}
+
+pub(crate) fn awaiting_rewritten_receipt(replay: &mut Replay) {
+    let (mut forge, config) = publication();
+    body(&mut forge.replay, "/compare/")["behind_by"] = json!(1);
+    let mut git = FakeRewrite::new(&forge);
+    let lines = publish::apply_with(&forge, &config, forge.replay.now, 4, &mut git).unwrap();
+    assert!(lines[0].starts_with("promoted "), "{lines:?}");
+    let writes = forge.writes.take();
+    keep_rewritten(&mut forge, &writes);
+    *comments(replay) = json!([comments(&mut forge.replay)[1]]);
+    sync_metadata(replay);
+}
+
+pub(crate) fn cancel_awaiting(replay: &mut Replay) {
+    command_awaiting(replay, COMMAND);
     reviews(replay)[0]["state"] = json!("CHANGES_REQUESTED");
     reviews(replay)[0]["submitted_at"] = json!("2026-10-24T00:00:00Z");
 }
@@ -391,9 +407,33 @@ fn awaiting_read_gates() {
         assert!(format!("{error:#}").contains(reason), "{name}: {error:#}");
     }
     let (mut replay, config) = awaiting_scenario();
+    awaiting_ready(&mut replay);
+    assert_eq!(
+        awaiting::Awaiting::new(&config)
+            .reason(&replay, REPO, 34, replay.now)
+            .unwrap(),
+        "ready to publish"
+    );
+
+    // Metadata discovery does not require the legacy map's sign-off identity.
+    let mut config = config;
+    let promotion = config.promote.as_mut().unwrap();
+    body(&mut replay, &format!("repos/{REPO}"))["parent"]["default_branch"] =
+        json!(promotion.forks[REPO].base);
+    promotion.forks.clear();
+    promotion.signoff = None;
+    assert_eq!(
+        awaiting::Awaiting::new(&config)
+            .reason(&replay, REPO, 34, replay.now)
+            .unwrap(),
+        "ready to publish"
+    );
+}
+
+pub(crate) fn awaiting_ready(replay: &mut Replay) {
     // Same-network midstream-owned head, no DCO: hypothetical ready candidate.
-    body(&mut replay, "/check-runs?")["check_runs"] = json!([]);
-    body(&mut replay, "/check-runs?")["total_count"] = json!(0);
+    body(replay, "/check-runs?")["check_runs"] = json!([]);
+    body(replay, "/check-runs?")["total_count"] = json!(0);
     let old = format!("{API}repos/cgwalters-bot/composefs-rs/activity?");
     for e in &mut replay.requests {
         if let Some(url) = e["request"]["get"].as_str().filter(|s| s.starts_with(&old)) {
@@ -401,8 +441,8 @@ fn awaiting_read_gates() {
                 json!(url.replace("repos/cgwalters-bot/", "repos/cgwalters-forge/"));
         }
     }
-    awaiting_pull(&mut replay)["head"]["repo"]["full_name"] = json!(REPO);
-    awaiting_pull(&mut replay)["head"]["repo"]["owner"]["login"] = json!("cgwalters-forge");
+    awaiting_pull(replay)["head"]["repo"]["full_name"] = json!(REPO);
+    awaiting_pull(replay)["head"]["repo"]["owner"]["login"] = json!("cgwalters-forge");
     for e in &mut replay.requests {
         if let Some(url) = e["request"]["get"]
             .as_str()
@@ -411,12 +451,6 @@ fn awaiting_read_gates() {
             e["request"]["get"] = json!(url.replace("cgwalters-bot", "cgwalters-forge"));
         }
     }
-    assert_eq!(
-        awaiting::Awaiting::new(&config)
-            .reason(&replay, REPO, 34, replay.now)
-            .unwrap(),
-        "ready to publish"
-    );
 }
 
 #[test]

@@ -93,6 +93,18 @@ pub(crate) fn candidates(client: &impl Transport, config: &Config, repo: &str) -
     Ok(selected.into_iter().collect())
 }
 
+/// What the pass summary learns of one evaluated candidate besides its line.
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    /// For a hold, when the operator's approval of the draft head was proved.
+    pub(crate) approved_at: Option<OffsetDateTime>,
+    /// The view did not check an eligible draft's approval or a possible handoff.
+    pub(crate) incomplete: bool,
+    /// The preview's gates passed, leaving rebase, DCO rewrite or unverified
+    /// bot-fork staging. This is not a verdict from publication itself.
+    pub(crate) preparing: bool,
+}
+
 pub(crate) struct Awaiting<'a> {
     config: &'a Config,
     policies: Policies,
@@ -106,6 +118,7 @@ impl<'a> Awaiting<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn reason(
         &mut self,
         client: &(impl Rest + Transport),
@@ -113,13 +126,33 @@ impl<'a> Awaiting<'a> {
         number: u64,
         now: OffsetDateTime,
     ) -> Result<String> {
-        self.reason_impl(client, repo, number, now).map_err(|e| {
-            if e.is::<Held>() || e.is::<NotSelected>() {
-                e
-            } else {
-                read_failure(e)
-            }
-        })
+        self.observe(client, repo, number, now).0
+    }
+
+    /// The candidate's diagnostic and the facts used by the pass summary.
+    /// The summary must not make reads of its own (including receipt lookups)
+    /// or it can take budget from this candidate or later pass stages.
+    pub(crate) fn observe(
+        &mut self,
+        client: &(impl Rest + Transport),
+        repo: &str,
+        number: u64,
+        now: OffsetDateTime,
+    ) -> (Result<String>, Facts) {
+        let mut facts = Facts::default();
+        let result = self
+            .reason_impl(client, repo, number, now, &mut facts)
+            .map_err(|e| {
+                if e.is::<Held>() || e.is::<NotSelected>() {
+                    e
+                } else {
+                    read_failure(e)
+                }
+            });
+        if !result.as_ref().is_err_and(|e| e.is::<Held>()) {
+            facts.approved_at = None;
+        }
+        (result, facts)
     }
 
     fn reason_impl(
@@ -128,6 +161,7 @@ impl<'a> Awaiting<'a> {
         repo: &str,
         number: u64,
         now: OffsetDateTime,
+        facts: &mut Facts,
     ) -> Result<String> {
         let legacy = self
             .config
@@ -159,7 +193,8 @@ impl<'a> Awaiting<'a> {
         let metadata = get(client, &format!("repos/{repo}"))?;
         let target = super::target(&metadata, repo, legacy)?
             .context("repository lacks midstream metadata")?;
-        let (command, _) = evaluate(
+        let mut observed = DraftApproval::Unchecked;
+        let evaluated = evaluate_noting(
             client,
             self.config,
             (repo, number),
@@ -169,7 +204,22 @@ impl<'a> Awaiting<'a> {
                 &target.upstream,
             ),
             now,
-        )?;
+            Some(&mut observed),
+        );
+        match observed {
+            DraftApproval::Unchecked => {
+                facts.incomplete = pull["state"] == "open"
+                    && pull["draft"] == true
+                    && pull["user"]["login"]
+                        .as_str()
+                        .is_some_and(|login| login.eq_ignore_ascii_case(&self.config.bot))
+                    && self.config.promote.as_ref().is_some_and(|p| p.on_approval);
+            }
+            DraftApproval::PublicationUnchecked => facts.incomplete = true,
+            DraftApproval::Verified(at) => facts.approved_at = Some(at),
+            DraftApproval::Absent => {}
+        }
+        let (command, _) = evaluated?;
         let (gate, permission) = assess(
             client,
             self.config,
@@ -181,7 +231,10 @@ impl<'a> Awaiting<'a> {
         )?;
         permission.map_err(GateFailure::into_error)?;
         match gate {
-            Gates::Promoted(line) => Ok(line),
+            Gates::Promoted(line) => {
+                facts.incomplete = false;
+                Ok(line)
+            }
             Gates::Ready {
                 signoffs,
                 behind,
@@ -189,6 +242,9 @@ impl<'a> Awaiting<'a> {
                 direct,
                 ..
             } => {
+                // Classify the existing preview holds, without adding any
+                // publication checks that could change the view's outcome.
+                facts.preparing = true;
                 hold!(behind == 0, "needs publication rebase (behind_by={behind})");
                 hold!(
                     direct,

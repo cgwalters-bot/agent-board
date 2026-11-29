@@ -190,11 +190,22 @@ A pass captures one clock and performs these stages in order:
     and evaluated, printing `promote awaiting OWNER/REPO#N: REASON` for its first
     hold, already-promoted observation, or `ready to publish`. Reasons include
     needs-human, behind distance, missing policy, DCO rewrite required and
-    unverified bot-fork staging. Reads share the pass's request/time budget and
-    reserve; unfinished known candidates print `promote: N candidate(s) not
+    unverified bot-fork staging. Reads share
+    the pass's request/time budget and reserve. Unfinished known candidates print
+    `promote: N candidate(s) not
     evaluated (budget)`. If even discovery cannot finish, its incomplete fork
     is named instead of claiming a candidate count. Read failures print
-    `promote error:` and count as pass failures. No publication, label, notice,
+    `promote error:` and count as pass failures. The summary adds
+    `, promote held N (publication prep P, refused R), oldest OWNER/REPO#N
+    approved 3d04h ago` for holds whose draft approval the view verified.
+    Prep covers rebase, DCO rewrite or unverified staging after the preview's
+    gates pass. The summary adds no gates or reads: it counts view holds,
+    not publication readiness or an inventory of upstream publications. A budget stop,
+    failed read, unchecked draft approval (for example because a command took
+    precedence), or possible publication receipt the view did not verify marks
+    `; evaluation incomplete` even at zero. Those drafts are not counted.
+    With complete coverage and no holds, or when promotion is out of scope,
+    there is no promotion field. No publication, label, notice,
     rewrite or fork closure occurs here. Status stays stage 5. Do not use pass
     `--apply` to promote. The shared preview checks operator command/head evidence,
     then candidate upstream PRs, distance, accepted-plan stacks, GitHub DCO

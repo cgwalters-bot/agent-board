@@ -197,9 +197,91 @@ impl<C: Rest + Transport> Transport for Reads<'_, '_, C> {
     }
 }
 
+/// Stage 4b's held candidates for the summary line ([`Report::promote_holds`]),
+/// so an approved draft that cannot promote is not only a log line.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Holds {
+    /// Passed the preview's gates, with only a preparation caveat remaining
+    /// in the view ([`crate::promote::awaiting::Facts`]).
+    pub preparing: usize,
+    /// Held by a refusing gate: replay, policy, needs-human and the like.
+    pub refused: usize,
+    /// The hold with the earliest proved draft approval, ties broken
+    /// by repository and number, and how long ago that was.
+    pub oldest: Option<(String, u64, time::Duration)>,
+    /// Some fork or candidate was not evaluated, by budget or a failed
+    /// read: the counts are a floor, not proof of no other holds.
+    pub incomplete: bool,
+}
+
+impl Holds {
+    pub(super) fn unevaluated(config: &Config) -> Option<Self> {
+        (config.pull.is_none() && crate::promote::enabled(config)).then(|| Self {
+            incomplete: true,
+            ..Self::default()
+        })
+    }
+
+    pub(super) fn note(
+        &mut self,
+        (repo, number): (&str, u64),
+        facts: &crate::promote::awaiting::Facts,
+        now: OffsetDateTime,
+    ) {
+        let Some(at) = facts.approved_at else {
+            return;
+        };
+        if facts.preparing {
+            self.preparing += 1;
+        } else {
+            self.refused += 1;
+        }
+        let age = now - at;
+        let older = self.oldest.as_ref().is_none_or(|(r, n, a)| {
+            (std::cmp::Reverse(age), repo, number) < (std::cmp::Reverse(*a), r.as_str(), *n)
+        });
+        if older {
+            self.oldest = Some((repo.to_owned(), number, age));
+        }
+    }
+
+    /// `, promote held 2 (publication prep 1, refused 1), oldest
+    /// OWNER/REPO#N approved 3d04h ago`, or nothing where every candidate was
+    /// evaluated and none is held.
+    pub fn summary(&self) -> String {
+        let held = self.preparing + self.refused;
+        if held == 0 && !self.incomplete {
+            return String::new();
+        }
+        let incomplete = if self.incomplete {
+            "; evaluation incomplete"
+        } else {
+            ""
+        };
+        let oldest = self
+            .oldest
+            .as_ref()
+            .map(|(repo, number, age)| {
+                let seconds = age.whole_seconds().max(0);
+                let age = if seconds < 86_400 {
+                    crate::org_status::duration(seconds)
+                } else {
+                    format!("{}d{:02}h", seconds / 86_400, seconds % 86_400 / 3600)
+                };
+                format!(", oldest {repo}#{number} approved {age} ago")
+            })
+            .unwrap_or_default();
+        format!(
+            ", promote held {held} (publication prep {}, refused {}{incomplete}){oldest}",
+            self.preparing, self.refused
+        )
+    }
+}
+
 impl<C: Rest + Transport> Scheduler<'_, C> {
     pub(super) fn promote(&mut self) {
-        let (lines, failures) = view(&self.client, self.config, self.now);
+        let (lines, failures, holds) = view(&self.client, self.config, self.now);
+        self.report.promote_holds = holds;
         debug_assert_eq!(
             failures,
             lines
@@ -217,16 +299,19 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
     }
 }
 
+/// The view's lines, its failures, and its holds where promotion is on.
 pub(super) fn view<C: Rest + Transport>(
     client: &Budget<'_, C>,
     config: &Config,
     now: OffsetDateTime,
-) -> (Vec<String>, usize) {
+) -> (Vec<String>, usize, Option<Holds>) {
     let mut lines = Vec::new();
     let mut failures = 0;
     if !crate::promote::enabled(config) {
-        return (vec!["promote: off".into()], 0);
+        return (vec!["promote: off".into()], 0, None);
     }
+    let mut holds = Holds::default();
+    let unknown = || Holds::unevaluated(config);
     let reads = Reads {
         client,
         exhausted: Cell::new(false),
@@ -235,9 +320,13 @@ pub(super) fn view<C: Rest + Transport>(
     let forks = match crate::promote::targets(&reads, config) {
         Ok(forks) => forks,
         Err(_) if reads.exhausted.get() => {
-            return (vec!["promote: discovery incomplete (budget)".into()], 0);
+            let line = "promote: discovery incomplete (budget)".into();
+            return (vec![line], 0, unknown());
         }
-        Err(error) => return (vec![format!("promote error: discovery: {error:#}")], 1),
+        Err(error) => {
+            let line = format!("promote error: discovery: {error:#}");
+            return (vec![line], 1, unknown());
+        }
     };
     let mut candidates = Vec::new();
     {
@@ -249,9 +338,11 @@ pub(super) fn view<C: Rest + Transport>(
                         lines.push(format!(
                             "promote: discovery incomplete (budget); fork {repo} not evaluated"
                         ));
+                        holds.incomplete = true;
                         break;
                     }
                     failures += 1;
+                    holds.incomplete = true;
                     lines.push(format!("promote error: {repo}: {e:#}"));
                     reads.failed.borrow_mut().take();
                 }
@@ -260,12 +351,14 @@ pub(super) fn view<C: Rest + Transport>(
     }
     let mut evaluator = crate::promote::awaiting::Awaiting::new(config);
     for (i, (repo, number)) in candidates.iter().enumerate() {
-        let result = evaluator.reason(&reads, repo, *number, now);
+        let (result, facts) = evaluator.observe(&reads, repo, *number, now);
+        holds.incomplete |= facts.incomplete;
         if reads.exhausted.get() {
             lines.push(format!(
                 "promote: {} candidate(s) not evaluated (budget)",
                 candidates.len() - i
             ));
+            holds.incomplete = true;
             break;
         }
         if result
@@ -285,11 +378,13 @@ pub(super) fn view<C: Rest + Transport>(
         });
         if let Some(error) = failed {
             failures += 1;
+            holds.incomplete = true;
             lines.push(format!("promote error: {repo}#{number}: {error}"));
         } else {
+            holds.note((repo, *number), &facts, now);
             let reason = result.unwrap_or_else(|e| format!("{e:#}"));
             lines.push(format!("promote awaiting {repo}#{number}: {reason}"));
         }
     }
-    (lines, failures)
+    (lines, failures, Some(holds))
 }

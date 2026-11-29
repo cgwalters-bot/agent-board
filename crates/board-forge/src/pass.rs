@@ -4796,6 +4796,8 @@ pub struct Report {
     /// their hold kind's name, or [`NOT_READY_ERROR`] where their
     /// consideration failed: why nothing was startable (agent-board#864).
     pub not_ready: BTreeMap<String, usize>,
+    /// Stage 4b's promotion holds; none where promotion is off.
+    pub promote_holds: Option<promote::Holds>,
     /// The budget cut stage 4 keeps in `state`: the last candidate attempted.
     /// None at the walk's end; unchanged if the walk could not advance.
     pub scan_cursor: Option<String>,
@@ -4878,13 +4880,17 @@ impl Report {
     /// `summary: dispatched 1/1, writes 3/5, held 12, requests 80 (epics 30,
     /// schedule 50), endpoints {…}, causes {…}, points ~95, starts {…},
     /// comments created 2, edited 1, not ready {"pr-open":3,…}`, the last
-    /// only where stage 4 held a candidate.
+    /// only where stage 4 held a candidate, then stage 4b's promotion holds
+    /// ([`promote::Holds::summary`]).
     pub fn summary_line(&self) -> String {
         let not_ready = if self.not_ready.is_empty() {
             String::new()
         } else {
             format!(", not ready {}", ranked(&self.not_ready, usize::MAX))
         };
+        let promote = (self.promote_holds.as_ref())
+            .map(promote::Holds::summary)
+            .unwrap_or_default();
         let planned = if self.tally.1.mode == "preview" {
             format!(", planned starts {}", json!(self.planned_starts))
         } else {
@@ -4916,7 +4922,7 @@ impl Report {
             format!(", stage operations {}", json!(self.spent.by_operation))
         };
         format!(
-            "{}, {}, starts {}, comments created {}, edited {}{not_ready}{planned}{skipped}{pressure}{operations}",
+            "{}, {}, starts {}, comments created {}, edited {}{not_ready}{promote}{planned}{skipped}{pressure}{operations}",
             self.summary,
             self.spent,
             json!(self.effects.starts),
@@ -5197,6 +5203,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         lines.push("pass deferred: zero request budget; work waits for the next pass".into());
         return Ok(Report {
             zero_request_budget: true,
+            promote_holds: promote::Holds::unevaluated(config),
             lines,
             summary: caps.summary(),
             spent: bounds.spent(),
@@ -5319,6 +5326,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         scan_cursor: state.scan_cursor.clone().filter(|_| same_scan_mode),
         scan_seed: state.scan_seed.filter(|_| same_scan_mode),
         issue_intake: state.issue_intake.clone(),
+        promote_holds: promote::Holds::unevaluated(config),
         ..Report::default()
     };
     if config.skip_active_work {
