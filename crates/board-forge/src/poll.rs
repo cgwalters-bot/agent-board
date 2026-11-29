@@ -669,6 +669,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "agentRecovery",
     "holdMissingData",
     "stopReasons",
+    "reviewFailureReruns",
     "stackRecovery",
     "fixRounds",
     "stalledHeadReports",
@@ -939,6 +940,12 @@ pub struct PollPolicy {
     /// completed run left unchanged quotes that run's checked reason, which
     /// decides nothing. Off by default.
     pub stop_reasons: bool,
+    /// The pass's `pr.reviewFailureReruns` (agent-board#1119): where every
+    /// failed check of the bot's unreviewed head is a job of the review
+    /// workflow's `pull_request_target` run, that run is re-run once as
+    /// [`Self::unstall`]'s review rerun is, instead of a fix round. Off by
+    /// default.
+    pub review_failure_reruns: bool,
     /// The caller's dispatch workflow, including during previews.
     pub fix_caller_workflow: Option<String>,
     /// The pass's `pr.directionFirst` (agent-board#840): the operator's
@@ -1283,6 +1290,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub stop_reasons: bool,
     #[serde(default)]
+    pub review_failure_reruns: bool,
+    #[serde(default)]
     pub hold_dependencies: bool,
     #[serde(default)]
     pub supervisor_holds: bool,
@@ -1438,6 +1447,16 @@ impl PrOptions {
             self.review_pools.is_empty() || review_workflow,
             "{at}reviewPools needs {at}reviewWorkflow, the workflow it starts"
         );
+        ensure!(
+            !self.review_failure_reruns || review_workflow,
+            "{at}reviewFailureReruns needs {at}reviewWorkflow, the workflow whose runs it re-runs"
+        );
+        // A pooled review runs from the default branch, so its failure is
+        // not on the head's checks; its own reruns are `reviewPools`'.
+        ensure!(
+            !self.review_failure_reruns || self.review_pools.is_empty(),
+            "{at}reviewFailureReruns is not supported with {at}reviewPools"
+        );
         for owner in &self.head_owners {
             ensure!(
                 is_github_login(owner),
@@ -1494,6 +1513,7 @@ impl PrOptions {
             queue_only_repository,
             hold_missing_data,
             stop_reasons,
+            review_failure_reruns,
             stack_recovery,
             hold_dependencies,
             supervisor_holds,
@@ -1528,6 +1548,7 @@ impl PrOptions {
         policy.hold_dependencies = hold_dependencies;
         policy.hold_missing_data = hold_missing_data;
         policy.stop_reasons = stop_reasons;
+        policy.review_failure_reruns = review_failure_reruns;
         policy.stack_recovery = stack_recovery;
         policy.action_first = action_first;
         policy.red_checks = red_checks;
@@ -1715,6 +1736,7 @@ impl PollPolicy {
             unstall: false,
             hold_missing_data: false,
             stop_reasons: false,
+            review_failure_reruns: false,
             stack_recovery: false,
             fix_caller_workflow: None,
             direction_first: false,
@@ -2951,6 +2973,53 @@ fn judge_checks(
         }
     }
     out
+}
+
+/// Whether each of the head's `failed` checks ([`judge_checks`]) is only a
+/// failed job of a `pull_request_target` run of one of `workflows`, the
+/// review job's, by the run's own workflow and event in the head's rollup:
+/// a check's name, link or title is anyone's to copy. A name some other
+/// check failed under too, a status, or a check not in the rollup (such as
+/// a merge-group one or a check pending past `redChecks`) is not, and
+/// neither is no failure.
+fn review_failures_only(
+    pull: &Value,
+    failed: &[(String, Option<String>)],
+    workflows: &BTreeSet<u64>,
+) -> bool {
+    let rollup = nodes(
+        pull,
+        "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes",
+    );
+    let name = |c: &Value| {
+        if c["__typename"] == "CheckRun" {
+            text(c, "/name").to_owned()
+        } else {
+            text(c, "/context").to_owned()
+        }
+    };
+    let failing = |c: &Value| {
+        let state = if c["__typename"] != "CheckRun" {
+            text(c, "/state")
+        } else if c["status"] == "COMPLETED" {
+            text(c, "/conclusion")
+        } else {
+            ""
+        };
+        FAILED.contains(&state)
+    };
+    let review = |c: &Value| {
+        c["__typename"] == "CheckRun"
+            && c.pointer("/checkSuite/workflowRun/event") == Some(&json!(REVIEW_EVENT))
+            && c.pointer("/checkSuite/workflowRun/workflow/databaseId")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| workflows.contains(&id))
+    };
+    !failed.is_empty()
+        && failed.iter().all(|(failed, _)| {
+            let mut same = rollup.iter().filter(|c| name(c) == *failed && failing(c));
+            same.clone().next().is_some() && same.all(review)
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -5443,7 +5512,7 @@ fn slim_runs(list: &Value) -> Value {
         .map_or(&[][..], Vec::as_slice);
     let slim = |run: &Value| {
         let mut slim = slim_run(run);
-        for key in ["conclusion", "run_attempt", "created_at"] {
+        for key in ["conclusion", "run_attempt", "created_at", "workflow_id"] {
             slim[key] = run[key].clone();
         }
         slim
@@ -7864,6 +7933,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// the repository has no such workflow, whose runs answer 404: there is
     /// no review job's verdict, only the operator's (agent-board#1088).
     fn review_rerun(&mut self, repo: &str, pull: &Value) -> Result<Option<(Decision, u64)>> {
+        let Some((runs, whole)) = self.review_head_runs(repo, pull)? else {
+            return Ok(None);
+        };
+        self.review_rerun_of(repo, pull, &runs, whole)
+    }
+
+    /// The review job's `pull_request_target` runs of `pull`'s head, newest
+    /// first, and whether they are all of them; none without the workflow.
+    fn review_head_runs(&mut self, repo: &str, pull: &Value) -> Result<Option<(Vec<Value>, bool)>> {
         let Some(workflow) = &self.config.review_workflow else {
             return Ok(None);
         };
@@ -7882,10 +7960,52 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }
             Err(error) => return Err(error),
         };
-        let runs = nodes(&list, "/workflow_runs");
+        let runs = nodes(&list, "/workflow_runs").to_vec();
         // A full read may leave out an older run that was re-run.
         let whole = (runs.len() as u64) < REVIEW_RUN_READS;
-        self.review_rerun_of(repo, pull, runs, whole)
+        Ok(Some((runs, whole)))
+    }
+
+    /// With [`PollPolicy::review_failure_reruns`], for the bot's `pull`
+    /// that would wait for its review but for failed `checks`, each of them
+    /// a job of the review job's `pull_request_target` run of its head
+    /// ([`review_failures_only`]): that run's [`Pass::review_rerun`] step,
+    /// or a wait while the head's newest such run is still going. None
+    /// leaves the failures to the step they would get, as where another
+    /// check failed too: a branch's own CI failure is never hidden.
+    fn review_failure(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        checks: &Checks,
+    ) -> Result<Option<(Decision, Option<u64>)>> {
+        let Some((runs, whole)) = self.review_head_runs(repo, pull)? else {
+            return Ok(None);
+        };
+        let workflows: BTreeSet<u64> = runs
+            .iter()
+            .filter(|r| reviews_head(pull, r, self.config))
+            .filter_map(|r| r["workflow_id"].as_u64())
+            .collect();
+        if !review_failures_only(pull, &checks.failed, &workflows) {
+            return Ok(None);
+        }
+        if let Some(run) = runs.first()
+            && reviews_head(pull, run, self.config)
+            && run["status"] != "completed"
+        {
+            let id = run["id"].as_u64().context("review run has no id")?;
+            let why = format!(
+                "the review job's run https://github.com/{repo}/actions/runs/{id}{REVIEWS_THE_HEAD}"
+            );
+            return Ok(Some((
+                step("wait", why).followed(run_wait_since(run)),
+                None,
+            )));
+        }
+        Ok(self
+            .review_rerun_of(repo, pull, &runs, whole)?
+            .map(|(step, run)| (step, Some(run))))
     }
 
     /// [`Pass::review_rerun`] of the head's runs `runs`, newest first, all
@@ -10601,12 +10721,60 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             None
         };
+        let review_step_taken = review_step.is_some();
         if let Some((step, run)) = review_step {
             review_rerun = run;
             decision = Decision {
                 queue: decision.queue.take(),
                 ..step
             };
+        }
+        // A failure of the review job's own run alone is not the branch's to
+        // fix (agent-board#1119): where the head would otherwise wait for its
+        // review, that run is re-run once as an unreviewed head's is, not
+        // charged a fix round. Not on the head of a round of its own.
+        if self.config.policy.review_failure_reruns
+            && !review_step_taken
+            && self.config.policy.review_pools.is_empty()
+            && !ordinary_reviews(self.config, repo)
+            && !merge_only
+            && !promoted
+            && !missing_data
+            && !stack_step
+            && !queue_stop
+            && stale.is_none()
+            && answer.is_empty()
+            && !recovery::pending(&marker)
+            && marker.sha.as_deref() != Some(head)
+            && matches!(decision.action, "fix" | "needs-human" | "triage")
+            && !checks.failed.is_empty()
+            // Branch CI still to report may yet fail and need the round.
+            && checks.pending.is_empty()
+            && from_fork(&pull, &self.config.bot)
+        {
+            let passed = Checks {
+                every: checks.every,
+                ..Checks::default()
+            };
+            let otherwise = decide(
+                self.config,
+                &pull,
+                &passed,
+                &marker,
+                (fix_run.as_ref(), review_run.as_ref()),
+                &outages,
+                self.now,
+            );
+            if otherwise.action == "wait"
+                && otherwise.reason == NO_REVIEW
+                && let Some((step, run)) = self.review_failure(repo, &pull, &checks)?
+            {
+                review_rerun = run.map(|run| (run, None));
+                decision = Decision {
+                    queue: decision.queue.take(),
+                    ..step
+                };
+            }
         }
         // Retry CI before charging a fix round or stopping, but never replace
         // a stack operation, an operator answer, or an in-flight round.
@@ -21902,6 +22070,169 @@ mod tests {
             written(&dispatcher.writes),
             ["POST repos/cgwalters-forge/tracker/actions/runs/7/rerun-failed-jobs"]
         );
+    }
+
+    /// `reviewFailureReruns` (agent-board#1119), after tracker's review run
+    /// 44524923928, whose `policy / policy` job failed before it posted a
+    /// verdict: a head whose only failed checks are the review job's own run
+    /// re-runs that run once instead of taking a fix round. Branch CI that
+    /// failed too, and evidence that does not bind the check to the review
+    /// workflow's run of this head, keep the fix round.
+    #[test]
+    fn a_failed_review_run_alone_is_re_run_not_fixed() {
+        const WORKFLOW: u64 = 383_169_988;
+        let head = text(&fixture("pull-470"), "/headRefOid").to_owned();
+        let runs = format!(
+            "repos/{REPO}/actions/workflows/review.yml/runs?head_sha={head}&event=pull_request_target&per_page={REVIEW_RUN_READS}"
+        );
+        let rerun = format!("POST repos/{REPO}/actions/runs/77/rerun-failed-jobs");
+        let labelled = vec![
+            format!("POST repos/{REPO}/labels"),
+            format!("POST repos/{REPO}/issues/470/labels"),
+            format!("POST repos/{REPO}/issues/470/comments"),
+        ];
+        let review_suite = |workflow: u64, event: &str| {
+            json!({"app": {"databaseId": 15368},
+                "workflowRun": {"event": event, "workflow": {"databaseId": workflow}}})
+        };
+        let failed = |suite: Value| json!({"conclusion": "FAILURE", "checkSuite": suite});
+        let review_failed =
+            json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT))});
+        let fix = "fix";
+        let rerun_step = "review rerun";
+        let short_head = short(&head);
+        let again = format!(
+            "{REPO}#470 {short_head} needs-human: the review job's run https://github.com/{REPO}/actions/runs/77 ended (failure) again after a rerun"
+        );
+        let running = format!(
+            "{REPO}#470 {short_head} wait: the review job's run https://github.com/{REPO}/actions/runs/77{REVIEWS_THE_HEAD}"
+        );
+        // Name, whether enabled, the rollup's changed checks, the listed
+        // run's changed fields (null: none listed), the pull request's other
+        // changes, then the step (`fix`, `review rerun` or the start of its
+        // line) and the writes of an apply that takes no fix round.
+        type Case<'a> = (&'a str, bool, Value, Value, Value, String, Vec<String>);
+        #[rustfmt::skip]
+        let cases: Vec<Case> = vec![
+            ("a review-only failure is re-run", true, review_failed.clone(), json!({}), json!({}), rerun_step.into(), vec![rerun.clone()]),
+            ("off by default it takes a fix round", false, review_failed.clone(), json!({}), json!({}), fix.into(), vec![]),
+            ("branch CI that failed too takes a fix round", true,
+                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT)), "rust": failed(review_suite(7, "pull_request"))}),
+                json!({}), json!({}), fix.into(), vec![]),
+            ("ordinary CI alone takes a fix round", true, json!({"rust": failed(review_suite(7, "pull_request"))}), json!({}), json!({}), fix.into(), vec![]),
+            ("another workflow's check of the same name is not the review's", true,
+                json!({"policy / policy": failed(review_suite(7, REVIEW_EVENT))}), json!({}), json!({}), fix.into(), vec![]),
+            ("nor is the workflow's run on another event", true,
+                json!({"policy / policy": failed(review_suite(WORKFLOW, "pull_request"))}), json!({}), json!({}), fix.into(), vec![]),
+            ("nor a check with no workflow run", true,
+                json!({"policy / policy": failed(json!({"app": {"databaseId": 15368}}))}), json!({}), json!({}), fix.into(), vec![]),
+            ("a listed run of another head binds nothing", true, review_failed.clone(),
+                json!({"head_sha": "f".repeat(40)}), json!({}), fix.into(), vec![]),
+            ("a listed run without its workflow binds nothing", true, review_failed.clone(),
+                json!({"workflow_id": null}), json!({}), fix.into(), vec![]),
+            ("no listed run binds nothing", true, review_failed.clone(), Value::Null, json!({}), fix.into(), vec![]),
+            ("a green newest run keeps the fix round", true, review_failed.clone(), json!({"conclusion": "success"}), json!({}), fix.into(), vec![]),
+            ("a newest run still going is waited on", true, review_failed.clone(),
+                json!({"status": "in_progress", "conclusion": null}), json!({}), running, vec![]),
+            ("a second failure goes to a person, not a fix round", true, review_failed.clone(),
+                json!({"run_attempt": 2}), json!({}), again, labelled.clone()),
+            ("a refused rerun is said, not a fix round", true, review_failed.clone(), json!({"refused": true}), json!({}),
+                rerun_step.into(), vec![rerun.clone()]),
+            ("an operator-approved head keeps its fix round", true, review_failed.clone(), json!({}),
+                json!({"reviews": {"nodes": [review("APPROVED", user("cgwalters"), &head, "")]}}), fix.into(), vec![]),
+            ("branch CI still pending keeps the fix round", true,
+                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT)), "rust": {"status": "IN_PROGRESS", "conclusion": null}}),
+                json!({}), json!({}), fix.into(), vec![]),
+            // Its rounds used on an earlier head, it would stop: a rerun
+            // spends none, and the stop comes after it fails again.
+            ("a head out of fix rounds is re-run rather than stopped", true, review_failed.clone(), json!({}),
+                json!({"rounds": FIX_ROUNDS}), rerun_step.into(), vec![rerun.clone()]),
+            ("a head out of fix rounds is stopped off by default", false, review_failed.clone(), json!({}),
+                json!({"rounds": FIX_ROUNDS}), format!("{REPO}#470 {short_head} needs-human: {FIX_ROUNDS} fix rounds used and {short_head} still fails"), labelled.clone()),
+        ];
+        for (name, enabled, contexts, run, change, line, writes) in cases {
+            for apply in [false, true] {
+                let mut fake = github();
+                let mut change = change.clone();
+                if let Some(rounds) = change.as_object_mut().unwrap().remove("rounds") {
+                    let marker = json!({"rounds": rounds, "sha": "e".repeat(40)});
+                    fake.page(
+                        &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+                        None,
+                        None,
+                        json!([{"id": 1, "user": {"login": BOT}, "body": marker_body(&marker, "Fix round.")}]),
+                    );
+                }
+                change["contexts"] = contexts.clone();
+                if change.get("reviews").is_none() {
+                    change["reviews"] = json!({"nodes": []});
+                }
+                fake.pulls.insert(470, pull("pull-470", change));
+                let mut listed = Vec::new();
+                if let Value::Object(fields) = &run {
+                    let mut fields = fields.clone();
+                    if fields.remove("refused").is_some() {
+                        fake.answers.borrow_mut().insert(
+                            format!("{API_ROOT}repos/{REPO}/actions/runs/77/rerun-failed-jobs"),
+                            vec![(403, json!({"message": "Unable to retry this workflow run"}))],
+                        );
+                    }
+                    let mut listed_run = json!({"id": 77, "path": ".github/workflows/review.yml",
+                        "event": REVIEW_EVENT, "head_sha": head, "status": "completed",
+                        "conclusion": "failure", "run_attempt": 1, "workflow_id": WORKFLOW,
+                        "created_at": "2026-10-12T01:00:00Z", "updated_at": "2026-10-12T01:30:00Z",
+                        "repository": {"full_name": REPO}});
+                    for (key, value) in fields {
+                        listed_run[key] = value;
+                    }
+                    listed.push(listed_run);
+                }
+                fake.page(&runs, None, None, json!({"workflow_runs": listed}));
+                fake.answers.borrow_mut().insert(
+                    format!("{API_ROOT}repos/{REPO}/labels"),
+                    vec![(422, json!({}))],
+                );
+                let mut cfg = config();
+                cfg.policy.review_failure_reruns = enabled;
+                let dispatcher = Fake::default();
+                let follow = [REPO.to_owned()];
+                let outcome = run_capped(
+                    &fake,
+                    &fake,
+                    &cfg,
+                    State::default(),
+                    (&[], &follow),
+                    if apply { applying(&dispatcher) } else { None },
+                    None,
+                    now(),
+                )
+                .unwrap();
+                let got = outcome.lines.last().unwrap();
+                let expected = match line.as_str() {
+                    "fix" => format!("{REPO}#470 {short_head} {line}:"),
+                    "review rerun" => format!("{line} {REPO}#470 {short_head}:"),
+                    _ => line.clone(),
+                };
+                assert!(got.starts_with(&expected), "{name} (apply {apply}): {got}");
+                if apply && line != fix {
+                    assert_eq!(written(&fake.writes), writes, "{name}");
+                }
+                if apply && name.contains("refused") {
+                    assert!(
+                        got.ends_with(
+                            "-> not re-run: GitHub HTTP status 403: Unable to retry this workflow run"
+                        ),
+                        "{name}: {got}"
+                    );
+                }
+                if line == fix {
+                    assert!(
+                        !written(&fake.writes).contains(&rerun),
+                        "{name} (apply {apply})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
