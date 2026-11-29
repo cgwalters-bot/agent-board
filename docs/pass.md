@@ -5377,6 +5377,8 @@ This only annotates the poll's output. It adds no API reads, PR writes, or
 start reservations. Repeated-review classification and agent diagnosis are
 deferred: the ordinary research job can publish to arbitrary items in the
 target repository, so it is not suitable for automated diagnosis of PR text.
+The [stalled-item diagnosis](design.md#stalled-item-diagnosis) design proposes
+a bounded replacement.
 
 ## Blockers
 
