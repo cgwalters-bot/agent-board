@@ -25,9 +25,11 @@ and why. The base's script builds both checkouts, previews the recorded pass
 (fixtures/pass/board-2026-10-23.json with fixtures/pass/config.json) with each
 binary, with no token and nothing sent, and prints both summary lines and the
 diff of the two previews: starts, holds, writes, not-ready reasons and
-requests per stage. Put both summary lines, even when no row changed, and the
-changed rows under a `Decision diff` heading, in a code block, and report a
-failed head replay.
+requests per stage. Under a `Decision diff` heading, in a code block, show
+the script's first line, which names the script that ran, and only the
+changed rows; if none changed, follow that line with just `Decision diff: no
+change`. Never paste the full output, and always report a failed build or
+replay on either side.
 If the recording exercises the symptom of a claimed live fix, compare the
 targeted decision even if other rows changed and report if the symptom
 persists. Treat these findings as important unless the evidence meets a
