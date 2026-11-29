@@ -1,4 +1,4 @@
-//! Revisits (agent-board#374, docs/pass.md#revisits): with spare slots after
+//! Revisits (agent-board#374, docs/pass/revisits.md#revisits): with spare slots after
 //! stage 4's starts, a sample of the candidates nobody has touched for a
 //! while gets a triage run that checks it against today's code and board.
 //! Triage runs once per plan, and `prune` only lists heuristic close

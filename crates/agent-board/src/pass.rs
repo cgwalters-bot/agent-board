@@ -158,7 +158,7 @@ fn check_cache_path(
 
 #[derive(clap::Subcommand)]
 pub enum PassCommand {
-    /// After an applying pass in GitHub Actions (GITHUB_REPOSITORY, GITHUB_RUN_ID): wait until --wait-minutes after this run started, wake optional stale auxiliary workflows, then dispatch --workflow unless a newer applying run of it on --branch is still to finish; GH_TOKEN needs actions: write (docs/pass.md#the-next-pass).
+    /// After an applying pass in GitHub Actions (GITHUB_REPOSITORY, GITHUB_RUN_ID): wait until --wait-minutes after this run started, wake optional stale auxiliary workflows, then dispatch --workflow unless a newer applying run of it on --branch is still to finish; GH_TOKEN needs actions: write (docs/pass/next-pass.md#the-next-pass).
     Next(Next),
 }
 
@@ -606,7 +606,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
     print_report(&report, out, args.verbose)
 }
 
-/// The pass's client, and `changes`'s (docs/pass.md#local-github-credentials).
+/// The pass's client, and `changes`'s (docs/pass/credentials.md#local-github-credentials).
 pub(crate) fn pass_client() -> Result<Client> {
     Client::from_env_or_else(|| {
         let mut command = std::process::Command::new("gh");

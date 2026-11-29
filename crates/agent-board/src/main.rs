@@ -169,11 +169,11 @@ enum Command {
     Poll(poll::Poll),
     /// One scheduled pass: follow up pull requests, apply and plan live epics, then choose and start board work by Priority, WIP and pace; previews unless --apply (docs/pass.md).
     Pass(pass::Pass),
-    /// Take a lease on a free slot for a run before any inference, reaping an ended or expired lease to take its slot, or report the one the run holds already; refused, with the reason, when wip, pacing of its pool or the budget leave none (docs/pass.md#leases).
+    /// Take a lease on a free slot for a run before any inference, reaping an ended or expired lease to take its slot, or report the one the run holds already; refused, with the reason, when wip, pacing of its pool or the budget leave none (docs/pass/leases.md#leases).
     Admit(lease::Admit),
     /// Free a run's lease, as its last step.
     Release(lease::Release),
-    /// What each item under the board's open epics has cost, sub-issues included, beside the board's weekly budget and each item's Budget ($) field, or with --split a window's spend split between upstream work and the harness (read-only; docs/pass.md#budget-tree).
+    /// What each item under the board's open epics has cost, sub-issues included, beside the board's weekly budget and each item's Budget ($) field, or with --split a window's spend split between upstream work and the harness (read-only; docs/pass/budget.md#budget-tree).
     Budget(budget::Budget),
     /// What one UTC day's agent runs spent, by kind, model, repository and item, from each run's agent-run artifact, as agent-board/cost-day/v1 JSON (read-only; docs/cost.md).
     #[command(long_about = cost::COST_ABOUT)]

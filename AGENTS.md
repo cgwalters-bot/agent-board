@@ -47,7 +47,7 @@ Do not give agents credentials or a direct mutation path around it; see
 [architecture](docs/architecture.md#writes) and the
 [bounds contract](docs/design.md#3-agentic-job-bounds-and-delegated-operations).
 Test-project/scratch-issue sweeping is deliberately disabled pending authenticated
-creation receipts, unlike the pass's unrelated [weekly sweep](docs/pass.md#the-weekly-sweep).
+creation receipts, unlike the pass's unrelated [weekly sweep](docs/pass/weekly-sweep.md#the-weekly-sweep).
 The [design](docs/design.md) is intent, not proof of implementation or a security boundary.
 
 Keep changes task-scoped: no generated artifacts, credential material, live board

@@ -69,7 +69,7 @@ configuration before the first cell is what holds it to them:
   request cap, so the cell configuration must set both and name the pool's
   cached-input price used to judge `usd`.
 - **The board's pool pace and slot accounting.** Each cell takes a
-  [lease](pass.md#leases) with `agent-board admit` for the evaluation's tracking
+  [lease](pass/leases.md#leases) with `agent-board admit` for the evaluation's tracking
   issue before any inference and frees it with `agent-board release`, so it
   counts against `wip`, its pool's pace and the weekly budget like any other run.
   The caller's dispatch does not take leases yet, so the harness running the

@@ -42,7 +42,7 @@ step, fails CI while any gate here is blocked.
 
 | Gate | Requirement | Merged implementation | Live evidence | Status |
 | --- | --- | --- | --- | --- |
-| `config-contract` | `pass.json` and the supervisor's configuration are stable and documented: a v1 baseline of keys, defaults, refusals and migration policy, with compatibility tests ([#463](https://github.com/cgwalters-forge/agent-board/issues/463)) | [#475](https://github.com/cgwalters-forge/agent-board/pull/475), [`8fe53fd`](https://github.com/cgwalters-forge/agent-board/commit/8fe53fd3177902c10b849e1afea4cc6896fed72b): the baselines ([pass](pass.md#v1-parsing-and-compatibility), [supervisor](supervisor-requests.md#v1-compatibility-baseline)), migration policy and `v1_` fixtures/tests. [#504](https://github.com/cgwalters-forge/agent-board/issues/504)'s follow-up is merged in [#506](https://github.com/cgwalters-forge/agent-board/pull/506), [`fb1f8b6`](https://github.com/cgwalters-forge/agent-board/commit/fb1f8b61c175bce16c099e7a7de7d201bbd80c80): `pace.overrides` inventory/parser assertions and explicit omission defaults and decoded integer health-limit boundaries/interiors. Offline compatibility evidence, not approval. Still missing: cgwalters's approval of both baselines, including subsequent optional additions | n/a | blocked |
+| `config-contract` | `pass.json` and the supervisor's configuration are stable and documented: a v1 baseline of keys, defaults, refusals and migration policy, with compatibility tests ([#463](https://github.com/cgwalters-forge/agent-board/issues/463)) | [#475](https://github.com/cgwalters-forge/agent-board/pull/475), [`8fe53fd`](https://github.com/cgwalters-forge/agent-board/commit/8fe53fd3177902c10b849e1afea4cc6896fed72b): the baselines ([pass](pass/configuration.md#v1-parsing-and-compatibility), [supervisor](supervisor-requests.md#v1-compatibility-baseline)), migration policy and `v1_` fixtures/tests. [#504](https://github.com/cgwalters-forge/agent-board/issues/504)'s follow-up is merged in [#506](https://github.com/cgwalters-forge/agent-board/pull/506), [`fb1f8b6`](https://github.com/cgwalters-forge/agent-board/commit/fb1f8b61c175bce16c099e7a7de7d201bbd80c80): `pace.overrides` inventory/parser assertions and explicit omission defaults and decoded integer health-limit boundaries/interiors. Offline compatibility evidence, not approval. Still missing: cgwalters's approval of both baselines, including subsequent optional additions | n/a | blocked |
 | `readme-trial` | A fresh agent with only the README sets up a board, runs `pass` and reads its output ([#462](https://github.com/cgwalters-forge/agent-board/issues/462)) | [#473](https://github.com/cgwalters-forge/agent-board/pull/473), [`025389c`](https://github.com/cgwalters-forge/agent-board/commit/025389cb5509aa8a73096d2f52b53880eef98e7b): the README's offline rehearsal ([setup](setup.md#try-it-offline)), run by CI's `setup_credential_free_rehearsal` test | None: the rehearsal is offline tests only; no fresh-agent live trial is recorded, and setup's live steps wait on #282 | blocked |
 | `fresh-deploy` | A scheduled job deploys the harness from scratch in cgwalters-forge-stage and reports a pass, a dispatch and a status update end to end, green ([#282](https://github.com/cgwalters-forge/agent-board/issues/282), [#464](https://github.com/cgwalters-forge/agent-board/issues/464), [#465](https://github.com/cgwalters-forge/agent-board/issues/465)) | The read-only preflight `test deploy`, [#478](https://github.com/cgwalters-forge/agent-board/pull/478), [`319d251`](https://github.com/cgwalters-forge/agent-board/commit/319d251d8e934a00dd4a0de8ce772b520792b3fe); the smoke runner `test deploy --apply`, [#480](https://github.com/cgwalters-forge/agent-board/pull/480), [`4e075c1`](https://github.com/cgwalters-forge/agent-board/commit/4e075c186e9dcf70da362127a38cae77f9a1873c) ([setup](setup.md#the-stage-deploy-smoke-path)). The default engine remains fake; the opt-in `actions: true` path installs a fixed model-free task in the scratch repository and verifies its run and result. Both paths are tested only against fake transports; neither proves an installed scheduler round trip | None: no stage run and no `agent-board.deploy-smoke.v1` report | blocked |
 | `deploy-recurrence` | That fresh deploy is installed to run weekly and on each release ([#282](https://github.com/cgwalters-forge/agent-board/issues/282)) | The uninstalled template [`live/stage-deploy.yml`](../live/stage-deploy.yml) from [#480](https://github.com/cgwalters-forge/agent-board/pull/480), with live mutation off until `STAGE_DEPLOY_APPLY` is `true` | None: nothing installed or scheduled; #282 is open, `needs-human`, with its credential and trigger decisions unanswered | blocked |
@@ -122,7 +122,7 @@ baselines say how configuration may change compatibly.
   `--max-writes`. Exit codes: 0 success, 1 failure or invalid invocation,
   3 an epic plan's precondition failed ([epic plans](epic-plans.md)), 4
   authentication required, as gh's where they overlap.
-- **Configuration:** the pass's one file ([pass](pass.md#one-configuration-file)),
+- **Configuration:** the pass's one file ([pass](pass/configuration.md#one-configuration-file)),
   the poll's ([poll](poll.md)), the supervisor's
   ([supervisor](supervisor-requests.md#configuration)), the release train's
   ([release train](release-train.md#configuration)) and the board's
@@ -133,7 +133,7 @@ baselines say how configuration may change compatibly.
   ([epic plans](epic-plans.md)), `agent-board/operator-action/v1`
   ([operator](operator.md)), `agent-board/holds/v1`,
   `agent-board/maintain-plan/v2`, `agent-board/maintain-digest/v1`,
-  `agent-board/sweep/v1` and `agent-board/sweep-verdicts/v1` ([pass](pass.md)), `agent-board/supervisor-ledger/v1`
+  `agent-board/sweep/v1` and `agent-board/sweep-verdicts/v1` ([pass](pass/weekly-sweep.md)), `agent-board/supervisor-ledger/v1`
   ([supervisor](supervisor-requests.md)), `agent-board/cost-day/v1`
   ([cost](cost.md)), and the snapshot and plan files `board-snapshot/v1` and
   `board-plan/v1`.
@@ -254,7 +254,7 @@ the epic's measure, not a gate of this release. agentic-job's own release work i
 [#476](https://github.com/cgwalters-forge/agent-board/pull/476)
 ([`71ac97e`](https://github.com/cgwalters-forge/agent-board/commit/71ac97e7a136bc551314c77f3cfe99420dd3571e))
 closed #467 with a read-only report of the last four complete UTC
-Monday-to-Monday weeks ([pass](pass.md#budget-tree)):
+Monday-to-Monday weeks ([pass](pass/budget.md#budget-tree)):
 
 ```sh
 agent-board budget --config FILE --four-weeks --until TIME

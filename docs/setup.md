@@ -184,7 +184,7 @@ summary: dispatched 1/1, writes 3/3, held 5, requests 57 (epics 17, schedule 37,
 These are **planned** dispatch/write steps, not completed mutations. `held` counts
 cap-held steps, not every `hold` line; requests are replayed reads, counted by
 the stage that read them, then by endpoint and by the candidate or epic they
-were read for ([what is built](pass.md#what-is-built)), `~` marks
+were read for ([what is built](pass/built.md#what-is-built)), `~` marks
 estimated GraphQL points, and `not ready` counts the candidates not started
 by why. This recording does not exercise Status changes.
 The caps limit the proposal; preview is what prevents writes. A `fail …` or
@@ -417,7 +417,7 @@ dispatch caller (step 2) and the review caller (step 4); each says so.
     `agent-board pass --config pass.json --check-config` checks the file
     alone, as a pass would, with no token or forge read for explicit repository
     lists. Organization entries require bounded live resolution and a read token
-    in a trusted context ([repository sources](pass.md#organization-repository-entries)); run the offline check in the
+    in a trusted context ([repository sources](pass/configuration.md#organization-repository-entries)); run the offline check in the
     caller's pull request CI with the pinned agent-board, so a change the
     pass refuses fails review rather than every pass after merge.
     No `--apply`, no `--record`, no scheduled caller and no dispatch token yet.
@@ -430,7 +430,7 @@ dispatch caller (step 2) and the review caller (step 4); each says so.
     it the pass reads the published snapshot. Triage needs `triage` and
     `triagePools` or `planPools` naming configured pools; scope `epics` also needs
     `epics`. Keep all optional features absent until their prerequisites are met.
-    See the [configuration reference](pass.md#one-configuration-file); the setup
+    See the [configuration reference](pass/configuration.md#one-configuration-file); the setup
     CLI test also parses the minimal example above with the real Config parser.
 
     Use
@@ -440,7 +440,7 @@ dispatch caller (step 2) and the review caller (step 4); each says so.
     protected default branch: owner and project, exact repository lists, the
     dispatch caller and the identities, never from dispatcher-set inputs. Every
     option ships off; [pull request follow-up](poll.md#configuration) and the
-    [pass configuration](pass.md#one-configuration-file) list them. Add the
+    [pass configuration](pass/configuration.md#one-configuration-file) list them. Add the
     [callers](#pinned-callers) one at a time, each previewing before it
     applies. Audit dispatch and fix bounds and pools before enabling a scheduled
     applier, and never run two appliers against one board.
@@ -497,7 +497,7 @@ by hand.
 >   repository variable enables it. After an applying pass its `next` job
 >   starts the next one ten minutes after this one's start, and wakes the
 >   supervisor when it has slept 30 minutes, in shell at that revision;
->   [`agent-board pass next`](pass.md#the-next-pass) is that job as one
+>   [`agent-board pass next`](pass/next-pass.md#the-next-pass) is that job as one
 >   invocation, such as `agent-board pass next --workflow poll.yml --branch main
 >   --input apply=true --apply-title 'pass (apply)' --wait-minutes 10
 >   --supervisor-workflow supervisor.yml --supervisor-stale-minutes 30
@@ -731,7 +731,7 @@ decisions:
 
 This repository's [reconcile.yml](../.github/workflows/reconcile.yml) is a
 staging example of applying `reconcile plan` repairs from CI; the pass's
-Status stage ([pass](pass.md#order-and-effects)) replaces it at cutover, so a
+Status stage ([pass](pass/order.md#order-and-effects)) replaces it at cutover, so a
 deployment does not copy it: once its pass caller runs, that derives Status.
 Every ten minutes on main it reads a staging board with a read-only token,
 writes `reconcile plan --emit` proposals as an artifact, and hands them to

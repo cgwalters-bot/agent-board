@@ -206,7 +206,7 @@ of scheduler wiring. Offline tests are not live proof; [Live CI](#live-ci)
 runs the pass against a disposable instance.
 [`fixtures/forgejo/pass-contract.json`](../fixtures/forgejo/pass-contract.json)
 holds its per-stage capability inventory and a verdict for every
-[pass option](pass.md#one-configuration-file); a test fails when an option is
+[pass option](pass/configuration.md#one-configuration-file); a test fails when an option is
 added to that table without one.
 
 Native semantics were checked against Forgejo
@@ -634,7 +634,7 @@ Each child costs two reads a pass (its issue and its comments). Forgejo's
 dependency links ([`/dependencies`, `/blocks`][fj-deps]) keep their meaning,
 blocking, and are never used as parentage.
 
-Stage 3 then applies the GitHub pass's [epic rules](pass.md#epic-planning-and-recovery)
+Stage 3 then applies the GitHub pass's [epic rules](pass/epics.md#epic-planning-and-recovery)
 to each live epic of `epics.repository`, in Priority order: the newest
 accepted `agent-board/epic-plan/v1` is applied once, an apply cut short is
 recovered from its receipts, and at most one due epic a pass is planned. The
@@ -677,7 +677,7 @@ person, and the create is never sent again.
 
 ### The weekly sweep
 
-The [weekly sweep](pass.md#the-weekly-sweep) runs on a Forgejo board with
+The [weekly sweep](pass/weekly-sweep.md#the-weekly-sweep) runs on a Forgejo board with
 the same `sweep` settings, the same week, due time, list order, verdicts,
 spare-capacity pacing and lines. Only its records are different. On GitHub
 the pass trusts the sweep issue's body because its last editor is the bot,
@@ -907,7 +907,7 @@ not a version, so every lease body is unique: it names its run, claim and
 `taken_at`, and a free slot names the run it freed. A lease's content then
 never comes back for a slow writer to match; a free slot's may, which is
 harmless, as a stale admit that read it free finds it still free. The rest of the
-[lease rules](pass.md#leases) carry over: never delete, one lease a run, expiry
+[lease rules](pass/leases.md#leases) carry over: never delete, one lease a run, expiry
 after 24 hours, a run that cannot be read keeps its lease until expiry, and the
 send-boundary reservation with `run: 0` bound by the confirmed run id.
 The library requires preprovisioned free slots and refuses missing ones; it

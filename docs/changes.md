@@ -6,7 +6,7 @@
 repositories since each one's watermark, read-only. It is the first step of
 a change-driven pass (agent-board#894): a pass that starts from the diff
 rather than from every open item again. The pass runs the same diff as its
-stage 0 with [`changeSweepHours`](pass.md#change-driven-pull-request-walk),
+stage 0 with [`changeSweepHours`](pass/change-walk.md#change-driven-pull-request-walk),
 keeping its watermarks in the store rather than in `changes.json`.
 
 With `--since`, the command is instead the earlier list of what landed,
@@ -23,7 +23,7 @@ agent-board changes
 
 reads `.github/pass.json` (`--config FILE` names another), takes the token
 from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token --hostname github.com` as
-the pass does ([local credentials](pass.md#local-github-credentials)), and
+the pass does ([local credentials](pass/credentials.md#local-github-credentials)), and
 keeps its state in `changes.json` under `$XDG_CACHE_HOME/agent-board` or
 `~/.cache/agent-board` (`--state DIR` names another directory). The output is
 a summary of at most 20 lines: the totals, then a line per changed repository

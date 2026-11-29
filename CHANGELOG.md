@@ -193,16 +193,16 @@ Since the workspace started at 0.1.0 it has gained:
 
 - An idle pass no longer re-plans an epic early after a plan that had nothing
   to do: the change waits out the backoff, then plans it
-  (docs/pass.md#epic-planning-and-recovery).
+  (docs/pass/epics.md#epic-planning-and-recovery).
 
 - An epic asked about that is not on the board is still commented on and
   labelled, and no longer fails the pass on every run for having no Why to
-  set (docs/pass.md#what-is-built).
+  set (docs/pass/built.md#what-is-built).
 
 - Stage 2 no longer reads a `needs-human` pull request that only a person
   could move, and takes a pull request's comments with its query: a replay of
   the board of 31 October spends 98 requests there, down from 173
-  (docs/pass.md#one-configuration-file).
+  (docs/pass/configuration.md#one-configuration-file).
 
 - Optional native Forgejo revisits after normal stage 4 work, using bounded
   issue/comment reads, shared seeded sampling and the existing claim, lease,

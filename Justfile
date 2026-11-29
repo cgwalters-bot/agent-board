@@ -70,16 +70,16 @@ test-action-schema:
     node tests/operator-actions.cjs
 
 # The documentation site in site/ (site/zensical.toml), rendering
-# site/index.md and docs/*.md, staged under site/pages/ since Zensical reads
-# only its docs directory. Zensical and its dependencies come from
+# site/index.md, docs/*.md and docs/pass/*.md, staged under site/pages/ since
+# Zensical reads only its docs directory. Zensical and its dependencies come from
 # site/requirements.txt alone, by hash and as wheels, so no package's build
 # code runs. SITE_URL (the served address, for the 404 page and canonical
 # links; the config's copy in site/build.toml gets it) and SITE_SOURCE_URL
 # (site/repository_links.py) place it.
 # Python 3.11+; observed build 2 s after the first install, not a deadline.
 site-build:
-    rm -rf site/pages && mkdir -p site/pages/docs
-    cp site/index.md site/public/favicon.svg site/pages/ && cp docs/*.md site/pages/docs/
+    rm -rf site/pages && mkdir -p site/pages/docs/pass
+    cp site/index.md site/public/favicon.svg site/pages/ && cp docs/*.md site/pages/docs/ && cp docs/pass/*.md site/pages/docs/pass/
     python3 -m venv site/.venv
     site/.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r site/requirements.txt
     sed "/^\[project\]$/a site_url = \"${SITE_URL:-}\"" site/zensical.toml > site/build.toml

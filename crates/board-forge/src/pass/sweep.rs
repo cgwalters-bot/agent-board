@@ -1,4 +1,4 @@
-//! The weekly sweep (agent-board#431, docs/pass.md#the-weekly-sweep): under
+//! The weekly sweep (agent-board#431, docs/pass/weekly-sweep.md#the-weekly-sweep): under
 //! the triage scope `epics`, no issue outside every live epic is triaged on
 //! its own. Once a week the pass files one issue listing them instead (under
 //! `all`, beside their own triage, to offer each a live epic), which

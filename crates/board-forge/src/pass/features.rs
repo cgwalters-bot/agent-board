@@ -1,4 +1,4 @@
-//! Diagnostic-only catalog. See docs/pass.md#supported-features-left-off.
+//! Diagnostic-only catalog. See docs/pass/features-left-off.md#supported-features-left-off.
 use super::*;
 
 #[derive(Debug, Default)]

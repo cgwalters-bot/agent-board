@@ -1,4 +1,4 @@
-//! `agent-board budget` (docs/pass.md#budget-tree, agent-board#281): what
+//! `agent-board budget` (docs/pass/budget.md#budget-tree, agent-board#281): what
 //! each item under the board's open epics has cost, its own runs' and its
 //! sub-issues', beside the board's weekly budget and each item's
 //! [`BUDGET_FIELD`], or its share of its parent's budget where it sets none,
@@ -468,7 +468,7 @@ fn budget_part(item: &Item, budget: f64, shared: bool, spend: Spend) -> String {
 }
 
 /// The tree as lines: the board first, then each item indented below its
-/// parent, with its budget where it has one (docs/pass.md#budget-tree).
+/// parent, with its budget where it has one (docs/pass/budget.md#budget-tree).
 pub fn lines(tree: &Tree) -> Vec<String> {
     let total = (tree.epics.iter().map(Item::actual)).fold(Spend::default(), add);
     let budget = tree.weekly_usd.map_or("no weekly budget".into(), |usd| {

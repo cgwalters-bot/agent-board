@@ -1,4 +1,4 @@
-//! `agent-board pass next` (docs/pass.md#the-next-pass): what starts after an
+//! `agent-board pass next` (docs/pass/next-pass.md#the-next-pass): what starts after an
 //! applying pass. It waits out the pass interval from its own run's start,
 //! wakes optional auxiliary workflows whose newest runs are stale, and dispatches the
 //! pass workflow again unless a newer applying run will. Every name, input

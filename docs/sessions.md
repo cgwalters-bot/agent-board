@@ -8,7 +8,7 @@ many cold, one-comment triages decided one item at a time
 In the 24 hours before that issue was filed, 59 triage runs each re-read the
 same repositories to post at most one comment on one item, and many ended
 with no change. A session reads the repository once: its open issues and
-pull requests, the board's items and [holds](pass.md#what-is-built), the
+pull requests, the board's items and [holds](pass/built.md#what-is-built), the
 poll's [maintainer report](poll.md#maintainer-report), recent CI and the
 code. It is the per-repository maintainer's first job
 ([tracker#1356](https://github.com/cgwalters-forge/tracker/issues/1356)),
@@ -30,7 +30,7 @@ The first three slices of agent-board#830:
   issue it reports on, an open issue of the repository it triages, such as
   the repository's anchor issue for sessions; its brief says what to read
   and where to post. The pass starts an accepted session plan only with
-  [`sessionPlans`](pass.md#one-configuration-file), off by default, through
+  [`sessionPlans`](pass/configuration.md#one-configuration-file), off by default, through
   the same start path, pacing, WIP, leases and caps as a research plan;
   without it a session plan waits on the operator (`needs-operator`), and
   `agent-board dispatch` starts it by hand. A session plan for another issue
@@ -68,7 +68,7 @@ session that also changes files opens a pull request through the ordinary
 
 ## Daily sessions
 
-With `sessions` in the pass's [configuration](pass.md#one-configuration-file)
+With `sessions` in the pass's [configuration](pass/configuration.md#one-configuration-file)
 (off unless set), the pass starts sessions by repository activity, not a daily
 slot. The heading is retained for existing links:
 
@@ -115,7 +115,7 @@ It remains the UTC boundary for the existing once-per-day **batch apply**
 receipt protection, which this scheduling change does not weaken.
 
 `sessions.repositories` names work repositories, as `OWNER/REPO` strings or
-the shared [organization entries](pass.md#one-configuration-file). The pass
+the shared [organization entries](pass/configuration.md#one-configuration-file). The pass
 finds each repository's **anchor issue** by the fixed `agent-board-session`
 label among open issues, or creates it with a short explanation on first use.
 It need not already be on the project board. Plans, batches, claims and
@@ -149,7 +149,7 @@ the successfully read repositories busiest first:
    error: …`, until a person closes it so a fresh anchor can be created). With a newest plan
    there, it must be a `session` plan with a dispatch record. Anything
    else holds the anchor for the operator, a `hold OWNER/REPO#N: …` the
-   [hold snapshot](pass.md#what-is-built) lists, since no later pass can
+   [hold snapshot](pass/built.md#what-is-built) lists, since no later pass can
    get past it by itself: a session plan without a record (`its session
    plan ID has no dispatch record; a person dispatches it by hand or
    removes it, and its session waits`, which the operator's own plan on an
@@ -200,7 +200,7 @@ one. Nothing the session proposes is applied unless the section also sets
 person.
 
 A dry run from the recorded board of 2026-10-23
-([replay](pass.md#replay-and-release-gate)), with
+([replay](pass/replay.md#replay-and-release-gate)), with
 `"sessions": {"hourUtc": 0, "issues": ["cgwalters-forge/agent-board#40"]}`
 and `"triagePools": ["claude"]` added to `fixtures/pass/config.json`, plans
 `start session cgwalters-forge/agent-board#40 pool=claude` as its first

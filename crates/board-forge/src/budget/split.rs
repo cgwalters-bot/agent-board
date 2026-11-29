@@ -1,4 +1,4 @@
-//! `agent-board budget --split` (docs/pass.md#budget-tree, agent-board#355):
+//! `agent-board budget --split` (docs/pass/budget.md#budget-tree, agent-board#355):
 //! the share of a window's public agent spend that went to upstream work
 //! rather than to the harness, as percentages, never dollars.
 //!

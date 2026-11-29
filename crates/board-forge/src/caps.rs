@@ -1,5 +1,5 @@
 //! Per-pass caps on what `agent-board pass` starts and writes
-//! (docs/pass.md#order-and-effects): `--max-dispatch` and `--max-writes`.
+//! (docs/pass/order.md#order-and-effects): `--max-dispatch` and `--max-writes`.
 //!
 //! The unit is a step, not a request: a fix round's claim, marker and
 //! dispatch are one dispatch, and a stop's label and marker are one write.

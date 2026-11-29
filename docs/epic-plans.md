@@ -419,7 +419,7 @@ Applied [this epic plan](https://github.com/OWNER/REPO/issues/7#issuecomment-1) 
 
 `outcome` is `claimed` (under way, or cut short before it could say),
 `applied`, `stopped` (a request failed) or `recovered` (cut short, and every
-action's effect later proved by [`agent-board pass`](pass.md#what-is-built)
+action's effect later proved by [`agent-board pass`](pass/built.md#what-is-built)
 from the identities the receipt confirmed). `fingerprint` is the sorted list
 of `[lowercase OWNER/REPO#N, OPEN-or-CLOSED]` pairs for all sub-issues once the
 apply ended (absent where that read failed): membership and state, not body or

@@ -107,7 +107,7 @@ Until these bounds exist in agentic-job, run the board caller in preview: publis
 
 ### Stalled-item diagnosis
 
-This section is the proposed contract for agent-board#1139's diagnosis slice. None of it is implemented. Today the pass only logs report-only [stalled-head receipts](pass.md#stalled-head-reporting), which are off by default. The contract has to stop three things that the first attempt (agent-board#1140) ran into: review text from someone other than the operator steering a bot write, diagnosis taking a dispatch slot from primary fixes and reviews, and repeated diagnoses of the same stall using up the budget.
+This section is the proposed contract for agent-board#1139's diagnosis slice. None of it is implemented. Today the pass only logs report-only [stalled-head receipts](pass/stall-alarms.md#stalled-head-reporting), which are off by default. The contract has to stop three things that the first attempt (agent-board#1140) ran into: review text from someone other than the operator steering a bot write, diagnosis taking a dispatch slot from primary fixes and reviews, and repeated diagnoses of the same stall using up the budget.
 
 * **Subject and deduplication.** A diagnosis covers exactly one observed subject. That is either a PR head (repository, PR number, head SHA from a receipt) or a hold class on one item (the pass's hold kind, repository, item number). The pass gives each subject key at most one diagnosis and records the key in a marker on the target issue. A new head or a different hold class is a new key. A recurrence on the same key is not.
 * **Target.** Ordinary research refuses PR targets (tracker run 44999243511). A PR diagnosis therefore targets the PR's linked issue, through a closing reference or a `Part of` line, and names the PR in the brief. If the PR has no linked issue, the pass keeps the receipt and dispatches nothing. Creating a tracking issue needs a separately reviewed path.
@@ -141,7 +141,7 @@ complete inventory. A partial or redacted response blocks actions depending on
 missing facts; 404 is unknown, not proof of completion. Honor rate limits and expose
 stale coverage. No cursor can permanently exempt an invariant.
 
-The five tracker#405 drift cases become explicit construction/repair contracts. Their Status targets predate derived Status ([architecture](architecture.md#status)); where they differ, the pass's [stage 5](pass.md#order-and-effects) is what runs.
+The five tracker#405 drift cases become explicit construction/repair contracts. Their Status targets predate derived Status ([architecture](architecture.md#status)); where they differ, the pass's [stage 5](pass/order.md#order-and-effects) is what runs.
 
 1. **Missing status and never-triaged work.** Every enrollment plan includes Triage and Turn=Coordinator. Adding a project item and setting fields are separate API steps, so null is temporarily possible; the null rule repairs it on every pass. Triage older than 24 hours generates a health alert, never automatic execution. Agent failure does not turn Triage into Todo.
 2. **Done with an open issue.** Accepted completion produces closure and terminal status as resumable actions. Done alone is not permission to close: require designated accepted results or an authenticated completion/cancellation decision. Unsupported Done is returned to an evidence-derived nonterminal state with an alert. Failed closure remains visible; archiving does not hide it.
@@ -227,7 +227,7 @@ only for `COMPLETED`, Cancelled for `NOT_PLANNED`; an unknown reason blocks repa
 Every target status must exist unambiguously in the snapshot schema; a snapshot
 marked `status_field_absent` (a Forgejo label board) gets no Status repairs. Both
 the observed status and issue state, plus the closure reason, are captured as
-preconditions. The pass's Status stage ([pass](pass.md#order-and-effects))
+preconditions. The pass's Status stage ([pass](pass/order.md#order-and-effects))
 replaces these plans as the board's Status writer. Incomplete
 snapshot coverage blocks all repairs; incomplete item fields block that item's
 repairs. Closed issues are classified before the missing-status rule, avoiding

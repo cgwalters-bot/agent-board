@@ -596,7 +596,7 @@ const PULLS_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int
 
 // ---- Configuration ----
 
-/// The pass's one configuration file (docs/pass.md#one-configuration-file).
+/// The pass's one configuration file (docs/pass/configuration.md#one-configuration-file).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {

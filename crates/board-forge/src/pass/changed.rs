@@ -1,4 +1,4 @@
-//! `changeSweepHours` (docs/pass.md#change-driven-pull-request-walk): stage
+//! `changeSweepHours` (docs/pass/change-walk.md#change-driven-pull-request-walk): stage
 //! 0 reads the changes diff ([`crate::changes::diff`]) of the followed and
 //! midstream repositories since the watermarks the store keeps, and stage 2
 //! visits only the pull requests it lists, rather than every open one

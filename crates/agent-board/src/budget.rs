@@ -1,4 +1,4 @@
-//! `agent-board budget` (docs/pass.md#budget-tree): the budget tree, or
+//! `agent-board budget` (docs/pass/budget.md#budget-tree): the budget tree, or
 //! with `--split` a window's spend split, read-only.
 use anyhow::{Context, Result, ensure};
 use board_forge::changes::parse_time;
