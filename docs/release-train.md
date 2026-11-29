@@ -121,7 +121,14 @@ wrappers' default branch and has no same-named tag, which GitHub would run in
 its place. Pinned callers still get their PRs, but the train stalls instead of
 closing while the wrappers' `.github/workflows` at `main` differ from the
 merged wrappers bump's, as a later commit may have reverted it; any workflow
-change there counts, so check what they run and close the issue by hand. The output
+change there counts, so check what they run and close the issue by hand.
+The optional `unreachedWorkflows` lists up to 32 file names in that directory
+that no caller runs, directly or as a nested reusable workflow, such as `ci.yml`.
+When the trees differ, the train then compares each entry's name, mode, type
+and object at both commits, leaving out only files with those names, at the cost of
+a tree read per commit compared, counted against `requestLimit`. Listing a file a caller does run lets the train close while it
+runs an older release; configured wrapper files are refused. The same comparison
+applies to a pinned caller that descends from the bump. The output
 is sorted by repository, file, wrapper path and current pin. Multiple files
 and different pins in one repository produce one PR. Already-current files
 need no edit or PR.
@@ -192,7 +199,7 @@ identical reference in a `run` string is left untouched.
 ## Configuration
 
 The file comes from the caller's protected default branch; every key is
-required except `secureHost`, `callers` and `requestLimit`, and unknown keys are refused. `callers`
+required except `secureHost`, `callers`, `requestLimit` and `unreachedWorkflows`, and unknown keys are refused. `callers`
 may be omitted or empty. An example with an additive test fixture exception:
 
 ```json
