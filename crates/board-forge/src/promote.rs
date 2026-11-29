@@ -1497,10 +1497,33 @@ fn at(value: &Value) -> Result<OffsetDateTime> {
 fn evaluate(
     client: &(impl Rest + Transport),
     config: &Config,
+    candidate: (&str, u64),
+    pull: &Value,
+    network: (bool, &str),
+    now: OffsetDateTime,
+) -> Result<(Command, Vec<Value>)> {
+    evaluate_noting(client, config, candidate, pull, network, now, None)
+}
+
+/// Approval evidence already read while selecting a promotion trigger.
+enum DraftApproval {
+    Unchecked,
+    Absent,
+    Verified(OffsetDateTime),
+    /// A possible receipt could name a rewritten ref the view does not look up.
+    PublicationUnchecked,
+}
+
+/// Record only the approval checks the promotion evaluation already makes.
+/// In particular a selected command bypasses the draft timeline read.
+fn evaluate_noting(
+    client: &(impl Rest + Transport),
+    config: &Config,
     (repo, number): (&str, u64),
     pull: &Value,
     (network, upstream): (bool, &str),
     now: OffsetDateTime,
+    observed: Option<&mut DraftApproval>,
 ) -> Result<(Command, Vec<Value>)> {
     hold!(network, "fork-network mismatch");
     hold!(pull["state"] == "open", "pull is not open");
@@ -1664,8 +1687,20 @@ fn evaluate(
     }
     // Only on a draft: approving a ready fork PR may mean merging it into the
     // fork alone, and must not post it upstream.
-    if command.is_none() && on_approval && pull["draft"] == true {
+    if on_approval && pull["draft"] == true && command.is_none() {
         command = approval(client, &reviews, config, (repo, number), head, pushed)?;
+        if let Some(observed) = observed {
+            *observed = match &command {
+                None => DraftApproval::Absent,
+                Some((_, at, _)) => match handoff::receipt(&config.bot, &comments) {
+                    Ok(None) => DraftApproval::Verified(*at),
+                    // Not proof of publication: only enough to omit a possible
+                    // false hold from the summary. Don't authenticate or read
+                    // upstream here, and don't change the candidate result.
+                    Ok(Some(_)) | Err(_) => DraftApproval::PublicationUnchecked,
+                },
+            };
+        }
     }
     let (url, created, human_text) = command.ok_or_else(|| {
         NotSelected(stale.unwrap_or_else(|| {

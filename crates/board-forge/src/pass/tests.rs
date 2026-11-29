@@ -24216,7 +24216,7 @@ fn request_share_sizes_the_budget_from_the_headroom() {
             settings["follow"] = json!([{"org":"cgwalters-forge","forks":false}]);
             settings["state"] = json!("state.json");
         }
-        let config = Config::parse_sources(&config_text(settings)).unwrap();
+        let mut config = Config::parse_sources(&config_text(settings)).unwrap();
         assert_eq!(config.has_repository_sources(), limit == 0);
         let report = preview_within(&config, &replay, PASS_REQUEST_LIMIT);
         let said = match recorded {
@@ -24249,6 +24249,14 @@ fn request_share_sizes_the_budget_from_the_headroom() {
             assert!(
                 report.state.is_none(),
                 "a deferred pass must not advance state"
+            );
+            assert!(report.promote_holds.is_none());
+            let (_, promotion) = crate::promote::tests::awaiting_scenario();
+            config.promote = promotion.promote;
+            let report = preview_within(&config, &replay, PASS_REQUEST_LIMIT);
+            assert_eq!(
+                report.promote_holds.unwrap().summary(),
+                ", promote held 0 (publication prep 0, refused 0; evaluation incomplete)"
             );
             let deferred = block(decision::preview(
                 &replay,
@@ -26037,7 +26045,9 @@ fn live_epics_name_the_authored_priority() {
 /// hypothetical edits; `view` has no mutation authority, even with publish set.
 #[test]
 fn promotion_view_is_read_only_and_budgeted() {
-    use crate::promote::tests::{awaiting_scenario, discovery};
+    use crate::promote::tests::{awaiting_pull, awaiting_scenario, discovery};
+    const INCOMPLETE: &str =
+        ", promote held 0 (publication prep 0, refused 0; evaluation incomplete)";
     for case in [
         "behind",
         "needs-human",
@@ -26052,6 +26062,17 @@ fn promotion_view_is_read_only_and_budgeted() {
         "malformed detail",
         "canceled command",
         "stale permission",
+        "behind, another author",
+        "DCO, another signed author",
+        "no DCO, another unsigned author",
+        "no DCO, merge parent outside range",
+        "ready command held",
+        "approved draft with newer command held",
+        "approved draft with canceled command",
+        "refused before approval check",
+        "held and unread",
+        "rewritten publication receipt",
+        "receipt with visible publication",
     ] {
         let (mut replay, cfg) = awaiting_scenario();
         let mut expected = "DCO sign-off rewrite required";
@@ -26061,18 +26082,92 @@ fn promotion_view_is_read_only_and_budgeted() {
                 answer(&mut replay, "/compare/")["body"]["behind_by"] = json!(31);
                 expected = "needs publication rebase (behind_by=31)";
             }
-            "needs-human" => {
-                let e = replay
-                    .requests
-                    .iter_mut()
-                    .find(|e| {
-                        e["request"]["get"]
-                            .as_str()
-                            .is_some_and(|s| s.ends_with("/pulls/34"))
-                    })
-                    .unwrap();
-                e["answer"]["body"]["labels"] = json!([{"name":"needs-human"}]);
+            "behind, another author" => {
+                // A replay refusal outranks the rebase publication would do.
+                answer(&mut replay, "/compare/")["body"]["behind_by"] = json!(31);
+                // The PR's own commits, from the fork-side comparison.
+                answer(&mut replay, "cgwalters-forge/composefs-rs/compare/")["body"]["commits"]
+                    [0]["author"]["login"] = json!("visitor");
+                expected = "promotion refuses another author's commit";
+            }
+            "DCO, another signed author" => {
+                let identity = cfg.promote.as_ref().unwrap().signoff.as_ref().unwrap();
+                for path in ["/compare/", "cgwalters-forge/composefs-rs/compare/"] {
+                    let compare = &mut answer(&mut replay, path)["body"];
+                    let mut signed = compare["commits"][0].clone();
+                    let sha = "e".repeat(40);
+                    signed["sha"] = json!(sha);
+                    signed["author"]["login"] = json!("visitor");
+                    signed["commit"]["message"] = json!(format!(
+                        "Implement\n\nSigned-off-by: {} <{}>",
+                        identity.name, identity.email
+                    ));
+                    compare["commits"][0]["parents"] = json!([{"sha":sha}]);
+                    compare["commits"].as_array_mut().unwrap().insert(0, signed);
+                    compare["ahead_by"] = json!(2);
+                    compare["total_commits"] = json!(2);
+                }
+            }
+            "no DCO, another unsigned author" => {
+                answer(&mut replay, "/check-runs?")["body"] =
+                    json!({"check_runs": [], "total_count": 0});
+                answer(&mut replay, "cgwalters-forge/composefs-rs/compare/")["body"]["commits"]
+                    [0]["author"]["login"] = json!("visitor");
+                expected = "bot-fork staging unverified";
+            }
+            "no DCO, merge parent outside range" => {
+                answer(&mut replay, "/check-runs?")["body"] =
+                    json!({"check_runs": [], "total_count": 0});
+                for path in ["/compare/", "cgwalters-forge/composefs-rs/compare/"] {
+                    answer(&mut replay, path)["body"]["commits"][0]["parents"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"sha":"e".repeat(40)}));
+                }
+                expected = "bot-fork staging unverified";
+            }
+            "needs-human" | "ready command held" | "approved draft with newer command held" => {
+                let pull = awaiting_pull(&mut replay);
+                pull["labels"] = json!([{"name":"needs-human"}]);
+                if case == "ready command held" {
+                    pull["draft"] = json!(false);
+                }
+                if case != "needs-human" {
+                    crate::promote::tests::command_awaiting(&mut replay, "2026-10-24T00:00:00Z");
+                    discovery(&mut replay, &cfg, |d| {
+                        let p = &mut d["repository"]["pullRequests"]["nodes"][0];
+                        p["isDraft"] = json!(case != "ready command held");
+                        p["comments"]["nodes"] =
+                            json!([{"author":{"login":"cgwalters"},"body":"/promote"}]);
+                    });
+                }
                 expected = "needs-human";
+            }
+            "held and unread" => {
+                discovery(&mut replay, &cfg, |d| {
+                    let pulls = d["repository"]["pullRequests"]["nodes"]
+                        .as_array_mut()
+                        .unwrap();
+                    let mut unread = pulls[0].clone();
+                    unread["number"] = json!(35);
+                    pulls.push(unread);
+                });
+                failures = 1;
+            }
+            "rewritten publication receipt" => {
+                crate::promote::tests::awaiting_rewritten_receipt(&mut replay);
+            }
+            "receipt with visible publication" => {
+                crate::promote::tests::awaiting_rewritten_receipt(&mut replay);
+                let head = awaiting_pull(&mut replay)["head"].clone();
+                answer(&mut replay, "/pulls?state=all&head=")["body"] =
+                    json!([{"number":70,"state":"open","head":head}]);
+                expected =
+                    "already promoted cgwalters-forge/composefs-rs#34 -> composefs/composefs-rs#70";
+            }
+            "refused before approval check" => {
+                awaiting_pull(&mut replay)["head"]["ref"] = json!("other/main");
+                expected = "not a bot-owned branch";
             }
             "policy missing" => {
                 answer(
@@ -26123,6 +26218,18 @@ fn promotion_view_is_read_only_and_budgeted() {
                 });
                 crate::promote::tests::cancel_awaiting(&mut replay);
             }
+            "approved draft with canceled command" => {
+                crate::promote::tests::cancel_awaiting(&mut replay);
+                let reviews = answer(&mut replay, "/pulls/34/reviews?")["body"]
+                    .as_array_mut()
+                    .unwrap();
+                let mut approval = reviews[0].clone();
+                approval["id"] = json!(2);
+                approval["state"] = json!("APPROVED");
+                approval["submitted_at"] = json!("2026-10-25T00:00:00Z");
+                reviews.push(approval);
+                expected = "operator change request cancels command";
+            }
             "stale permission" => {
                 answer(&mut replay, "/pulls/34/reviews?")["body"][0]["submitted_at"] =
                     json!("2026-10-22T00:00:00Z");
@@ -26145,25 +26252,61 @@ fn promotion_view_is_read_only_and_budgeted() {
                 inner: &replay,
                 bounds: &expired,
             };
+            let (lines, errors, holds) = promote::view(&budget, &cfg, replay.now);
             assert_eq!(
-                promote::view(&budget, &cfg, replay.now),
+                (lines, errors),
                 (vec!["promote: discovery incomplete (budget)".into()], 0)
             );
+            assert_eq!(holds.unwrap().summary(), INCOMPLETE);
             continue;
         }
         let budget = Budget {
             inner: &replay,
             bounds: &bounds,
         };
-        let (lines, errors) = promote::view(&budget, &cfg, replay.now);
+        let (lines, errors, holds) = promote::view(&budget, &cfg, replay.now);
         assert_eq!(errors, failures, "{case}: {lines:?}");
         assert_eq!(bounds.writes.get(), 0, "{case}");
+        // The summary tells publication prep from refusal, and an unfinished
+        // or failed evaluation from no holds.
+        let oldest = ", oldest cgwalters-forge/composefs-rs#34 approved 12d05h ago";
+        let summary = match case {
+            "DCO"
+            | "behind"
+            | "DCO, another signed author"
+            | "no DCO, another unsigned author"
+            | "no DCO, merge parent outside range" => {
+                format!(", promote held 1 (publication prep 1, refused 0){oldest}")
+            }
+            "needs-human" | "policy missing" | "behind, another author" => {
+                format!(", promote held 1 (publication prep 0, refused 1){oldest}")
+            }
+            "held and unread" => format!(
+                ", promote held 1 (publication prep 1, refused 0; evaluation incomplete){oldest}"
+            ),
+            "silent"
+            | "stale permission"
+            | "ready command held"
+            | "receipt with visible publication" => String::new(),
+            "budget"
+            | "read error"
+            | "unreadable compare"
+            | "missing behind"
+            | "refused before approval check"
+            | "rewritten publication receipt"
+            | "malformed detail"
+            | "canceled command"
+            | "approved draft with canceled command"
+            | "approved draft with newer command held" => INCOMPLETE.into(),
+            _ => unreachable!("{case}"),
+        };
+        assert_eq!(holds.unwrap().summary(), summary, "{case}");
         match case {
             "silent" => {
                 assert!(lines.is_empty());
                 assert_eq!(bounds.spent().requests, 2);
             }
-            "canceled command" | "stale permission" => {
+            "canceled command" | "approved draft with canceled command" | "stale permission" => {
                 assert!(lines.is_empty(), "{case}: {lines:?}")
             }
             "budget" => assert_eq!(
@@ -26176,6 +26319,11 @@ fn promotion_view_is_read_only_and_budgeted() {
                 lines[0].starts_with("promote error: cgwalters-forge/composefs-rs#34:"),
                 "{lines:?}"
             ),
+            "held and unread" => {
+                assert_eq!(lines.len(), 2, "{lines:?}");
+                assert!(lines[0].ends_with(expected), "{lines:?}");
+                assert!(lines[1].starts_with("promote error: cgwalters-forge/composefs-rs#35:"));
+            }
             _ => assert_eq!(
                 lines,
                 [format!(
@@ -26183,6 +26331,98 @@ fn promotion_view_is_read_only_and_budgeted() {
                 )],
                 "{case}"
             ),
+        }
+    }
+}
+
+/// Several holds: the earliest proved approval is the oldest, ties go to
+/// repository then number. Without a verified approval a hold does not count.
+#[test]
+fn promotion_holds_summary_names_the_oldest_approval() {
+    use crate::promote::awaiting::Facts;
+    let now = at("2026-10-25T00:00:00Z");
+    let facts = |hours: Option<i64>, preparing| Facts {
+        approved_at: hours.map(|h| now - time::Duration::hours(h)),
+        incomplete: false,
+        preparing,
+    };
+    for (holds, incomplete, expected) in [
+        (vec![], false, ""),
+        (
+            vec![],
+            true,
+            ", promote held 0 (publication prep 0, refused 0; evaluation incomplete)",
+        ),
+        (vec![("o/b", 2, facts(None, false))], false, ""),
+        (
+            vec![("o/b", 2, facts(Some(5), true))],
+            false,
+            ", promote held 1 (publication prep 1, refused 0), oldest o/b#2 approved 5h00m ago",
+        ),
+        (
+            vec![
+                ("o/b", 9, facts(Some(30), true)),
+                ("o/b", 3, facts(Some(80), false)),
+                ("o/a", 7, facts(Some(80), false)),
+                ("o/a", 1, facts(None, false)),
+                ("o/a", 4, facts(Some(2), true)),
+            ],
+            true,
+            ", promote held 4 (publication prep 2, refused 2; evaluation incomplete), oldest o/a#7 approved 3d08h ago",
+        ),
+    ] {
+        let mut summary = promote::Holds {
+            incomplete,
+            ..Default::default()
+        };
+        for (repo, number, facts) in &holds {
+            summary.note((repo, *number), facts, now);
+        }
+        assert_eq!(summary.summary(), expected, "{holds:?}");
+    }
+}
+
+#[test]
+fn promotion_command_keeps_its_gate_budget() {
+    use crate::promote::tests::{
+        awaiting_pull, awaiting_ready, awaiting_scenario, command_awaiting,
+    };
+    let (mut replay, cfg) = awaiting_scenario();
+    command_awaiting(&mut replay, "2026-10-24T00:00:00Z");
+    awaiting_ready(&mut replay);
+    let run = |replay: &Replay, limit| {
+        let bounds = Bounds::new(limit, Instant::now() + Duration::from_secs(60));
+        let budget = Budget {
+            inner: replay,
+            bounds: &bounds,
+        };
+        (
+            promote::view(&budget, &cfg, replay.now),
+            bounds.spent().requests,
+        )
+    };
+    // The same gates run for a command on a ready PR, without a draft timeline.
+    awaiting_pull(&mut replay)["draft"] = json!(false);
+    let ((expected, errors, holds), requests) = run(&replay, PASS_REQUEST_LIMIT);
+    assert_eq!(errors, 0, "{expected:?}");
+    assert_eq!(
+        expected,
+        ["promote awaiting cgwalters-forge/composefs-rs#34: ready to publish"]
+    );
+    assert!(!holds.unwrap().incomplete);
+
+    awaiting_pull(&mut replay)["draft"] = json!(true);
+    for timeline in [json!([]), json!({"malformed":true})] {
+        answer(&mut replay, "/issues/34/timeline")["body"] = timeline;
+        // Budget exactly the existing gates, then leave ample room to prove
+        // an optional read is not attempted even when it would fit.
+        for limit in [requests + WRITE_RESERVE, PASS_REQUEST_LIMIT] {
+            let ((lines, errors, holds), spent) = run(&replay, limit);
+            assert_eq!((lines, errors, spent), (expected.clone(), 0, requests));
+            assert_eq!(
+                holds.unwrap().summary(),
+                ", promote held 0 (publication prep 0, refused 0; evaluation incomplete)"
+            );
         }
     }
 }
@@ -26280,7 +26520,7 @@ fn promotion_provenance_distinguishes_missing_authorship_from_unreadable_evidenc
             inner: &replay,
             bounds: &bounds,
         };
-        let (lines, failures) = promote::view(&budget, &cfg, replay.now);
+        let (lines, failures, _) = promote::view(&budget, &cfg, replay.now);
         let unreadable = matches!(case, "malformed" | "truncated");
         assert_eq!(failures, usize::from(unreadable), "{case}: {lines:?}");
         assert!(
@@ -26309,6 +26549,15 @@ fn applying_pass_never_publishes_promotion_candidates() {
         forge.replay.requests.extend(promotion.requests);
         let report = apply(&forge, &settings);
         assert_eq!(report.failures, usize::from(bad_read), "{:?}", report.lines);
+        assert!(
+            report.summary_line().contains(if bad_read {
+                ", promote held 0 (publication prep 0, refused 0; evaluation incomplete)"
+            } else {
+                ", promote held 1 (publication prep 1, refused 0), oldest cgwalters-forge/composefs-rs#34 approved "
+            }),
+            "{}",
+            report.summary_line()
+        );
         assert!(
             report.lines.iter().any(|l| l.starts_with(if bad_read {
                 "promote error:"

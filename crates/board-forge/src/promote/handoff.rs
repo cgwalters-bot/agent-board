@@ -591,7 +591,7 @@ impl Published {
 
 /// The bot's one receipt among fork PR `comments`, if any: confirmed, or a
 /// pending publication's status comment.
-fn receipt<'c>(bot: &str, comments: &'c [Value]) -> Result<Option<&'c Value>> {
+pub(super) fn receipt<'c>(bot: &str, comments: &'c [Value]) -> Result<Option<&'c Value>> {
     let receipts: Vec<_> = comments
         .iter()
         .filter(|c| {
