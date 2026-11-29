@@ -304,16 +304,8 @@ fn pass_reservations_race_with_admission_and_bind_only_the_named_run() {
         };
         let item = item();
         let dispatch = Dispatch {
-            client: &forge,
-            dispatcher: &starter,
-            config: &config,
-            item: &item,
-            pool: "claude",
-            now: now(),
-            sent: Cell::new(false),
-            status: Cell::new(None),
-            reserved: RefCell::new(None),
             rerun,
+            ..Dispatch::new((&forge, &starter), &config, (&item, "claude"), now())
         };
         let answer = dispatch.send("POST", "dispatch", &json!({}));
         if let Some(won) = won {
@@ -341,18 +333,7 @@ fn ambiguous_dispatch_keeps_its_reservation() {
         answer: None,
     };
     let item = item();
-    let dispatch = Dispatch {
-        client: &forge,
-        dispatcher: &starter,
-        config: &config,
-        item: &item,
-        pool: "claude",
-        now: now(),
-        sent: Cell::new(false),
-        status: Cell::new(None),
-        reserved: RefCell::new(None),
-        rerun: None,
-    };
+    let dispatch = Dispatch::new((&forge, &starter), &config, (&item, "claude"), now());
     assert!(dispatch.send("POST", "dispatch", &json!({})).is_err());
     assert_eq!(
         take(&forge, &config, 11, false).0.unwrap(),

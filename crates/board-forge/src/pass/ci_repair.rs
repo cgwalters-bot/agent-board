@@ -1,0 +1,305 @@
+//! CI repairs (agent-board#1173, docs/job-plans.md#ci-repair-claims): with
+//! the pass's `ciRepair`, an implement plan marked `ci_repair` starts only
+//! under its repository's one CI repair claim, so that concurrent passes and
+//! reruns cannot open sibling repairs that each leave CI red on the causes
+//! the others fix. The claim is the ref `refs/agent-board/ci-repairs/HEX`
+//! in `dispatchRepo`, HEX the lowercase repository name in hexadecimal (a
+//! name such as `.github` is no ref component), at a commit whose message
+//! is the [`Claim`]. It is written as a lease is ([`lease::write`]): created
+//! where GitHub refuses it if it exists, or moved by a fast forward from the
+//! commit read, so of two starts that read the same claim at most one takes
+//! it. The claim is taken at the dispatch's send ([`lease::Dispatch`]), and
+//! a start that sent nothing gives it back.
+//!
+//! The claim is the incident. Taken, it names the repair's issue and holds
+//! until [`CLAIM_SECONDS`] pass; once the bot's open pull request for that
+//! issue is found, the claim is bound to it by number, and from then on it
+//! holds exactly as long as that pull request is open, whatever its body
+//! says later. A start of another issue's repair while it holds waits on it;
+//! a start or rerun of the same issue retakes it unless its pull request is
+//! open. Off by default.
+use super::*;
+
+/// The claims' refs, under `refs/`.
+pub const CI_REPAIR_REFS: &str = "agent-board/ci-repairs";
+/// How long a claim not yet bound to a pull request holds.
+pub const CLAIM_SECONDS: i64 = 24 * 60 * 60;
+/// Requests a start's claim may take past its other reads: the ref, its
+/// commit, the open pull requests or the bound one, a bind, and the
+/// visibility check, tree, commit and ref of a write and of a give-back.
+pub(super) const CI_REPAIR_REQUESTS: usize = 16;
+/// Open pull requests read to find a claim's: a repository with more cannot
+/// show that it has none, so its claim holds.
+const OPEN_PULL_READS: u64 = 100;
+
+/// A claim commit's message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    /// The repository whose CI is repaired, `OWNER/REPO`.
+    pub repo: String,
+    /// The repair's issue in `repo`.
+    pub item: u64,
+    /// The repair's pull request in `repo`, once found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<u64>,
+    pub taken_at: String,
+    pub expires_at: String,
+}
+
+/// A repository's claim ref as read: its name under `refs/`, its commit
+/// where it exists, and its claim where that commit is one of the
+/// repository's. A commit that is no claim holds nothing.
+pub struct Found {
+    pub name: String,
+    sha: Option<String>,
+    pub claim: Option<Claim>,
+}
+
+/// What a repository's claim says of a start of a CI repair there.
+#[derive(Debug, PartialEq)]
+pub enum Admission {
+    /// Free, or the start's own issue's with no open pull request.
+    Free,
+    /// Another repair holds it, or the issue's own pull request is open:
+    /// why, and where the claim's pull request was just found, the claim
+    /// bound to it.
+    Held(String, Option<Claim>),
+}
+
+/// The claim ref of `repo`, under `refs/`.
+pub fn ref_name(repo: &str) -> String {
+    let hex: String = (repo.to_ascii_lowercase().bytes())
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{CI_REPAIR_REFS}/{hex}")
+}
+
+/// `repo`'s claim ref in `dispatchRepo`.
+pub fn read(client: &impl Rest, config: &Config, repo: &str) -> Result<Found> {
+    let name = ref_name(repo);
+    let dispatch = &config.dispatch_repo;
+    let response = client.get(&format!("{API_ROOT}repos/{dispatch}/git/ref/{name}"), None)?;
+    if response.status == 404 {
+        return Ok(Found {
+            name,
+            sha: None,
+            claim: None,
+        });
+    }
+    ensure!(
+        response.status == 200,
+        "reading the CI repair claim of {repo}: GitHub HTTP status {}",
+        response.status
+    );
+    let sha = text(&response.body, "/object/sha");
+    ensure!(!sha.is_empty(), "CI repair claim {name} has no commit");
+    let url = format!("{API_ROOT}repos/{dispatch}/git/commits/{sha}");
+    let commit = client.get(&url, None)?;
+    ensure!(
+        commit.status == 200,
+        "reading CI repair claim {name}: GitHub HTTP status {}",
+        commit.status
+    );
+    let claim = serde_json::from_str::<Claim>(text(&commit.body, "/message"))
+        .ok()
+        .filter(|c| c.repo.eq_ignore_ascii_case(repo));
+    Ok(Found {
+        name,
+        sha: Some(sha.to_owned()),
+        claim,
+    })
+}
+
+/// The bot's open pull request for issue `item` of `repo`: from a
+/// `dispatch/` branch, saying it closes or is part of the issue, the lowest
+/// numbered of several. A list that may be incomplete is an error.
+fn repair_pull(client: &impl Rest, repo: &str, item: u64, bot: &str) -> Result<Option<u64>> {
+    let url = format!("{API_ROOT}repos/{repo}/pulls?state=open&per_page={OPEN_PULL_READS}");
+    let response = client.get(&url, None)?;
+    ensure!(
+        response.status == 200,
+        "listing the open pull requests of {repo}: GitHub HTTP status {}",
+        response.status
+    );
+    let list = (response.body.as_array()).context("open pull requests are not a list")?;
+    ensure!(
+        response.link.as_deref().and_then(next_link).is_none(),
+        "{repo} has more than {OPEN_PULL_READS} open pull requests; its CI repair's cannot be found"
+    );
+    Ok(list
+        .iter()
+        .filter(|p| {
+            let body = text(p, "/body");
+            text(p, "/user/login").eq_ignore_ascii_case(bot)
+                && text(p, "/head/ref").starts_with(stack::STACK_BRANCH_PREFIX)
+                && (stack::closes(body, repo, item) || stack::part_of(body, repo, item))
+        })
+        .filter_map(|p| p["number"].as_u64())
+        .min())
+}
+
+/// Whether pull request `pull` of `repo` is open.
+fn pull_open(client: &impl Rest, repo: &str, pull: u64) -> Result<bool> {
+    let response = client.get(&format!("{API_ROOT}repos/{repo}/pulls/{pull}"), None)?;
+    ensure!(
+        response.status == 200,
+        "reading CI repair pull request {repo}#{pull}: GitHub HTTP status {}",
+        response.status
+    );
+    Ok(response.body["state"] == "open")
+}
+
+/// What `found`, the claim of `item`'s repository, says at `now` of a start
+/// of a CI repair of `item`. Reads, writes nothing.
+pub fn check(
+    client: &impl Rest,
+    config: &Config,
+    item: &ItemRef,
+    found: &Found,
+    now: OffsetDateTime,
+) -> Result<Admission> {
+    let Some(claim) = &found.claim else {
+        return Ok(Admission::Free);
+    };
+    let repo = &item.repository;
+    let holder = format!("{repo}#{}", claim.item);
+    let (pull, bound) = match claim.pull {
+        Some(pull) => (pull_open(client, repo, pull)?.then_some(pull), None),
+        None => match repair_pull(client, repo, claim.item, &config.bot)? {
+            Some(pull) => {
+                let bound = Claim {
+                    pull: Some(pull),
+                    ..claim.clone()
+                };
+                (Some(pull), Some(bound))
+            }
+            None => {
+                let lapsed = at(&Value::from(claim.expires_at.as_str())).is_none_or(|e| e <= now);
+                if lapsed || claim.item == item.number {
+                    return Ok(Admission::Free);
+                }
+                let why = format!(
+                    "the CI repair of {holder}, claimed {}, has no pull request yet; its claim lapses {}",
+                    claim.taken_at, claim.expires_at
+                );
+                return Ok(Admission::Held(why, None));
+            }
+        },
+    };
+    Ok(match pull {
+        // Its pull request closed: that incident is over.
+        None => Admission::Free,
+        Some(pull) => Admission::Held(
+            format!("CI repair {repo}#{pull} of {holder} is open; later causes belong there"),
+            bound,
+        ),
+    })
+}
+
+/// Binds `found`'s claim to its pull request as `bound`: whether it did,
+/// not where another write moved it first.
+pub fn bind(client: &impl Rest, config: &Config, found: &Found, bound: &Claim) -> Result<bool> {
+    let sha = (found.sha.as_deref()).context("an absent claim has no pull request to bind")?;
+    let message = serde_json::to_string(bound)?;
+    lease::write(
+        client,
+        &config.dispatch_repo,
+        (&found.name, Some(sha)),
+        &message,
+    )
+}
+
+/// Takes the claim of `item`'s repository at `now` for a start of a CI
+/// repair of `item`: the claim, or why there is none. A claim whose pull
+/// request it finds is bound to it on the way; a lost race leaves that to
+/// the next reader.
+pub fn claim(
+    client: &impl Rest,
+    config: &Config,
+    item: &ItemRef,
+    now: OffsetDateTime,
+) -> Result<std::result::Result<Claim, String>> {
+    let found = read(client, config, &item.repository)?;
+    if let Admission::Held(why, bound) = check(client, config, item, &found, now)? {
+        // The start waits either way; binding is the next reader's to retry.
+        let failed = bound.and_then(|bound| bind(client, config, &found, &bound).err());
+        return Ok(Err(match failed {
+            Some(error) => format!("{why}; binding its claim failed: {error:#}"),
+            None => why,
+        }));
+    }
+    let claim = Claim {
+        repo: item.repository.clone(),
+        item: item.number,
+        pull: None,
+        taken_at: now.format(&Rfc3339)?,
+        expires_at: (now + time::Duration::seconds(CLAIM_SECONDS)).format(&Rfc3339)?,
+    };
+    let message = serde_json::to_string(&claim)?;
+    let at = (found.name.as_str(), found.sha.as_deref());
+    match lease::write(client, &config.dispatch_repo, at, &message)? {
+        true => Ok(Ok(claim)),
+        false => Ok(Err(format!(
+            "another start took the CI repair claim of {} first",
+            item.repository
+        ))),
+    }
+}
+
+/// Gives back `claim`, taken by a start that sent nothing, saying `why`,
+/// unless it moved since.
+pub fn unclaim(client: &impl Rest, config: &Config, claim: &Claim, why: &str) -> Result<()> {
+    let found = read(client, config, &claim.repo)?;
+    if let (Some(sha), true) = (&found.sha, found.claim.as_ref() == Some(claim)) {
+        lease::write(client, &config.dispatch_repo, (&found.name, Some(sha)), why)?;
+    }
+    Ok(())
+}
+
+impl<C: Rest + Transport> Scheduler<'_, C> {
+    /// The hold of a start of `plan` on `dest` while its repository's claim
+    /// says it waits ([`check`]), read before its recheck so that a preview
+    /// holds it too; the dispatch's send takes the claim. An applying pass
+    /// binds a claim whose pull request it finds, as one write step, and
+    /// the hold says so.
+    pub(super) fn ci_repair_hold(
+        &self,
+        dest: &ItemRef,
+        plan: &plan::JobPlan,
+    ) -> Result<Option<Hold>> {
+        if !(self.config.ci_repair && plan.ci_repair) {
+            return Ok(None);
+        }
+        let found = read(&self.client, self.config, &dest.repository)?;
+        let Admission::Held(why, bound) = check(&self.client, self.config, dest, &found, self.now)?
+        else {
+            return Ok(None);
+        };
+        let Some(bound) = bound else {
+            return Ok(Some(Hold::new(HoldKind::WaitingOn, why)));
+        };
+        let said = match self.caps.check(Kind::Write) {
+            Some(held) => format!("{held}: its claim is not bound"),
+            None if !self.apply => {
+                self.caps.count(Kind::Write);
+                "a preview does not bind its claim".to_owned()
+            }
+            None => {
+                self.caps.count(Kind::Write);
+                match bind(&self.client, self.config, &found, &bound) {
+                    Ok(true) => "its claim is bound to it".to_owned(),
+                    Ok(false) => "its claim moved before it was bound".to_owned(),
+                    Err(error) => format!("binding its claim failed: {error:#}"),
+                }
+            }
+        };
+        Ok(Some(Hold::new(
+            HoldKind::WaitingOn,
+            format!("{why}; {said}"),
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests;

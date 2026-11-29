@@ -75,7 +75,8 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
 
     /// Whether the newest plan in `comments` is one `stackHeld` stacks for
     /// `issue`: an accepted implement plan of the issue itself, in its own
-    /// repository, that stacks on nothing and is not dispatched yet. A read
+    /// repository, that stacks on nothing, is no CI repair and is not
+    /// dispatched yet. A read
     /// that fails says no, so the issue keeps its hold.
     pub(super) fn stackable_plan(
         &self,
@@ -86,7 +87,9 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         let Ok((plan, from)) = plan::newest_plan(comments, writers) else {
             return false;
         };
+        // A CI repair's claim is bound to its own pull request, never a base.
         if plan.kind != "implement"
+            || plan.ci_repair
             || plan.stacks_on.is_some()
             || plan.target_repo.is_some()
             || !plan.repo.eq_ignore_ascii_case(&issue.repository)

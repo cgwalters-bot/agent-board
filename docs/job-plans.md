@@ -46,8 +46,9 @@ start of a line, holding one JSON object:
 | `brief` | yes | The task, at most 16,000 characters; the run gets it after the kind's profile |
 | `stacks_on` | no | Another issue number in `repo` whose pull request this implement run builds on ([stacking](#stacking)) |
 | `past_cap` | no | Why this implement plan starts although its repository is at the pass's [`openPrCap`](pass.md#repository-pr-backpressure): one line of at most 200 characters, which the start line records |
+| `ci_repair` | no | Only `true`: this implement plan repairs its repository's red CI, and with the pass's `ciRepair` starts only under that repository's one [CI repair claim](#ci-repair-claims). Not with `target_repo` or `stacks_on` |
 
-Every field but `schema` and `past_cap` maps onto one input of the caller's dispatch workflow
+Every field but `schema`, `past_cap` and `ci_repair` maps onto one input of the caller's dispatch workflow
 ([dispatch](dispatch.md#the-request); `brief` is `task`; `stacks_on` becomes
 `base`, a branch dispatch finds).
 Anything else, including `null` for a field, is refused: the caller has no inputs
@@ -71,10 +72,43 @@ the tracking issue or epic. For example:
 > of proposing a sibling repair. An open PR or a body marker alone is not proof
 > of a shared incident.
 
-This is planner guidance, not a lock or a routing rule. It does not prevent
-concurrent or rerun jobs from opening sibling repairs, send later causes to a
-repair PR, or change ordinary fix rounds. The operator starts any follow-up.
-Initial publication still carries one patch as one commit.
+This is planner guidance, not a lock or a routing rule. By itself it does not
+prevent concurrent or rerun jobs from opening sibling repairs, send later
+causes to a repair PR, or change ordinary fix rounds. The operator starts any
+follow-up. Initial publication still carries one patch as one commit.
+
+#### CI repair claims
+
+The concrete failure is two passes, or a pass and a rerun, each starting a
+repair of the same red CI, so that neither PR can pass alone. With the GitHub
+pass's `ciRepair` (off by default), an implement plan with `ci_repair: true`
+starts only under its repository's one claim: the ref
+`refs/agent-board/ci-repairs/HEX` in the private `dispatchRepo`, HEX the
+lowercase `OWNER/REPO` in hexadecimal. Its commit message is
+`{"repo", "item", "pull", "taken_at", "expires_at"}`. It is written as a
+[lease](pass.md#leases) is: created where GitHub refuses an existing ref, or
+moved by a fast forward from the commit read. Of two starts that read the
+claim free, at most one takes it.
+
+The claim is the incident. The dispatch takes it at the send, with the
+start's lease, and gives it back where the start sent nothing (a refused
+lease or an HTTP 4xx). An ambiguous answer keeps it. A claim names its issue
+and holds for 24 hours, until the bot's open pull request for that issue
+from a `dispatch/` branch (one that closes or is part of the issue) is found.
+The claim is then bound to that pull request by number and holds while that
+pull request is open, whatever its body says later. A repository with more than
+100 open pull requests cannot show the claim has none, so the start fails
+and is reported rather than freeing it. A start of another issue's repair
+waits on the claim, as does a rerun, which checks again. A start or rerun of the
+claim's own issue retakes it unless its pull request is open. A preview reads
+the claim and holds as a start would, but writes nothing. An applying pass
+binds a pull request it finds as one write step.
+
+This slice does not send later causes to the repair PR: a waiting plan says
+which PR holds the claim, and the operator or planner folds the cause into
+it. Nor does it change how the first repair is published, or ordinary fix
+rounds. `stackHeld` never stacks a CI repair. Only the pass takes the claim:
+`agent-board dispatch` does not. The field and option are GitHub only.
 
 ### Issues staged outside the work repository
 
