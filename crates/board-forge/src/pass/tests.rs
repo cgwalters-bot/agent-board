@@ -17099,6 +17099,238 @@ fn maintain_advances_through_more_than_a_digest() {
     assert!(lines[1].ends_with(&reviews), "{lines:#?}");
 }
 
+/// The repositories of [`over_cap`].
+const OVER_CAP: [&str; 3] = ["up/a", "up/b", "up/c"];
+
+/// The head commit of [`over_cap`]'s `repo`'s pull request `n`.
+fn over_cap_head(repo: &str, n: u64) -> String {
+    head(&format!("{}{n:03}", &repo[3..]))
+}
+
+/// The address of [`over_cap`]'s listing of `repo`'s pull requests.
+fn over_cap_listing(repo: &str) -> String {
+    format!("{API_ROOT}repos/{repo}/pulls?state=open&per_page=100")
+}
+
+/// `repo`'s incoming pull requests `numbers`, as GitHub lists them.
+fn over_cap_pulls(repo: &str, numbers: std::ops::RangeInclusive<u64>) -> Value {
+    let pulls: Vec<Value> = numbers
+        .map(|n| json!({"number": n, "user": {"login": "visitor"}, "head": {"sha": over_cap_head(repo, n)}}))
+        .collect();
+    pulls.into()
+}
+
+/// The pass's record of the day before, comment `id` on the digest issue,
+/// acknowledging the first `acknowledged` of each of [`OVER_CAP`]'s pull
+/// requests at the heads [`over_cap`] lists.
+fn over_cap_record(id: u64, acknowledged: [u64; 3]) -> Value {
+    let heads: serde_json::Map<String, Value> = (OVER_CAP.into_iter().zip(acknowledged))
+        .flat_map(|(repo, k)| {
+            (1..=k).map(move |n| (format!("{repo}#{n}"), over_cap_head(repo, n)[..12].into()))
+        })
+        .collect();
+    let mut record = on_digest(id, Some("2026-10-22T09:00:00Z"), heads.into());
+    record["id"] = id.into();
+    record
+}
+
+/// [`maintained_with`] [`OVER_CAP`] included, the digest issue holding
+/// `comments`, listing `counts` incoming pull requests of each, numbered
+/// from 1.
+fn over_cap(counts: [u64; 3], comments: Vec<Value>) -> (Config, Replay) {
+    let repos = json!({"sinceDays": 90, "min": 3, "max": 3, "include": OVER_CAP});
+    let (config, mut replay) = maintained_with(9, comments, 40.0, repos);
+    for (repo, count) in OVER_CAP.into_iter().zip(counts) {
+        answer(&mut replay, &over_cap_listing(repo))["body"] = over_cap_pulls(repo, 1..=count);
+    }
+    (config, replay)
+}
+
+/// `OWNER/REPO#N, …` of `repo`'s `numbers`.
+fn pull_keys(repo: &str, numbers: impl IntoIterator<Item = u64>) -> Vec<String> {
+    (numbers.into_iter())
+        .map(|n| format!("{repo}#{n}"))
+        .collect()
+}
+
+/// Individually complete listings that jointly hold more than 200 incoming
+/// pull requests no longer fail the stage. The record keeps every
+/// acknowledged head still listed, so the digest reviews the first due in
+/// listed order, as below 200, but only as many as fit beside them in the
+/// record's 200; with no room, none.
+#[test]
+fn maintain_reviews_due_incoming_past_200() {
+    let full = |kept: u64| {
+        format!("the 200 heads a record keeps hold {kept} acknowledged and still listed")
+    };
+    let first = [pull_keys("up/a", [1]), pull_keys("up/b", 1..=19)].concat();
+    let cases = [
+        (
+            "below",
+            [0, 100, 99],
+            [0; 3],
+            pull_keys("up/b", 1..=20),
+            None,
+        ),
+        ("above", [1, 100, 100], [0; 3], first, None),
+        (
+            "acknowledged at",
+            [2, 100, 98],
+            [1, 100, 98],
+            pull_keys("up/a", [2]),
+            None,
+        ),
+        (
+            "partly full",
+            [1, 100, 100],
+            [0, 100, 90],
+            [pull_keys("up/a", [1]), pull_keys("up/c", 91..=99)].concat(),
+            Some(format!("maintain: reviews only 10: {}", full(190))),
+        ),
+        (
+            "full",
+            [2, 100, 100],
+            [1, 100, 99],
+            vec![],
+            Some(format!(
+                "maintain: 2 of 202 incoming pull request(s) changed since \
+                 {DIGEST}#issuecomment-1; none reviewed: {}",
+                full(200)
+            )),
+        ),
+    ];
+    for (name, counts, acknowledged, reviews, waits) in cases {
+        let (config, replay) = over_cap(counts, vec![over_cap_record(1, acknowledged)]);
+        let report = preview(&config, &replay);
+        assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+        let n: u64 = counts.iter().sum();
+        let c = n - acknowledged.iter().sum::<u64>();
+        let mut expected = vec!["maintain: repositories: up/a, up/b, up/c".to_owned()];
+        if !reviews.is_empty() {
+            expected.push(format!(
+                "maintain: digest due: {c} of {n} incoming pull request(s) changed since \
+                 {DIGEST}#issuecomment-1; reviews {}",
+                reviews.join(", ")
+            ));
+        }
+        expected.extend(waits);
+        let lines = maintain_lines(&report);
+        assert_eq!(lines[..expected.len()], expected, "{name}: {lines:#?}");
+        let more = lines[expected.len()..]
+            .iter()
+            .filter(|l| l.contains("heads a record keeps") || l.contains("digest due"));
+        assert_eq!(more.count(), 0, "{name}: {lines:#?}");
+    }
+}
+
+/// A digest past 200 incoming pull requests keeps every acknowledged head
+/// still listed in its record. Once the pull requests that pushed the count
+/// past 200 close, the next digest reviews the genuinely new ones, none
+/// acknowledged before among them.
+#[test]
+fn maintain_keeps_acknowledged_heads_past_200() {
+    // up/a's and up/b's 185 were acknowledged; up/c's 100 are new.
+    let counts = [100, 85, 100];
+    let (config, mut forge) = two_days(over_cap(counts, vec![]));
+    forge.ids.set(forge.ids.get() + 1);
+    let key = ("cgwalters-forge/bot-ops".to_owned(), 9);
+    let id = forge.ids.get();
+    let seeded = over_cap_record(id, [counts[0], counts[1], 0]);
+    forge
+        .added
+        .borrow_mut()
+        .entry(key)
+        .or_default()
+        .push(seeded);
+    let report = apply(&forge, &config);
+    assert_eq!(report.failures, 0, "{:#?}", report.lines);
+    let lines = maintain_lines(&report);
+    let due = format!(
+        "maintain: digest due: 100 of 285 incoming pull request(s) changed since \
+         {DIGEST}#issuecomment-{id}; reviews {}",
+        pull_keys("up/c", 1..=15).join(", ")
+    );
+    let only = "maintain: reviews only 15: the 200 heads a record keeps hold 185 acknowledged \
+                and still listed";
+    let at = (lines.iter().position(|l| *l == due)).unwrap_or_else(|| panic!("{lines:#?}"));
+    assert_eq!(lines[at + 1], only, "{lines:#?}");
+    let comments = forge.comments_on("cgwalters-forge/bot-ops", 9);
+    let record = (comments.iter())
+        .find(|c| c.starts_with(maintain::PLAN_MARKER))
+        .and_then(|c| plan::fenced_json(c, maintain::PLAN_BLOCK).unwrap())
+        .unwrap();
+    assert_eq!(record["from"], "2026-10-23T09:00:00Z");
+    let heads = record["heads"].as_object().unwrap();
+    assert_eq!(heads.len(), 185);
+    for (repo, n) in [("up/a", 1), ("up/b", 85)] {
+        assert_eq!(
+            heads[&format!("{repo}#{n}")],
+            json!(over_cap_head(repo, n)[..12])
+        );
+    }
+    let pending = record["pending"]["heads"].as_object().unwrap();
+    assert_eq!(
+        pending.keys().cloned().collect::<Vec<_>>(),
+        pull_keys("up/c", [1, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7, 8, 9])
+    );
+    let assessed: Vec<(&str, String)> = (pending.iter())
+        .map(|(pr, head)| (pr.as_str(), head.as_str().unwrap().to_owned()))
+        .collect();
+    post_on_digest(&forge, "cgwalters-bot", digest_of(&assessed, &[]));
+    // up/c's close, and ten new ones open there.
+    answer(&mut forge.replay, &over_cap_listing("up/c"))["body"] =
+        over_cap_pulls("up/c", 101..=110);
+    let next = block(run(
+        &forge,
+        &forge,
+        &config,
+        report.state.unwrap(),
+        (Mode::Preview, Limits::default()),
+        forge.replay.now + time::Duration::days(1),
+    ))
+    .unwrap();
+    assert_eq!(next.failures, 0, "{:#?}", next.lines);
+    let lines = maintain_lines(&next);
+    assert!(
+        lines[1].contains("assessed 15 of 15 planned pull request(s)"),
+        "{lines:#?}"
+    );
+    let due = "maintain: digest due: 10 of 195 incoming pull request(s) changed since";
+    let reviews = format!("; reviews {}", pull_keys("up/c", 101..=110).join(", "));
+    assert!(lines[2].starts_with(due), "{lines:#?}");
+    assert!(lines[2].ends_with(&reviews), "{lines:#?}");
+    let more = lines.iter().filter(|l| l.contains("heads a record keeps"));
+    assert_eq!(more.count(), 0, "{lines:#?}");
+}
+
+/// Genuine read errors past 200 incoming pull requests still fail the
+/// stage: a failed listing and one not read whole.
+#[test]
+fn maintain_fails_unreadable_incoming() {
+    let listing = over_cap_listing("up/c");
+    let cases = [
+        (
+            "/status",
+            json!(500),
+            "maintain error: listing up/c's pull requests: GitHub HTTP status 500",
+        ),
+        (
+            "/link",
+            json!("<https://api.github.com/next>; rel=\"next\""),
+            "maintain error: up/c has more than 100 open pull requests, not read whole",
+        ),
+    ];
+    for (name, value, expected) in cases {
+        let (config, mut replay) = over_cap([1, 100, 100], vec![]);
+        *answer(&mut replay, &listing).pointer_mut(name).unwrap() = value;
+        let report = preview(&config, &replay);
+        assert_eq!(report.failures, 1, "{name}: {:#?}", report.lines);
+        let lines = maintain_lines(&report);
+        assert_eq!(lines.len(), 2, "{name}: {lines:#?}");
+        assert!(lines[1].starts_with(expected), "{name}: {lines:#?}");
+    }
+}
+
 /// A marker the bot never edited, as a run can post one, supplies no day or
 /// heads, at bootstrap, after the pass's comment was deleted or lost its
 /// marker, or named by an older state's creation receipt: the pass adds a

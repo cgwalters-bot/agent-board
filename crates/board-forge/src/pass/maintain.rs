@@ -189,9 +189,10 @@ const SEARCH_PAGE_SIZE: usize = 100;
 /// The searches whose pull requests count for a repository, by the
 /// operator's login: those they opened and those they reviewed.
 const SEARCHES: &[&str] = &["author", "reviewed-by"];
-/// The most incoming pull requests read: their heads are copied into the
-/// brief, which [`plan::JobPlan`] bounds.
-const INCOMING_LIMIT: usize = 200;
+/// The most heads one recorded plan keeps, acknowledged and pending, as one
+/// comment holds them. A digest never forgets an acknowledged head still
+/// listed to make room; past it, it reviews fewer.
+const RECORD_LIMIT: usize = 200;
 /// The most pull requests one digest reviews; the rest wait for the next.
 const REVIEW_LIMIT: usize = 20;
 /// Hex characters of a head commit kept in the recorded heads.
@@ -718,13 +719,33 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
             self.settle();
             return Ok(0);
         }
-        let review = &changed[..changed.len().min(REVIEW_LIMIT)];
+        // The record keeps every acknowledged head still listed, so past
+        // [`RECORD_LIMIT`] in all only the room beside them is reviewed;
+        // the rest stay due until acknowledged ones close or change.
+        let kept = n - changed.len();
+        let room = RECORD_LIMIT.saturating_sub(kept);
+        let full = format!(
+            "the {RECORD_LIMIT} heads a record keeps hold {kept} acknowledged and still listed"
+        );
+        if room == 0 {
+            self.line(format!(
+                "maintain: {} of {n} incoming pull request(s) changed since {since}; none \
+                 reviewed: {full}",
+                changed.len()
+            ));
+            self.settle();
+            return Ok(0);
+        }
+        let review = &changed[..changed.len().min(REVIEW_LIMIT).min(room)];
         let names: Vec<&str> = review.iter().map(|p| p.key.as_str()).collect();
         self.line(format!(
             "maintain: digest due: {} of {n} incoming pull request(s) changed since {since}; reviews {}",
             changed.len(),
             names.join(", ")
         ));
+        if review.len() < changed.len().min(REVIEW_LIMIT) {
+            self.line(format!("maintain: reviews only {}: {full}", review.len()));
+        }
         // The acknowledged heads still listed are kept; those reviewed
         // await the digest, and those left for the next digest stay due.
         let acknowledged: BTreeMap<&str, &str> = (pulls.iter())
@@ -1301,7 +1322,8 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
     }
 
     /// The open pull requests of `repos` that neither the operator nor the
-    /// bot opened, in the given order, each read whole.
+    /// bot opened, in the given order, each repository read whole in one
+    /// page of 100.
     fn incoming(&self, repos: &[String]) -> Result<Vec<Pull>> {
         let writers = self.writers();
         let mut pulls = Vec::new();
@@ -1342,10 +1364,6 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
                     sha,
                 });
             }
-            ensure!(
-                pulls.len() <= INCOMING_LIMIT,
-                "more than {INCOMING_LIMIT} incoming pull requests"
-            );
         }
         Ok(pulls)
     }
