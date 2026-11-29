@@ -27,10 +27,11 @@ opt-ins, not every optional key. The GitHub catalog consists of:
   `PrOptions` metadata (including `pr.agentRecovery`). `pr.directionFirst` is
   excluded because it no longer changes a pass. Missing is unconfigured;
   explicit false is disabled; true is enabled.
-- Positive-value activators: `authored`, `openPrCap`, `triageFollowUpDays`,
-  `triageReplans`, `replanAfterDays`, `changeSweepHours`, `epics.heldPlanHours`,
-  `pr.rebaseRounds`, `pr.staleDays`. Zero disables where accepted; `openPrCap`
-  instead rejects zero and accepts only 1–100; `authored` also rejects zero.
+- Positive-value activators: `authored`, `openPrCap`, `intakeLookbackDays`,
+  `triageFollowUpDays`, `triageReplans`, `replanAfterDays`, `changeSweepHours`,
+  `epics.heldPlanHours`, `pr.rebaseRounds`, `pr.staleDays`. Zero disables where
+  accepted; `openPrCap` instead rejects zero and accepts only 1–100;
+  `intakeLookbackDays` accepts only 3–365; `authored` also rejects zero.
   Missing is unconfigured.
 - Nonempty collections: `mix`, `follow`, `pr.reviewPools`,
   `pr.reviewDispatchRepositories`, `pr.draftReviewRepositories`,

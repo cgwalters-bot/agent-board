@@ -643,6 +643,10 @@ pub struct Config {
     /// Off by default: enroll updated issues from followed repositories.
     #[serde(default)]
     pub issue_intake: bool,
+    /// Off unless set: intake's first listing of a work repository looks
+    /// back this many days instead of two, enrolling older open issues
+    /// ([`intake`]).
+    pub intake_lookback_days: Option<u16>,
     /// Off unless set: stage 2 also follows up to this many repositories a
     /// pass where the bot has an open pull request, besides those the live
     /// epics name, which it follows first, and never merges in those it
@@ -1669,6 +1673,15 @@ impl Config {
             ensure!(
                 self.state.is_some(),
                 "issueIntake needs state for incremental reads"
+            );
+        }
+        if let Some(days) = self.intake_lookback_days {
+            ensure!(self.issue_intake, "intakeLookbackDays needs issueIntake");
+            ensure!(
+                (intake::MIN_LOOKBACK_DAYS..=intake::MAX_LOOKBACK_DAYS).contains(&days),
+                "intakeLookbackDays must be {} to {}",
+                intake::MIN_LOOKBACK_DAYS,
+                intake::MAX_LOOKBACK_DAYS
             );
         }
         if let Some(board) = self.forgejo_board() {
