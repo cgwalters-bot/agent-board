@@ -56,7 +56,9 @@ The steps of a train, each a pass:
    differ or are gone (it may have reverted the bump), a divergent pin and a pin GitHub
    cannot compare are left alone and, like callers following `main` below,
    hold done: the other callers still get their PRs, and then the train
-   stalls naming each such pin. Only that summary of held pins is redacted:
+   stalls naming each such pin. A caller's bump closed unmerged stalls the
+   train only while that caller still has a pin to move; a held caller
+   stalls on its hold instead. Only that summary of held pins is redacted:
    it names pins in callers the inventory reported public when discovery
    read it, and only counts the rest. Other messages on the tracking issue
    may still name callers, and the pass output names every caller and hold,
