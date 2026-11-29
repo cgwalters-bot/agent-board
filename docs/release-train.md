@@ -85,6 +85,17 @@ The steps of a train, each a pass:
    bump also moves a caller workflow added since discovery.
    Discover callers across every non-archived, non-fork repository of the
    wrappers repository's owner, not just the configuration's exceptions.
+   A caller keeps a pin where it is by writing `# release-train: hold`,
+   optionally followed by a reason, after it on the same line, for example
+   when moving it would change a ref something else admits. The train never
+   moves that pin and does not count it as stale, and the done comment
+   lists a stale one as held by its caller (redacted like the held pins
+   above). A marked pin that holds done for another reason, such as one
+   GitHub cannot compare, still holds it. The marker lives in the caller's
+   reviewed file, so no configuration lists it. Only a comment right after
+   the pin counts, not the same text in a later value on the line. The
+   marker holds only its own line: another line at the same commit still
+   moves. A marker on a pin at `main` changes nothing.
 6. **done**: close the tracking issue and comment. A pass that has no
    requests left for both reports the error in preview as well as apply.
 

@@ -1530,6 +1530,105 @@ fn closed_caller_bump_halts_only_a_caller_that_needs_it() {
     }
 }
 
+/// A pin its caller marks held neither gets a PR nor holds done, and done
+/// lists it; the same pin unmarked gets its bump.
+#[test]
+fn caller_held_pin_is_skipped_and_listed() {
+    let repo = "cgwalters-forge/agent-board";
+    let reference = "cgwalters-forge/actions/.github/workflows/cgwalters-review.yml";
+    let listed = format!("{repo}:{CALLER_WORKFLOW} pins cgwalters-forge/actions@{CALLER_HEAD}");
+    let line =
+        |comment| format!("jobs:\n  review:\n    uses: {reference}@{CALLER_HEAD} {comment}\n");
+    for (workflow, held) in [
+        (line("# release-train: hold (broker admits this ref)"), true),
+        (line("# release-train: hold"), true),
+        (line("# release-train: holdover"), false),
+        (line("# agentic-job v0.6.3"), false),
+        (
+            format!(
+                "jobs: {{review: {{uses: '{reference}@{CALLER_HEAD}', with: {{note: '# release-train: hold'}}}}}}\n"
+            ),
+            false,
+        ),
+    ] {
+        let comment = &workflow;
+        let mut f = discovery_fixture(true);
+        f["responses"][format!("/repos/{repo}/contents/{CALLER_WORKFLOW}?ref={CALLER_HEAD}")] =
+            json!({"encoding": "base64", "content": base64(&workflow)});
+        let out = replay(&f, false).unwrap();
+        let pr = format!("open a PR on {repo} ");
+        if held {
+            assert!(out.contains("v0.6.4: done\n"), "{comment}: {out}");
+            assert!(!out.contains(&pr), "{out}");
+            assert!(
+                out.contains(&format!("held by its caller: {listed}\n")),
+                "{out}"
+            );
+            assert!(
+                out.contains(&format!(
+                    "except pins their callers hold, left alone: {listed}."
+                )),
+                "{out}"
+            );
+        } else {
+            assert!(out.contains("v0.6.4: callers\n"), "{comment}: {out}");
+            assert_eq!(out.matches(&pr).count(), 1, "{out}");
+            assert!(!out.contains("held by its caller"), "{out}");
+        }
+    }
+    // A marker spares only a pin that would move: a current one is not listed,
+    // and one GitHub cannot compare still holds done.
+    let contents = format!("/repos/{repo}/contents/{CALLER_WORKFLOW}?ref={CALLER_HEAD}");
+    let mut current = discovery_fixture(true);
+    current["responses"][&contents] = json!({"encoding": "base64", "content": base64(&format!(
+        "jobs:\n  review:\n    uses: {reference}@{WRAPPER_MERGE} # release-train: hold\n"
+    ))});
+    let out = replay(&current, false).unwrap();
+    assert!(out.contains("v0.6.4: done\n"), "{out}");
+    assert!(
+        !out.contains("held by its caller") && !out.contains("except pins"),
+        "{out}"
+    );
+    let mut incomparable = discovery_fixture(true);
+    let r = &mut incomparable["responses"];
+    r[&contents] = json!({"encoding": "base64", "content": base64(&line("# release-train: hold"))});
+    r[format!(
+        "/repos/cgwalters-forge/actions/compare/{WRAPPER_MERGE}...{CALLER_HEAD}?per_page=1"
+    )] = Value::Null;
+    let out = replay(&incomparable, false).unwrap();
+    assert!(out.contains("which GitHub cannot"), "{out}");
+    assert!(
+        !out.contains("v0.6.4: done") && !out.contains("held by its caller"),
+        "{out}"
+    );
+    // A held job beside another at the same pin: the bump moves only the other.
+    let mut f = discovery_fixture(true);
+    let held = format!("    uses: {reference}@{CALLER_HEAD} # release-train: hold\n");
+    let workflow =
+        format!("jobs:\n  review:\n{held}  other:\n    uses: {reference}@{CALLER_HEAD}\n");
+    f["responses"][format!("/repos/{repo}/contents/{CALLER_WORKFLOW}?ref={CALLER_HEAD}")] =
+        json!({"encoding": "base64", "content": base64(&workflow)});
+    f["responses"]["expectedTreeContent"] = json!([format!(
+        "  review:\n{held}  other:\n    uses: {reference}@{WRAPPER_MERGE}\n"
+    )]);
+    let out = replay(&f, true).unwrap();
+    assert!(out.contains("v0.6.4: callers\n"), "{out}");
+    assert!(out.contains(&format!("POST /repos/{repo}/pulls")), "{out}");
+    // A marker on a pin at main, which the train never edits anyway, does not
+    // skip checking that main serves the release.
+    let mut f = discovery_fixture(true);
+    let workflow = format!("jobs:\n  review:\n    uses: {reference}@main # release-train: hold\n");
+    let r = &mut f["responses"];
+    r[format!("/repos/{repo}/contents/{CALLER_WORKFLOW}?ref={CALLER_HEAD}")] =
+        json!({"encoding": "base64", "content": base64(&workflow)});
+    let wrappers = "/repos/cgwalters-forge/actions";
+    r[wrappers]["default_branch"] = json!("trunk");
+    r[format!("{wrappers}/compare/trunk...{WRAPPER_MERGE}")] = json!({"status": "behind"});
+    let out = replay(&f, false).unwrap();
+    assert!(out.contains("its default branch is trunk"), "{out}");
+    assert!(!out.contains("held by its caller"), "{out}");
+}
+
 #[test]
 fn caller_pinned_ahead_of_the_wrappers_merge_is_current() {
     let mut f = discovery_fixture(true);
@@ -2194,6 +2293,56 @@ fn workflow_references_are_exact_and_commit_pinned() {
             .unwrap()
             .is_empty()
     );
+    // A pin its caller marks held stays, while other lines move; the marker
+    // spelled in a later quoted value holds nothing.
+    let hold = "# release-train: hold (reason)";
+    let other = reference.replace(CALLER_HEAD, WRAPPER_AHEAD);
+    let merged = reference.replace(CALLER_HEAD, WRAPPER_MERGE);
+    let moves_forward = |_: &str, pin: &str| Ok(pin != WRAPPER_MERGE);
+    for (path, text, edited) in [
+        (
+            CALLER_WORKFLOW,
+            format!("jobs:\n  a:\n    uses: {reference} {hold}\n"),
+            None,
+        ),
+        ("tests/pin.txt", format!("'{reference}' {hold}\n"), None),
+        (
+            CALLER_WORKFLOW,
+            format!("jobs:\n  a:\n    uses: {reference} {hold}\n  b:\n    uses: {other}\n"),
+            Some(format!(
+                "jobs:\n  a:\n    uses: {reference} {hold}\n  b:\n    uses: {merged}\n"
+            )),
+        ),
+        (
+            CALLER_WORKFLOW,
+            format!("jobs:\n  a:\n    uses: {reference} {hold}\n  b:\n    uses: {reference}\n"),
+            Some(format!(
+                "jobs:\n  a:\n    uses: {reference} {hold}\n  b:\n    uses: {merged}\n"
+            )),
+        ),
+        (
+            CALLER_WORKFLOW,
+            format!("jobs: {{a: {{uses: \"{reference}\", with: {{note: \"{hold}\"}}}}}}\n"),
+            Some(format!(
+                "jobs: {{a: {{uses: \"{merged}\", with: {{note: \"{hold}\"}}}}}}\n"
+            )),
+        ),
+        (
+            CALLER_WORKFLOW,
+            format!(
+                "jobs:\n  a:\n    uses: '{reference}'\n    with:\n      note: '{reference} {hold}'\n"
+            ),
+            Some(format!(
+                "jobs:\n  a:\n    uses: '{merged}'\n    with:\n      note: '{reference} {hold}'\n"
+            )),
+        ),
+    ] {
+        let files = [(path.into(), text.clone())];
+        let edits = repin_caller(&files, &wrappers, "tool", &to, moves_forward).unwrap();
+        let expected: Vec<(String, String)> =
+            edited.into_iter().map(|e| (path.into(), e)).collect();
+        assert_eq!(edits, expected, "{text}");
+    }
 }
 
 #[test]
@@ -2360,6 +2509,7 @@ fn inventories_paginate_and_never_accept_partial_coverage() {
         listed: BTreeMap::new(),
         pin_states: BTreeMap::new(),
         held: BTreeMap::new(),
+        caller_held: BTreeMap::new(),
         public: BTreeSet::new(),
         forkless: BTreeMap::new(),
         followed: None,

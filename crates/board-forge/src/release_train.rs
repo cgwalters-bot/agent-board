@@ -49,6 +49,9 @@ const MAX_WORKFLOW_REFERENCES: usize = 128;
 /// A caller reference at this branch of the wrappers follows them on purpose:
 /// it is never edited, and discovery checks once what the branch serves.
 const FOLLOWED_BRANCH: &str = "main";
+/// After a caller's pin on its line, keeps the train from moving that pin
+/// and from counting it as stale: the caller's reviewed file holds it.
+const HOLD_MARKER: &str = "# release-train: hold";
 /// How many of the newest commits changing Cargo.toml to search for the one
 /// that raised the workspace to the train's version, when another PR
 /// superseded the train's bump.
@@ -167,6 +170,35 @@ fn pin_boundary(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with([' ', '\t', '\n', '\r', '\'', '"', '`'])
 }
 
+/// Whether `HOLD_MARKER` is the comment right after the pin scalar ending at
+/// `end`, as a whole word: `x@pin # release-train: hold (reason)`, not
+/// `holdover` and not a later value on the line that spells the marker.
+fn held_by_caller(text: &str, end: usize, workflow: bool) -> Result<bool> {
+    let rest = &text[end..];
+    let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+    let unquoted = line.strip_prefix(['\'', '"']).unwrap_or(line);
+    let comment = unquoted.trim_start_matches([' ', '\t']);
+    // A YAML comment needs whitespace before its `#`.
+    if comment.len() == unquoted.len() {
+        return Ok(false);
+    }
+    let Some(after) = comment.strip_prefix(HOLD_MARKER) else {
+        return Ok(false);
+    };
+    if !(after.is_empty() || after.starts_with([' ', '\t', '\r', '('])) {
+        return Ok(false);
+    }
+    if !workflow {
+        return Ok(true);
+    }
+    // The pin may sit in a quoted value that goes on to spell the marker:
+    // only cutting a comment leaves the parsed workflow as it was.
+    let cut = end + line.len() - comment.len();
+    let without = format!("{}{}", &text[..cut], &rest[line.len()..]);
+    let original = caller_workflow(text)?;
+    Ok(caller_workflow(&without).is_ok_and(|value| value == original))
+}
+
 /// Only exact configured workflow paths, never other actions/workflows in the
 /// same repository. Fixtures opt into string scanning; workflows read jobs.uses.
 /// A pin is a full commit SHA or `FOLLOWED_BRANCH`, which the caller resolves.
@@ -283,7 +315,8 @@ fn set_caller_pins(
     wrappers: &Target,
     from: &BTreeSet<&str>,
     to: &str,
-) {
+) -> usize {
+    let mut set = 0;
     if let Some(jobs) = value
         .get_mut("jobs")
         .and_then(serde_yaml_ng::Value::as_mapping_mut)
@@ -299,9 +332,11 @@ fn set_caller_pins(
                     .any(|p| workflow_file(p) && target == format!("{}/{p}", wrappers.repository))
             {
                 *uses = serde_yaml_ng::Value::String(format!("{target}@{to}"));
+                set += 1;
             }
         }
     }
+    set
 }
 
 fn repin_caller(
@@ -319,11 +354,18 @@ fn repin_caller(
             !pins.is_empty(),
             "{path} no longer pins a configured wrapper"
         );
+        // Each reference moves on its own, so a held line keeps its pin while
+        // another line at the same pin moves.
         let mut from = BTreeSet::new();
+        let mut held = BTreeMap::<&str, usize>::new();
+        let mut moving = BTreeSet::new();
         for &(start, len, _) in &pins {
             let pin = &text[start..start + len];
-            if moves_forward(path, pin)? {
+            if held_by_caller(text, start + len, workflow_file(path))? {
+                *held.entry(pin).or_default() += 1;
+            } else if moves_forward(path, pin)? {
                 from.insert(pin);
+                moving.insert(start);
             }
         }
         if from.is_empty() {
@@ -342,7 +384,7 @@ fn repin_caller(
         };
         let mut moved = text.clone();
         for (start, len, _) in pins.into_iter().rev() {
-            if !from.contains(&text[start..start + len]) {
+            if !moving.contains(&start) {
                 continue;
             }
             let mut candidate = moved.clone();
@@ -376,8 +418,16 @@ fn repin_caller(
             })
             .collect();
         if let Some(expected) = expected {
+            // No more jobs may stay at a pin the bump moves than lines hold it.
+            let value = caller_workflow(&moved)?;
+            let mut all = value.clone();
+            set_caller_pins(&mut all, wrappers, &from, &to.pin);
+            let left_unheld = from.iter().any(|&pin| {
+                let left = set_caller_pins(&mut value.clone(), wrappers, &[pin].into(), &to.pin);
+                left > held.get(pin).copied().unwrap_or_default()
+            });
             ensure!(
-                caller_workflow(&moved)? == expected,
+                all == expected && !left_unheld,
                 "{path}: pin edit would change more than workflow jobs.uses; unsupported layout"
             );
         }
@@ -1468,6 +1518,9 @@ struct Pass<'a> {
     /// Why caller pins the train leaves alone may not run the bump, each
     /// with whether its caller is public and so may be named on the issue.
     held: BTreeMap<String, bool>,
+    /// Caller pins marked with `HOLD_MARKER`, which neither move nor hold
+    /// done, each with whether its caller is public, as in `held`.
+    caller_held: BTreeMap<String, bool>,
     /// The inventory's repositories that say they are public.
     public: BTreeSet<String>,
     /// The commit at which discovery judged each repository the train does
@@ -1526,6 +1579,7 @@ pub fn pass_with_cache(
         listed: BTreeMap::new(),
         pin_states: BTreeMap::new(),
         held: BTreeMap::new(),
+        caller_held: BTreeMap::new(),
         public: BTreeSet::new(),
         forkless: BTreeMap::new(),
         followed: None,
@@ -2305,7 +2359,7 @@ impl Pass<'_> {
     }
 
     /// Whether `files` at `repo`'s commit `sha` have no pin to move; pins
-    /// that hold done count as current here.
+    /// that hold done, and pins the caller holds, count as current here.
     fn caller_is_current(
         &mut self,
         repo: &str,
@@ -2323,8 +2377,23 @@ impl Pass<'_> {
             );
             for (at, len, _) in pins {
                 match &content[at..at + len] {
+                    // Never edited anyway, so a marker must not skip the check
+                    // that the branch serves the release.
                     FOLLOWED_BRANCH => self.follow(merge)?,
-                    pin => current &= !self.caller_pin_moves_forward(merge, repo, path, pin)?,
+                    // A marker only spares a pin that would move: one that is
+                    // current is not listed, and one that holds done still does.
+                    pin => {
+                        let moves = self.caller_pin_moves_forward(merge, repo, path, pin)?;
+                        if moves && held_by_caller(&content, at + len, workflow_file(path))? {
+                            let wrappers = &self.config.wrappers.repository;
+                            self.caller_held.insert(
+                                format!("{repo}:{path} pins {wrappers}@{pin}"),
+                                self.public.contains(repo),
+                            );
+                        } else {
+                            current &= !moves;
+                        }
+                    }
                 }
             }
         }
@@ -2869,6 +2938,9 @@ impl Pass<'_> {
                 for hold in all {
                     self.log(&format!("hold: {hold}"))?;
                 }
+                for held in self.caller_held.keys().cloned().collect::<Vec<_>>() {
+                    self.log(&format!("held by its caller: {held}"))?;
+                }
                 facts.holds = issue_holds(followed, &self.held);
             }
             Ok(())
@@ -3192,10 +3264,17 @@ impl Pass<'_> {
                     let closed = json!({"state": "closed", "state_reason": "completed"});
                     self.request("PATCH", &path, &closed)?;
                 }
+                let held = match issue_holds(None, &self.caller_held) {
+                    held if held.is_empty() => String::new(),
+                    held => format!(
+                        ", except pins their callers hold, left alone: {}",
+                        joined_holds(&held)
+                    ),
+                };
                 self.comment(
                     issue,
                     &format!(
-                        "Done: v{version} is released and pinned by the wrappers and every caller that pins them."
+                        "Done: v{version} is released and pinned by the wrappers and every caller that pins them{held}."
                     ),
                 )
             }
