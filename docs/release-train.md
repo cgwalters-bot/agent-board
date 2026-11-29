@@ -74,11 +74,19 @@ The steps of a train, each a pass:
    hold done: the other callers still get their PRs, and then the train
    stalls naming each such pin. A caller's bump closed unmerged stalls the
    train only while that caller still has a pin to move; a held caller
-   stalls on its hold instead. Only that summary of held pins is redacted:
-   it names pins in callers the inventory reported public when discovery
-   read it, and only counts the rest. Other messages on the tracking issue
-   may still name callers, and the pass output names every caller and hold,
-   so it is only as private as the log that holds it. A repository the
+   stalls on its hold instead. Once a pass has read the inventory, the
+   tracking issue names a caller only if both the inventory and a read of
+   the repository in that pass say it is public. The list of opened bumps
+   counts the other callers, and the held-pin summary those the inventory
+   does not report public; any other comment or halt that would name a
+   caller that is not public, or a repository the inventory reports
+   private, including a held-pin summary naming a caller that turned
+   private, is replaced by a generic line. The pass also uses generic text
+   if checking visibility would spend a request needed for the issue writes,
+   or if that read fails.
+   Stalls before the inventory is read, on the release, the wrappers or the
+   secure-host stage, are not checked. The pass output names every caller
+   and hold, so it is only as private as the log that holds it. A repository the
    train does not track with a fork (a caller whose pins need no move, one
    that only follows `main`, or one with no caller, which may add a stale pin)
    is judged at the commit discovery read. Before closing the train or

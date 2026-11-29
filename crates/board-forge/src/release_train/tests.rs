@@ -38,6 +38,9 @@ const SEQUENCE: &str = "$sequence";
 /// The key of a fixture response whose first read replaces other responses.
 const THEN: &str = "$then";
 
+/// The key of a fixture response that fails with this HTTP status.
+const STATUS: &str = "$status";
+
 struct Fake {
     responses: RefCell<serde_json::Map<String, Value>>,
     apply: bool,
@@ -212,15 +215,17 @@ impl Api for Fake {
             }
             body => body.cloned(),
         };
-        match body {
-            Some(body) if !body.is_null() => Ok(body),
-            _ => Err(Http {
-                method: method.into(),
-                path: path.split('?').next().unwrap_or_default().into(),
-                status: 404,
-            }
-            .into()),
+        let status = match &body {
+            Some(body) if body.get(STATUS).is_some() => body[STATUS].as_u64().unwrap(),
+            Some(body) if !body.is_null() => return Ok(body.clone()),
+            _ => 404,
+        };
+        Err(Http {
+            method: method.into(),
+            path: path.split('?').next().unwrap_or_default().into(),
+            status: u16::try_from(status).unwrap(),
         }
+        .into())
     }
 }
 
@@ -1456,7 +1461,7 @@ fn discovery_fixture(current: bool) -> Value {
         "unrelated",
     ] {
         let repo = format!("cgwalters-forge/{name}");
-        r[format!("/repos/{repo}")] = json!({"default_branch": "main"});
+        r[format!("/repos/{repo}")] = json!({"default_branch": "main", "private": false});
         r[format!("/repos/{repo}/commits/main")] =
             json!({"sha": CALLER_HEAD, "commit": {"tree": {"sha": CALLER_HEAD}}});
         r[format!("/repos/{repo}/git/trees/{CALLER_HEAD}?recursive=1")] = json!({"truncated": false, "tree": [
@@ -1626,6 +1631,178 @@ fn later_forked_caller_is_read_after_earlier_caller_files() {
     let out = replay(&f, false).unwrap();
     assert!(out.contains("v0.6.4: callers"), "{out}");
     assert!(!out.contains("would: close"), "{out}");
+}
+
+#[test]
+fn a_mention_is_the_whole_repository_name() {
+    for (text, expected) in [
+        ("o/repo", true),
+        ("Halted: o/repo has stale pins", true),
+        ("o/repo's pin bump", true),
+        ("o/repo:.github/workflows/review.yml", true),
+        ("https://github.com/o/repo/pull/1", true),
+        ("stalled on o/repo.", true),
+        ("stalled on o/repo...", true),
+        ("https://github.com/o/repo.git", true),
+        ("o/repo-two", false),
+        ("o/repo_two", false),
+        ("o/repo.github.io", false),
+        ("o/repo..tests", false),
+        ("xo/repo", false),
+        ("x.o/repo", false),
+        ("o/repo-two and o/repo", true),
+    ] {
+        assert_eq!(mentions(text, "o/repo"), expected, "{text}");
+    }
+}
+
+#[test]
+fn tracking_issue_names_only_callers_public_when_it_writes() {
+    // The inventory says the site is public; its read in this pass decides.
+    let site = "cgwalters-forge/cgwalters-forge.github.io";
+    let pulls = format!(
+        "/repos/{site}/pulls?state=all&head=cgwalters-bot:release-train/v0.6.4&per_page=100"
+    );
+    let pr = |state: &str, merged: Value, head: &str| {
+        json!([{"state": state, "merged_at": merged, "html_url": format!("https://github.com/{site}/pull/1"),
+            "merge_commit_sha": Value::Null,
+            "head": {"repo": {"full_name": "cgwalters-bot/renamed-site"}, "ref": head},
+            "base": {"repo": {"full_name": site, "default_branch": "main"}, "ref": "main"}}])
+    };
+    let stale = pr(
+        "closed",
+        json!("2026-01-01T00:00:00Z"),
+        "release-train/v0.6.4",
+    );
+    let stray = pr("open", Value::Null, "elsewhere");
+    for private in [json!(false), json!(true), Value::Null] {
+        let named = private == json!(false);
+        let mut f = discovery_fixture(false);
+        f["responses"][format!("/repos/{site}")]["private"] = private.clone();
+        let out = replay(&f, false).unwrap();
+        let opened = out
+            .lines()
+            .find(|l| l.contains("Opened the review.yml pin bumps"))
+            .unwrap();
+        assert_eq!(opened.contains(site), named, "{out}");
+        assert_eq!(
+            opened.ends_with("1 in callers that are not public, listed in the pass output"),
+            !named,
+            "{out}"
+        );
+        assert_eq!(
+            out.contains(&format!(
+                "opened, not named on the issue: (dry run on {site})"
+            )),
+            !named,
+            "{out}"
+        );
+
+        // Applied, the comment lists the public callers' PR URLs and counts
+        // the rest. The fake answers the Nth write with `https://example/N`.
+        let out = replay(&f, true).unwrap();
+        let methods = ["POST ", "PATCH ", "PUT ", "DELETE "];
+        let url = |repo: &str| {
+            let id = out
+                .lines()
+                .filter(|l| methods.iter().any(|m| l.starts_with(m)))
+                .position(|w| w == format!("POST /repos/{repo}/pulls"))
+                .unwrap_or_else(|| panic!("no PR on {repo}: {out}"));
+            format!("https://example/{}", id + 1)
+        };
+        let opened = out
+            .lines()
+            .find_map(|l| l.split_once("Opened the review.yml pin bumps: "))
+            .unwrap()
+            .1;
+        let counted = ", 1 in callers that are not public, listed in the pass output";
+        let listed: Vec<&str> = opened
+            .strip_suffix(counted)
+            .unwrap_or(opened)
+            .split(", ")
+            .collect();
+        assert_eq!(opened.ends_with(counted), !named, "{out}");
+        let mut expected = vec![url("cgwalters-forge/agent-board")];
+        if named {
+            expected.push(url(site));
+        }
+        expected.push(url("cgwalters-forge/tracker"));
+        assert_eq!(listed, expected, "{out}");
+        assert_eq!(
+            out.contains(&format!("opened, not named on the issue: {}\n", url(site))),
+            !named,
+            "{out}"
+        );
+
+        // Halts that would name it: stale pins after its bump merged, or a
+        // stray PR.
+        for (current, pull, why) in [(false, &stale, "has stale pins"), (true, &stray, "is from")] {
+            let mut f = discovery_fixture(current);
+            f["responses"][format!("/repos/{site}")]["private"] = private.clone();
+            f["responses"][&pulls] = pull.clone();
+            if !current && named {
+                // The pass uses 33 requests before the halt. Both writes must
+                // fit even when there is no spare request to check visibility.
+                for (limit, reason) in [(35, NOT_PUBLIC_HALT), (36, site)] {
+                    let mut limited = f.clone();
+                    limited["config"]["requestLimit"] = json!(limit);
+                    let (out, result) = replay_all(&limited, true);
+                    assert!(result.is_ok(), "limit {limit}: {result:?}\n{out}");
+                    assert!(out.contains(&format!("Halted: {reason}")), "{out}");
+                    assert!(
+                        out.ends_with(concat!(
+                            "POST /repos/cgwalters-forge/tracker/issues/880/labels\n",
+                            "POST /repos/cgwalters-forge/tracker/issues/880/comments\n",
+                        )),
+                        "{out}"
+                    );
+                }
+
+                // A failed visibility read leaves the site unnamed but
+                // must not stop either write. Head reads come first.
+                let mut failing = f.clone();
+                let read = &mut failing["responses"][format!("/repos/{site}")];
+                *read = json!({SEQUENCE: [read.clone(), read.clone(), {STATUS: 500}]});
+                let (out, result) = replay_all(&failing, true);
+                assert!(result.is_ok(), "{result:?}\n{out}");
+                assert!(
+                    out.contains(&format!(
+                        "cannot confirm {site} is public: GET /repos/{site}: HTTP 500"
+                    )),
+                    "{out}"
+                );
+                assert!(
+                    out.contains(&format!("Halted: {NOT_PUBLIC_HALT}.")),
+                    "{out}"
+                );
+                assert!(
+                    out.ends_with(concat!(
+                        "POST /repos/cgwalters-forge/tracker/issues/880/labels\n",
+                        "POST /repos/cgwalters-forge/tracker/issues/880/comments\n",
+                    )),
+                    "{out}"
+                );
+            }
+            let out = replay(&f, true).unwrap();
+            let halted = out
+                .lines()
+                .find(|l| l.contains("Halted:"))
+                .unwrap_or_else(|| panic!("{why}: {out}"));
+            assert_eq!(halted.contains(why), named, "{out}");
+            assert_eq!(halted.contains("github.io"), named, "{out}");
+            if !named {
+                assert!(
+                    halted.contains(&format!("Halted: {NOT_PUBLIC_HALT}.")),
+                    "{out}"
+                );
+                assert!(
+                    out.lines()
+                        .any(|l| l.starts_with("not on the issue: ") && l.contains(why)),
+                    "{out}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1966,29 +2143,75 @@ fn caller_pinned_ahead_of_the_wrappers_merge_is_current() {
             "{out}"
         );
     }
+    // Holding the pin costs the bumps no request: exactly the requests
+    // they needed before the tracking issue checked visibility still open
+    // them, and one fewer is refused.
+    let budget = |limit: u32| {
+        let mut f = f.clone();
+        f["config"]["requestLimit"] = json!(limit);
+        replay(&f, true)
+    };
+    let limit = (1..=REQUEST_LIMIT)
+        .find(|&limit| budget(limit).is_ok())
+        .expect("a callers pass within the default limit");
+    assert_eq!(
+        limit, 51,
+        "requests for the callers' bumps beside a held pin"
+    );
+    let out = budget(limit).unwrap();
+    assert!(
+        out.contains("Opened the review.yml pin bumps: https://example/"),
+        "{out}"
+    );
+    assert!(!out.contains("not named on the issue"), "{out}");
+    let error = budget(limit - 1).unwrap_err();
+    assert!(error.contains("request budget of"), "{error}");
     f["responses"][&file]["content"] = json!(base64(&workflow));
     let out = replay(&f, true).unwrap();
     assert!(
         out.contains(&format!("v0.6.4: stall ({pinned}, which diverges")),
         "{out}"
     );
-    // The public tracking issue only counts a caller that is not public, or
-    // whose visibility the inventory omits; the pass output names it.
-    for private in [json!(true), Value::Null] {
+    // The public tracking issue only counts a caller the inventory does not
+    // say is public. One that it does but the pass's read when posting does
+    // not, or that is gone by then, stalls with the generic line. The pass
+    // output names it either way.
+    let site = "/repos/cgwalters-forge/cgwalters-forge.github.io";
+    let public = f["responses"][site].clone();
+    let counted = "Halted: held pins in callers that are not public: 1, listed in the pass output.";
+    let generic = format!("Halted: {NOT_PUBLIC_HALT}.");
+    for (inventory, read, expected) in [
+        (json!(true), None, counted),
+        (Value::Null, None, counted),
+        (
+            json!(false),
+            Some(json!({"default_branch": "main", "private": true})),
+            &generic,
+        ),
+        (
+            json!(false),
+            Some(json!({"default_branch": "main"})),
+            &generic,
+        ),
+        // Discovery's head reads still find it; the read when posting does not.
+        (
+            json!(false),
+            Some(json!({SEQUENCE: [public.clone(), public.clone(), Value::Null]})),
+            &generic,
+        ),
+    ] {
         let mut f = f.clone();
-        f["responses"][OWNER_REPOS][2]["private"] = private;
+        f["responses"][OWNER_REPOS][2]["private"] = inventory;
+        if let Some(read) = read {
+            f["responses"][site] = read;
+        }
         let out = replay(&f, true).unwrap();
         assert!(
             out.contains(&format!("hold: {pinned}, which diverges")),
             "{out}"
         );
         let halted = out.lines().find(|l| l.contains("Halted:")).unwrap();
-        assert!(
-            halted.contains(
-                "Halted: held pins in callers that are not public: 1, listed in the pass output."
-            ),
-            "{out}"
-        );
+        assert!(halted.contains(expected), "{out}");
         assert!(!halted.contains("github.io"), "{halted}");
     }
 
@@ -2691,7 +2914,8 @@ fn inventories_paginate_and_never_accept_partial_coverage() {
         listed: BTreeMap::new(),
         pin_states: BTreeMap::new(),
         held: BTreeMap::new(),
-        public: BTreeSet::new(),
+        inventoried: BTreeMap::new(),
+        visibility: BTreeMap::new(),
         forkless: BTreeMap::new(),
         followed: None,
         followed_head: None,
