@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- `agent-board pass --passes-out FILE` writes the outcome of a live GitHub
+  pass that failed to a new local file as an `agent-board/passes/v1`
+  document: its run, mode, result and confirmed starts. Nothing is written
+  to the forge (agent-board#1015).
+
 - The release train's optional `unreachedWorkflows` names wrappers workflow
   files no caller runs, such as `ci.yml`. Edits to them no longer stop a
   train closing for callers following the wrappers' `main` (agent-board#1123).

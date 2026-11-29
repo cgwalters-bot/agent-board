@@ -55,7 +55,7 @@ and the [prompt and policy migration audit](#prompt-and-policy-migration-audit) 
 ## What the operator sees
 
 [The holds snapshot](pass/holds.md), [needs you](pass/needs-you.md), [today](pass/today.md),
-[pass view](pass/pass-view.md) and [epic focus](pass/epic-focus.md).
+[pass view](pass/pass-view.md), [pass outcome](pass/outcome.md) and [epic focus](pass/epic-focus.md).
 
 ## Credentials and setup
 
