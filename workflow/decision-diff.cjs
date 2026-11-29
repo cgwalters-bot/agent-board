@@ -58,10 +58,12 @@ function fail(message) {
 
 // Neither the head's build (its build scripts and proc macros run here) nor
 // a preview gets a forge token: a preview must not reach the forge even by
-// mistake, and the review sandbox runs the head's code only as data.
+// mistake, and the review sandbox runs the head's code only as data. Nor is
+// it told it runs in Actions, so a recording's failed operations print no
+// warning annotations on this job.
 function withoutTokens(env) {
   const clean = {...env};
-  for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'DISPATCH_TOKEN']) delete clean[name];
+  for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'DISPATCH_TOKEN', 'GITHUB_ACTIONS']) delete clean[name];
   return clean;
 }
 

@@ -629,7 +629,26 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             }
         }
     };
+    if std::env::var(ACTIONS_VAR).as_deref() == Ok("true") {
+        // Best-effort: a failed stderr write must not suppress the report.
+        let _ = annotate_failures(&report.failed_operations, &mut std::io::stderr());
+    }
     print_report(&report, out, args.verbose)
+}
+
+/// One Actions warning annotation per failed operation, for the run's
+/// summary (docs/pass/order.md); the exit status still counts them.
+/// Escaped as workflow command data, so a reason cannot end its
+/// annotation line.
+fn annotate_failures(reasons: &[String], err: &mut impl Write) -> Result<()> {
+    for reason in reasons {
+        let data = reason
+            .replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        writeln!(err, "::warning title=pass operation failed::{data}")?;
+    }
+    Ok(())
 }
 
 /// The pass's client, and `changes`'s (docs/pass/credentials.md#local-github-credentials).
@@ -815,6 +834,21 @@ mod next_tests {
         );
         assert!(!data.contains("::") && !data.contains("##["), "{data}");
         assert_eq!(serde_json::from_str::<Value>(data).unwrap(), receipt);
+    }
+
+    #[test]
+    fn failure_annotations_escape_command_data() {
+        let reasons = [
+            "status error: 100% gone".to_owned(),
+            "maintain error: one\r\n::error::two".to_owned(),
+        ];
+        let mut err = Vec::new();
+        annotate_failures(&reasons, &mut err).unwrap();
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "::warning title=pass operation failed::status error: 100%25 gone\n\
+             ::warning title=pass operation failed::maintain error: one%0D%0A::error::two\n"
+        );
     }
 
     #[test]

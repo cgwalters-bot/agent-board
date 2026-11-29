@@ -264,7 +264,11 @@ The result names actions, holds, incomplete reads and failures, with a nonzero
 exit for an operational failure. The GitHub pass's final failure diagnostic lists
 each counted failed operation with its reason; request, stage-share and time
 exhaustion defer unresolved work instead of counting as operation failures.
-Independent PRs may still be followed when an
+In GitHub Actions each also gets a `::warning` annotation for the run's
+summary (which shows at most ten a step; the log lists them all); the exit
+stays nonzero, so the supervisor's
+[`pass-errors`](../supervisor-requests.md#opt-in-pass-failure-recovery) check
+keeps seeing the failed run. Independent PRs may still be followed when an
 epic cannot be read. Do not schedule from an incomplete candidate set or missing
 hold facts. Re-read the chosen plan, holds and capacity before each dispatch;
 reserve its slot before sending, including when the response is ambiguous.

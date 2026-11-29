@@ -4029,6 +4029,59 @@ fn fix_bounds_repeats() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A failed operation keeps the other stages' decisions and fails the pass,
+/// in Actions with a warning annotation naming it; without the failure the
+/// same replay exits 0 and annotates nothing.
+#[test]
+fn pass_replay_operation_failure_exits_1_with_annotation() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let mut recording: Value =
+        serde_json::from_str(include_str!("../../../fixtures/pass/board-2026-10-23.json")).unwrap();
+    // Scenario edit: drop Status's field schema read, so that operation fails.
+    recording["requests"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["request"]["graphql"] != "46f31db1ff2fb063");
+    let path = std::env::temp_dir().join(format!(
+        "agent-board-failed-operation-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(&path, recording.to_string()).unwrap();
+    let replay = |recording: &std::path::Path, actions: bool| {
+        let mut cmd = command();
+        cmd.args(["pass", "--config", "fixtures/pass/config.json", "--replay"])
+            .arg(recording)
+            .current_dir(root)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_ACTIONS");
+        if actions {
+            cmd.env("GITHUB_ACTIONS", "true");
+        }
+        cmd.assert()
+    };
+    let annotation = "::warning title=pass operation failed::status error: reading the whole board: reading field schema in project cgwalters-forge/1";
+    let failed = replay(&path, true).code(1).get_output().clone();
+    let local = replay(&path, false).code(1).get_output().clone();
+    std::fs::remove_file(&path).unwrap();
+    let stdout = String::from_utf8(failed.stdout).unwrap();
+    assert!(stdout.lines().any(|l| l.starts_with("start ")), "{stdout}");
+    let stderr = String::from_utf8(failed.stderr).unwrap();
+    assert_eq!(stderr.matches("::warning ").count(), 1, "{stderr}");
+    assert!(stderr.contains(annotation), "{stderr}");
+    let stderr = String::from_utf8(local.stderr).unwrap();
+    assert!(!stderr.contains("::warning"), "{stderr}");
+    let clean = replay(
+        &std::path::Path::new(root).join("fixtures/pass/board-2026-10-23.json"),
+        true,
+    )
+    .success()
+    .get_output()
+    .clone();
+    let stderr = String::from_utf8(clean.stderr).unwrap();
+    assert!(!stderr.contains("::warning"), "{stderr}");
+}
+
 /// Opted-in promotion discovery replays token-free; an empty candidate list
 /// changes no other decisions. Invalid configuration fails before any read.
 #[test]
