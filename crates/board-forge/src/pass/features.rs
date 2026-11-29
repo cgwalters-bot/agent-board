@@ -160,6 +160,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         ("pr.rebaseRounds", Positive),
         ("pr.staleDays", Positive),
         ("pr.stalledHeadReports", Positive),
+        ("pr.stalledHeadDiagnoses", Positive),
         ("pr.mergeQueue", Present),
         ("pr.reviewTurn", Present),
         ("pr.reviewPools", Nonempty),

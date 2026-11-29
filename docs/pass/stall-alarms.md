@@ -94,7 +94,9 @@ the last ordinary round's run ended without pushing a new head. The
 diagnostic round does not count as an ordinary round. The record names the
 repository, PR, exact head, ordinary fix rounds used and their configured
 limit, the fix marker's `diagnosed` flag, any run ID already in the bot's fix
-marker, and the failed checks. `diagnosed` records that the diagnostic round
+marker, the failed checks, and `linked_issue`: the number of the one issue in
+the PR's repository that the PR closes, by a complete closing-references
+page, else null. `diagnosed` records that the diagnostic round
 was given, and is set before its dispatch, so it is not evidence that a run
 started. The failed checks are those the stop judged; for a promoted fork PR
 they may be the upstream publication's, named with an `upstream owner/repo#N: `
@@ -119,8 +121,32 @@ not reported again, and nothing records which heads were reported. The log is
 informational, not authorization to act on a PR.
 
 This only annotates the poll's output. It adds no API reads, PR writes, or
-start reservations. Repeated-review classification and agent diagnosis are
-deferred: the ordinary research job can publish to arbitrary items in the
-target repository, so it is not suitable for automated diagnosis of PR text.
-The [stalled-item diagnosis](../design.md#stalled-item-diagnosis) design proposes
-a bounded replacement.
+start reservations. Repeated-review classification is deferred.
+
+## Stalled-head diagnosis
+
+`pr.stalledHeadDiagnoses`, a pass option of at most `pr.stalledHeadReports`
+that defaults to 0 (off), implements the PR-head part of the
+[stalled-item diagnosis](../design.md#stalled-item-diagnosis) contract. After
+stage 4's last start, the pass takes the pass's receipts in order. It starts a
+diagnosis for up to that many of them, and each start counts against
+`--max-dispatch`. A receipt with a null `linked_issue` starts nothing. For the
+others, the pass reads the linked issue's comments. A receipt is skipped when
+the bot already left a comment there that starts with
+`<!-- agent-board-diagnosis: owner/repo#PULL@HEAD -->`, so each PR head is
+diagnosed at most once, and a new head is a new subject. Otherwise apply posts
+that marker comment first, then dispatches a `research` run on the issue with
+runner profile `diagnosis`. If the caller refuses the start, the pass deletes
+the marker again. If the start's outcome is unknown, the marker stays. A
+preview reads the comments and writes nothing. The pass does not read the
+issue's state, so a closed linked issue is diagnosed too. Receipts come only
+from our own space, and the stage checks that again before it writes.
+The run's brief names only the PR, its head and its round counts, never PR,
+review or check text, and it asks for one advisory comment that names an
+option from the design's fixed menu.
+
+The ordinary research job can publish to arbitrary items in the target
+repository. The option is therefore safe to enable only once the caller defines
+a `diagnosis` profile whose only outputs are one comment on the dispatched
+issue and noop. The pass acts on no PR. A `Part of` link, hold-class subjects
+and issue creation are not implemented.

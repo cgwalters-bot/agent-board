@@ -2760,6 +2760,21 @@ fn nodes<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
         .unwrap_or_default()
 }
 
+/// The one issue in `repo` that `pull` closes, from a complete closing
+/// references page; none where it closes none, several, or one elsewhere.
+/// A stalled-head receipt names it so that a diagnosis has its target.
+fn linked_issue(pull: &Value, repo: &str) -> Option<u64> {
+    if pull.pointer("/closingIssuesReferences/pageInfo/hasNextPage") != Some(&json!(false)) {
+        return None;
+    }
+    match nodes(pull, "/closingIssuesReferences/nodes") {
+        [issue] if text(issue, "/repository/nameWithOwner").eq_ignore_ascii_case(repo) => {
+            issue["number"].as_u64().filter(|n| *n > 0)
+        }
+        _ => None,
+    }
+}
+
 fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
@@ -11537,6 +11552,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 "head": head, "rounds_used": marker.ordinary_rounds(),
                 "round_limit": fix_rounds, "diagnosed": marker.diagnosed,
                 "recorded_run": marker.run, "failed_checks": failed,
+                "linked_issue": linked_issue(&pull, repo),
             }))
         } else {
             None
@@ -27270,6 +27286,47 @@ mod tests {
     }
 
     #[test]
+    fn stalled_head_receipt_links_one_issue_in_its_repository() {
+        let issue =
+            |repo: &str, number| json!({"number": number, "repository": {"nameWithOwner": repo}});
+        let upper = REPO.to_ascii_uppercase();
+        for (case, nodes, more, expected) in [
+            ("one", vec![issue(REPO, 12)], json!(false), Some(12)),
+            (
+                "case-insensitive",
+                vec![issue(&upper, 12)],
+                json!(false),
+                Some(12),
+            ),
+            ("none", vec![], json!(false), None),
+            (
+                "two",
+                vec![issue(REPO, 12), issue(REPO, 13)],
+                json!(false),
+                None,
+            ),
+            (
+                "elsewhere",
+                vec![issue("cgwalters-forge/other", 12)],
+                json!(false),
+                None,
+            ),
+            ("truncated", vec![issue(REPO, 12)], json!(true), None),
+            (
+                "completeness unknown",
+                vec![issue(REPO, 12)],
+                Value::Null,
+                None,
+            ),
+            ("zero", vec![issue(REPO, 0)], json!(false), None),
+        ] {
+            let pull = json!({"closingIssuesReferences": {"nodes": nodes,
+                "pageInfo": {"hasNextPage": more}}});
+            assert_eq!(linked_issue(&pull, REPO), expected, "{case}");
+        }
+    }
+
+    #[test]
     fn stalled_head_report_requires_a_stable_public_head() {
         let exhausted = json!({"rounds": FIX_ROUNDS, "sha": "1".repeat(40)});
         // The last round's run, which left the head as it was.
@@ -27589,7 +27646,7 @@ mod tests {
                             "kind": "fix-round-limit", "repository": REPO, "pull": 470,
                             "mode": if apply { "apply" } else { "preview" },
                             "head": HEAD, "rounds_used": FIX_ROUNDS, "round_limit": FIX_ROUNDS,
-                            "diagnosed": false, "recorded_run": null,
+                            "diagnosed": false, "recorded_run": null, "linked_issue": null,
                             "failed_checks": [{"name": "ci", "untrusted_reported_url": format!(
                                 "https://github.com/{REPO}/actions/runs/38189583254/job/114620746365"
                             )}],

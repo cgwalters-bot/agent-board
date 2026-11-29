@@ -22956,6 +22956,14 @@ fn config_table() {
             json!({"pr": {"rebaseRounds": 4}}),
             "rebaseRounds is not 0 to 3",
         ),
+        (
+            json!({"pr": {"stalledHeadDiagnoses": 1}}),
+            "stalledHeadDiagnoses is not 0 to stalledHeadReports (0)",
+        ),
+        (
+            json!({"pr": {"stalledHeadReports": 1, "stalledHeadDiagnoses": 2}}),
+            "stalledHeadDiagnoses is not 0 to stalledHeadReports (1)",
+        ),
         (json!({"pr": {"staleDays": 31}}), "staleDays is not 0 to 30"),
         (
             json!({"pr": {"fixRounds": 0}}),
