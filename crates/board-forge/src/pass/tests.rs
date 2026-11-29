@@ -22808,6 +22808,10 @@ fn config_table() {
             "pr reviewPools needs pr reviewWorkflow, the workflow it starts",
         ),
         (
+            json!({"pr": {"fixRecommendations": true}}),
+            "pr fixRecommendations needs pr stopReasons, the stop that quotes it",
+        ),
+        (
             json!({"pr": {"reviewWorkflow": "review.yml", "reviewPools": ["tier-1"]}}),
             "pr pool \"tier-1\" is not a pool name",
         ),

@@ -38,6 +38,7 @@ mod overlap_recovery;
 pub mod pace;
 mod publication;
 pub mod quiet;
+mod recommendation;
 mod recovery;
 mod recurring_blockers;
 pub mod report;
@@ -45,6 +46,7 @@ mod reviews;
 pub mod stale;
 
 pub use overlap_recovery::Seen as OverlapObservation;
+pub(crate) use recommendation::RECOMMENDS;
 pub use reviews::routed_review_workflow;
 use reviews::{ordinary_reviews, review_key, review_reserves, review_workflow};
 
@@ -677,6 +679,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "holdMissingData",
     "stopReasons",
     "reviewFailureReruns",
+    "fixRecommendations",
     "stackRecovery",
     "fixRounds",
     "stalledHeadReports",
@@ -966,6 +969,11 @@ pub struct PollPolicy {
     /// [`Self::unstall`]'s review rerun is, instead of a fix round. Off by
     /// default.
     pub review_failure_reruns: bool,
+    /// The pass's `pr.fixRecommendations` (agent-board#1189): such a stop
+    /// also quotes the run's checked structured recommendation for the pull
+    /// request and head, as advisory text that decides nothing. Needs
+    /// [`Self::stop_reasons`]. Off by default.
+    pub fix_recommendations: bool,
     /// The caller's dispatch workflow, including during previews.
     pub fix_caller_workflow: Option<String>,
     /// The pass's `pr.directionFirst` (agent-board#840): the operator's
@@ -1312,6 +1320,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub review_failure_reruns: bool,
     #[serde(default)]
+    pub fix_recommendations: bool,
+    #[serde(default)]
     pub hold_dependencies: bool,
     #[serde(default)]
     pub supervisor_holds: bool,
@@ -1468,6 +1478,10 @@ impl PrOptions {
             );
         }
         ensure!(
+            !self.fix_recommendations || self.stop_reasons,
+            "{at}fixRecommendations needs {at}stopReasons, the stop that quotes it"
+        );
+        ensure!(
             self.review_pools.is_empty() || review_workflow,
             "{at}reviewPools needs {at}reviewWorkflow, the workflow it starts"
         );
@@ -1538,6 +1552,7 @@ impl PrOptions {
             hold_missing_data,
             stop_reasons,
             review_failure_reruns,
+            fix_recommendations,
             stack_recovery,
             hold_dependencies,
             supervisor_holds,
@@ -1575,6 +1590,7 @@ impl PrOptions {
         policy.hold_missing_data = hold_missing_data;
         policy.stop_reasons = stop_reasons;
         policy.review_failure_reruns = review_failure_reruns;
+        policy.fix_recommendations = fix_recommendations;
         policy.stack_recovery = stack_recovery;
         policy.action_first = action_first;
         policy.red_checks = red_checks;
@@ -1768,6 +1784,7 @@ impl PollPolicy {
             hold_missing_data: false,
             stop_reasons: false,
             review_failure_reruns: false,
+            fix_recommendations: false,
             stack_recovery: false,
             fix_caller_workflow: None,
             direction_first: false,
@@ -4945,6 +4962,42 @@ fn fix_reason_excerpt(message: &str, bytes: usize) -> Option<String> {
     (limit > 0 && !excerpt.is_empty()).then(|| excerpt.to_owned())
 }
 
+/// What a checked fix report gave a stop to quote ([`Pass::empty_fix_reason`]).
+#[derive(Debug, Default)]
+struct RunReport {
+    /// The reason of its `noop` or `missing_data`.
+    reason: Option<String>,
+    /// Its accepted recommendation ([`PollPolicy::fix_recommendations`]).
+    advisory: Option<recommendation::Advisory>,
+}
+
+impl RunReport {
+    /// The quote, within `bytes`: the run's reason, then the recommendation
+    /// after [`recommendation::RECOMMENDS`] in at most half of them, so that
+    /// neither crowds out the other and health can strip the advice.
+    fn excerpt(self, bytes: usize) -> Option<String> {
+        let advice = self.advisory.and_then(|a| {
+            let head = format!("{}{}; ", recommendation::RECOMMENDS, a.action);
+            fix_reason_excerpt(&a.reason, (bytes / 2).saturating_sub(head.len()))
+                .map(|reason| format!("{head}{reason}"))
+        });
+        let left = bytes.saturating_sub(advice.as_ref().map_or(0, String::len));
+        let reason = self.reason.and_then(|r| fix_reason_excerpt(&r, left));
+        match (reason, advice) {
+            (None, None) => None,
+            (reason, advice) => Some(
+                format!(
+                    "{}{}",
+                    reason.unwrap_or_default(),
+                    advice.unwrap_or_default()
+                )
+                .trim_start()
+                .to_owned(),
+            ),
+        }
+    }
+}
+
 /// The step for a head the marker's run was started for, fix or continuation:
 /// wait for it, or hand a run that is over and left the head as it was to a
 /// human. Only one that succeeded gets the grace for its push to show.
@@ -6290,7 +6343,7 @@ struct Pass<'a, R, G> {
     /// The recorded run's checked reason for the empty fix this step stops,
     /// read before its first write so that [`Pass::stop`] posts it with the
     /// stop: the supervisor alone edits a posted stop, to record its bug.
-    empty_fix_message: Option<String>,
+    empty_fix_message: Option<RunReport>,
     rest: &'a R,
     graphql: &'a G,
     config: &'a Config,
@@ -7030,14 +7083,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // A supervisor's excerpt fits on its single reason line after
         // `reason`, within the same bound as the executor's reader; a plain
         // stop's has its own bound.
-        let run_reason = self.empty_fix_message.take().and_then(|message| {
+        let run_reason = self.empty_fix_message.take().and_then(|report| {
             let bytes = match cause {
                 Some(_) => crate::stop::SUPERVISOR_REASON_BYTES.saturating_sub(
                     "[empty-fix] ".len() + reason.len() + crate::stop::RUN_REPORTED.len(),
                 ),
                 None => STOP_RUN_REASON_BYTES,
             };
-            fix_reason_excerpt(&message, bytes)
+            report.excerpt(bytes)
         });
         let mut text = match (cause, run_reason) {
             (Some(cause), Some(run_reason)) => supervisor_text(
@@ -9266,8 +9319,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// attempt-scoped artifact is not available from this API, so do not
     /// attribute a run-scoped report to a rerun. Never read patches or logs.
     /// Only a public caller's report is quoted: its artifacts are already
-    /// readable by anyone who can read the pull request.
-    fn empty_fix_reason(&mut self, id: u64, run: &Value) -> Result<Option<String>> {
+    /// readable by anyone who can read the pull request. With
+    /// [`PollPolicy::fix_recommendations`] the report may also, or instead,
+    /// hold the run's one `add_comment` carrying a recommendation for pull
+    /// request `number` at `head`; one that is not is never quoted, and the
+    /// second value says why, whether or not the run's reason is.
+    fn empty_fix_reason(
+        &mut self,
+        id: u64,
+        run: &Value,
+        number: u64,
+        head: &str,
+    ) -> Result<(Option<RunReport>, Option<anyhow::Error>)> {
         let repo = self.config.dispatch_repo.clone();
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
@@ -9289,7 +9352,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             || self.remaining < PULL_SHARE_MARGIN
             || self.rest.share_left().is_some_and(|left| left < PULL_SHARE_MARGIN)
         {
-            return Ok(None);
+            return Ok((None, None));
         }
         let (list, next) = self.get_url(
             &format!("{API_ROOT}repos/{repo}/actions/runs/{id}/artifacts?name={FIX_CHECKED_OUTPUTS}&per_page=2"),
@@ -9297,7 +9360,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             true,
         )?;
         let Some([artifact]) = list["artifacts"].as_array().map(Vec::as_slice) else {
-            return Ok(None);
+            return Ok((None, None));
         };
         if next.is_some()
             || list["total_count"].as_u64() != Some(1)
@@ -9308,7 +9371,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 .as_u64()
                 .is_none_or(|size| size > FIX_REPORT_BYTES)
         {
-            return Ok(None);
+            return Ok((None, None));
         }
         let artifact = artifact["id"]
             .as_u64()
@@ -9320,11 +9383,29 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         )?;
         let bytes = crate::cost::unzip(&archive, "report.json", FIX_REPORT_BYTES)?;
         let report: Value = serde_json::from_slice(&bytes).context("decode checked fix report")?;
-        let Some([item]) = report["items"].as_array().map(Vec::as_slice) else {
-            return Ok(None);
-        };
-        if report["ok"] != true || report.get("patch") != Some(&Value::Null) {
-            return Ok(None);
+        // One reason, or with `fix_recommendations` one recommendation
+        // comment, or the fix profile's pair of them; nothing else.
+        let mut reasons = vec![];
+        let mut comments = vec![];
+        for item in report["items"].as_array().into_iter().flatten() {
+            match item["type"].as_str() {
+                Some("noop") => reasons.push(&item["message"]),
+                Some("missing_data") if self.config.policy.stop_reasons => {
+                    reasons.push(&item["reason"])
+                }
+                Some("add_comment") if self.config.policy.fix_recommendations => {
+                    comments.push(&item["body"])
+                }
+                _ => return Ok((None, None)),
+            }
+        }
+        if reasons.len() > 1
+            || comments.len() > 1
+            || reasons.len() + comments.len() == 0
+            || report["ok"] != true
+            || report.get("patch") != Some(&Value::Null)
+        {
+            return Ok((None, None));
         }
         // A rerun started since the run was read may have replaced the
         // artifact; quote only what the unchanged first attempt left.
@@ -9337,14 +9418,29 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             || now["run_attempt"].as_u64() != Some(1)
             || now["updated_at"] != run["updated_at"]
         {
-            return Ok(None);
+            return Ok((None, None));
         }
-        Ok(match item["type"].as_str() {
-            Some("noop") => item["message"].as_str(),
-            Some("missing_data") if self.config.policy.stop_reasons => item["reason"].as_str(),
-            _ => None,
-        }
-        .map(str::to_owned))
+        let reason = reasons
+            .first()
+            .and_then(|reason| reason.as_str())
+            .map(str::to_owned);
+        // The check confines the comment to the run's fixed item; the block
+        // must still name this pull request and head. A refused one leaves
+        // the run's reason to quote.
+        let (advisory, refused) = match comments.first() {
+            None => (None, None),
+            Some(body) => match body
+                .as_str()
+                .context("recommendation comment has no body")
+                .and_then(|body| recommendation::advisory(body, number, head))
+            {
+                Ok(advisory) => (Some(advisory), None),
+                Err(error) => (None, Some(error)),
+            },
+        };
+        let report =
+            (reason.is_some() || advisory.is_some()).then_some(RunReport { reason, advisory });
+        Ok((report, refused))
     }
 
     /// Two bounded fresh reads, only for an unchanged head's recorded failed
@@ -11213,13 +11309,17 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // the poll never rewrites a stop the supervisor may have linked.
         self.empty_fix_message = None;
         let mut evidence_error = None;
+        let mut recommendation_refused = None;
         if writing
             && (supervisor_empty_fix || quoted_stop)
             && marker.sha.as_deref() == Some(head)
             && let (Some(id), Some(run)) = (marker.run, &fix_run)
         {
-            match self.empty_fix_reason(id, run) {
-                Ok(message) => self.empty_fix_message = message,
+            match self.empty_fix_reason(id, run, number, head) {
+                Ok((report, refused)) => {
+                    self.empty_fix_message = report;
+                    recommendation_refused = refused;
+                }
                 Err(error) => evidence_error = Some(error),
             }
         }
@@ -11550,6 +11650,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let mut done = done.map(|d| format!(" -> {d}")).unwrap_or_default();
         if let Some(error) = evidence_error.filter(|_| ran) {
             done.push_str(&format!("; run reason not added: {error:#}"));
+        }
+        if let Some(error) = recommendation_refused.filter(|_| ran) {
+            done.push_str(&format!("; recommendation not added: {error:#}"));
         }
         // Give a log consumer an exact head and run to investigate without
         // parsing stop prose. This neither reads evidence nor reserves work.
@@ -24582,7 +24685,157 @@ mod tests {
         let download = format!("{API_ROOT}repos/{caller}/actions/artifacts/80/zip");
         let protected = "The site workflow and gitignore are protected. PR body has a patch.";
         let main = "Main has a moved tag and a garbage-collected builder digest.";
+        // tracker#1898's format, in a checked `add_comment` of the run.
+        let comment = |pr: u64, head: &str, banner: &str, blocks: usize| {
+            let block = json!({"schema":recommendation::RECOMMENDATION_SCHEMA,"pr":pr,"head":head,
+                "action":"narrow_text","reason":"The PR description claims work this patch no longer does.","detail":{}});
+            let block = format!("```agent-board-recommendation\n{block}\n```\n");
+            json!({"type":"add_comment","body":format!("{banner}Not fixed.\n\n{}", block.repeat(blocks))})
+        };
+        let banner = format!("{}\n\n", recommendation::BANNER);
+        let recommend = |pr: u64, head: &str, blocks: usize| comment(pr, head, &banner, blocks);
+        // The fix profile's report without a push: the reasoned `noop` the
+        // runner requires, and the recommendation.
+        let pair = |recommendation: Value| json!([{"type":"noop","message":main}, recommendation]);
+        let advice = "(unverified): Recommends (advisory): narrow_text; The PR description";
+        let both = Some(
+            "garbage-collected builder digest&#46; Recommends (advisory): narrow_text; The PR description",
+        );
+        let reason = Some("moved tag and a garbage-collected builder digest");
         for (case, enabled, human_hold, attempt, report, expected) in [
+            // `fixRecommendations` (#1189): only the exact run's checked
+            // recommendation for this pull request and head, as advisory text.
+            (
+                "stopReasons: fixRecommendations, the fix profile's report",
+                false,
+                false,
+                1,
+                pair(recommend(470, HEAD, 1)),
+                both,
+            ),
+            (
+                "stopReasons: fixRecommendations, beside missing data",
+                false,
+                false,
+                1,
+                json!([recommend(470, HEAD, 1), {"type":"missing_data","reason":main}]),
+                both,
+            ),
+            // Neither crowds out the other.
+            (
+                "stopReasons: fixRecommendations, beside a long reason",
+                false,
+                false,
+                1,
+                json!([{"type":"noop","message":"word ".repeat(STOP_RUN_REASON_BYTES)}, recommend(470, HEAD, 1)]),
+                Some("… Recommends (advisory): narrow_text; The PR description"),
+            ),
+            (
+                "stopReasons: fixRecommendations, a recommendation alone",
+                false,
+                false,
+                1,
+                recommend(470, HEAD, 1),
+                Some(advice),
+            ),
+            (
+                "stopReasons: fixRecommendations, alone with supervisor holds",
+                true,
+                false,
+                1,
+                recommend(470, HEAD, 1),
+                Some(advice),
+            ),
+            (
+                "stopReasons: fixRecommendations, with supervisor holds",
+                true,
+                false,
+                1,
+                pair(recommend(470, HEAD, 1)),
+                both,
+            ),
+            (
+                "stopReasons: a recommendation without fixRecommendations",
+                false,
+                false,
+                1,
+                pair(recommend(470, HEAD, 1)),
+                None,
+            ),
+            // A refused recommendation leaves the run's reason quoted.
+            (
+                "stopReasons: fixRecommendations, refused for a stale head",
+                false,
+                false,
+                1,
+                pair(recommend(470, &"a".repeat(40), 1)),
+                reason,
+            ),
+            (
+                "stopReasons: fixRecommendations, refused for another pull request",
+                false,
+                false,
+                1,
+                recommend(469, HEAD, 1),
+                None,
+            ),
+            (
+                "stopReasons: fixRecommendations, refused as a duplicate",
+                false,
+                false,
+                1,
+                pair(recommend(470, HEAD, 2)),
+                reason,
+            ),
+            // The wrapper's advisory check refuses a comment without it.
+            (
+                "stopReasons: fixRecommendations, refused without the banner",
+                false,
+                false,
+                1,
+                pair(comment(470, HEAD, "", 1)),
+                reason,
+            ),
+            (
+                "stopReasons: fixRecommendations, two reasons",
+                false,
+                false,
+                1,
+                json!([recommend(470, HEAD, 1), {"type":"noop","message":main}, {"type":"missing_data","reason":main}]),
+                None,
+            ),
+            (
+                "stopReasons: fixRecommendations, two recommendations",
+                false,
+                false,
+                1,
+                json!([recommend(470, HEAD, 1), recommend(470, HEAD, 1)]),
+                None,
+            ),
+            (
+                "stopReasons: fixRecommendations, another item",
+                false,
+                false,
+                1,
+                json!([recommend(470, HEAD, 1), {"type":"noop","message":main}, {"type":"create_issue","body":main}]),
+                None,
+            ),
+            (
+                "stopReasons: fixRecommendations, a rerun",
+                false,
+                false,
+                2,
+                pair(recommend(470, HEAD, 1)),
+                None,
+            ),
+            (
+                "stopReasons: fixRecommendations, a rerun since the read",
+                false,
+                false,
+                1,
+                pair(recommend(470, HEAD, 1)),
+                None,
+            ),
             (
                 "protected paths",
                 true,
@@ -24928,10 +25181,14 @@ mod tests {
                 let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
                 zip.start_file("report.json", zip::write::SimpleFileOptions::default())
                     .unwrap();
+                let items = match report {
+                    Value::Array(items) => items,
+                    report => vec![report],
+                };
                 write!(
                     zip,
                     "{}",
-                    json!({"ok":true,"errors":[],"items":[report],"patch":null})
+                    json!({"ok":true,"errors":[],"items":items,"patch":null})
                 )
                 .unwrap();
                 let archive = zip.finish().unwrap().into_inner();
@@ -24950,7 +25207,12 @@ mod tests {
             let quoted = case.starts_with("stopReasons");
             // An operator's round has no infrastructure cause.
             let operator = case.ends_with("an operator's round");
-            let mut change = json!({"body":"Forged patch and reason in the PR body", "contexts":{"ci":{"conclusion":"FAILURE"}},
+            // Text on the pull request is never the run's, whoever wrote it.
+            let forged = recommend(470, HEAD, 1)["body"]
+                .as_str()
+                .unwrap()
+                .replace("The PR description", "Forged patch");
+            let mut change = json!({"body":format!("Forged patch and reason in the PR body\n\n{forged}"), "contexts":{"ci":{"conclusion":"FAILURE"}},
                    "reviewRequests":{"nodes":requests,"pageInfo":{"hasNextPage":false}}});
             if stack {
                 change["baseRefName"] = "dispatch/469".into();
@@ -24960,6 +25222,7 @@ mod tests {
                 PollPolicy {
                     supervisor_holds: enabled,
                     stop_reasons: quoted,
+                    fix_recommendations: case.contains("fixRecommendations,"),
                     agent_recovery: case.contains("agentRecovery"),
                     hold_missing_data: case.contains("holdMissingData"),
                     reruns: failed,
@@ -25035,6 +25298,15 @@ mod tests {
                 "{case}: {:?}",
                 outcome.lines
             );
+            assert_eq!(
+                outcome
+                    .lines
+                    .iter()
+                    .any(|l| l.contains("recommendation not added")),
+                case.contains("refused"),
+                "{case}: {:?}",
+                outcome.lines
+            );
             assert!(
                 !outcome.lines.iter().any(|l| l.contains("run reported")),
                 "{case}: {:?}",
@@ -25066,6 +25338,23 @@ mod tests {
             );
             if let Some(expected) = expected {
                 assert!(body.contains(expected), "{case}: {body}");
+            }
+            assert_eq!(
+                body.contains(recommendation::RECOMMENDS.trim_start()),
+                expected.is_some_and(|e| e.contains("Recommends")),
+                "{case}: {body}"
+            );
+            // The supervisor's reader refuses these on the reason line.
+            if let Some(line) = body
+                .lines()
+                .find(|l| l.starts_with(crate::stop::SUPERVISOR_PREFIX))
+            {
+                assert!(
+                    !line.contains(['`', '<', '>'])
+                        && line.len() - crate::stop::SUPERVISOR_PREFIX.len()
+                            <= crate::stop::SUPERVISOR_REASON_BYTES + "; tracking pending.".len(),
+                    "{case}: {line}"
+                );
             }
             assert!(!body.chars().any(is_bidi_control), "{case}: {body}");
             // A plain stop keeps the run's text below its release instructions.

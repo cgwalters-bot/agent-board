@@ -182,6 +182,44 @@ as well. Typed out-of-scope waits and lost-claim recovery remain open in #1119.
 Deployment requires tracker `.github/pass.json` key `pr.reviewFailureReruns` set
 to `true`; no caller configuration is changed here.
 
+### Fix recommendations (#1189)
+
+The concrete failure prevented is a stop that cannot say what a blocked fix
+run thinks should happen next, as with the recurring metadata blockers of
+agentic-job#4302 and #4399. `pr.fixRecommendations: true` (with
+`pr.stopReasons`, which the pass requires) enables it; it is off by default
+and report-only.
+
+tracker#1898's fix profile writes one `add_comment` that starts with the line
+`Fix run report:` and a blank line and holds one `agent-board-recommendation`
+block (schema `agent-board/recommendation/v1`: `pr`, `head`, one `action` of
+`narrow_text`, `split`, `close_superseded`, `rebase`, `needs_permission` or
+`operator_question`, a `reason` and a `detail` object), beside the reasoned
+`noop` or `missing_data` the runner requires of a run that pushes nothing. The
+poll takes it only from the checked report it already reads for
+[stop reasons](#stop-reasons-1119), so it is bound to the first attempt of the
+exact completed run the bot's marker names, never to a comment on the pull
+request: the bot's login is no provenance. That report may hold one reason,
+one such comment, or one of each, and nothing else. The comment is accepted
+only with the banner, which the wrapper's advisory check also requires, for
+that pull request and the head the run left unchanged, with exactly one block,
+known fields and a reason of at most 500 bytes; anything else is logged as
+`recommendation not added` and not quoted, while the run's reason still is. A
+valid one is quoted in the stop's one post after the run's reason as a bounded,
+unverified excerpt, `Recommends (advisory): <action>; <reason>`, in at most
+half of the excerpt's bound; the stop marker keeps it from being processed
+again, and supervisor health leaves it out of the stop's signature. `detail` is
+not quoted. A recommendation left beside a push is not read, since that head is
+new. It authorizes nothing: no rewrite, split, close, rebase, bounds change or
+operator question follows from it; later slices must separately establish and
+check any such action.
+
+Tracker's pinned `cgwalters-forge/actions` wrapper already passes
+`fix-comment` to the fix runs it allows to comment; other runs record the
+blocker in their report alone, and there is no recommendation to read.
+Deployment needs tracker `.github/pass.json` key `pr.fixRecommendations` set
+to `true`.
+
 ### Declared PR dependencies (first slice of #936)
 
 The concrete failure prevented is spending review and recovery rounds on a head

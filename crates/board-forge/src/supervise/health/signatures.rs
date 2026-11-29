@@ -388,16 +388,7 @@ impl Collector<'_> {
                     if at <= self.now && (at >= self.now - DAY || supervised) {
                         let reason = comment["body"]
                             .as_str()
-                            .and_then(|b| b.lines().nth(1))
-                            .and_then(|b| {
-                                b.strip_prefix("The poll stopped following this pull request: ")
-                                    .and_then(|b| b.split_once(". It is labelled"))
-                                    .or_else(|| {
-                                        b.strip_prefix(crate::stop::SUPERVISOR_PREFIX)
-                                            .and_then(|b| b.rsplit_once("; tracking "))
-                                    })
-                            })
-                            .map(|(r, _)| r)
+                            .and_then(stop_reason)
                             .context("poll stop reason")?;
                         events.push(if supervised {
                             json!({"kind": "needs-supervisor", "text": reason, "url": pull["url"], "at":iso(self.now), "first_at":comment["created_at"]})
@@ -458,6 +449,30 @@ impl Collector<'_> {
         }
         grouped(events, self.s.limits.max_items)
     }
+}
+
+/// The reason line of a poll stop's `body`, its marker on the first line.
+/// A run's recommendation varies between otherwise identical stops, so it is
+/// left out of the signature; only the run's excerpt can hold one.
+fn stop_reason(body: &str) -> Option<&str> {
+    let line = body.lines().nth(1)?;
+    let (reason, _) = line
+        .strip_prefix("The poll stopped following this pull request: ")
+        .and_then(|b| b.split_once(". It is labelled"))
+        .or_else(|| {
+            line.strip_prefix(crate::stop::SUPERVISOR_PREFIX)
+                .and_then(|b| b.rsplit_once("; tracking "))
+        })?;
+    let Some(at) = reason.find(crate::stop::RUN_REPORTED) else {
+        return Some(reason);
+    };
+    // Its trailing space also starts a recommendation quoted alone.
+    let from = at + crate::stop::RUN_REPORTED.len() - 1;
+    Some(
+        reason[from..]
+            .find(crate::poll::RECOMMENDS)
+            .map_or(reason, |end| reason[..from + end].trim_end()),
+    )
 }
 
 /// Keep stage identity outside normalization (stage 2 is not stage 3). Include
@@ -889,6 +904,47 @@ mod tests {
             } else {
                 assert!(result.is_err());
             }
+        }
+    }
+
+    #[test]
+    fn stop_signatures_leave_out_a_run_recommendation() {
+        let held = "[empty-fix] no change; run reported (unverified): Main is red&#46;";
+        let advice = format!(
+            "{}narrow_text; The PR description claims too much&#46;",
+            crate::poll::RECOMMENDS
+        );
+        let supervised = |reason: &str| {
+            format!(
+                "<!-- m -->\n{}{reason}; tracking pending.",
+                crate::stop::SUPERVISOR_PREFIX
+            )
+        };
+        let typed = "[empty-fix] no change Recommends (advisory): x";
+        for (case, body, expected) in [
+            ("a supervised stop", supervised(held), Some(held)),
+            (
+                "a supervised stop with a recommendation",
+                supervised(&format!("{held}{advice}")),
+                Some(held),
+            ),
+            (
+                "a recommendation alone",
+                supervised(&format!(
+                    "[empty-fix] no change; run reported (unverified):{advice}"
+                )),
+                Some("[empty-fix] no change; run reported (unverified):"),
+            ),
+            // Only the run's excerpt is cut, never the poll's own reason.
+            ("no run excerpt", supervised(typed), Some(typed)),
+            (
+                "a plain stop",
+                "<!-- m -->\nThe poll stopped following this pull request: fix round 1 is blocked. It is labelled `x`.".into(),
+                Some("fix round 1 is blocked"),
+            ),
+            ("no stop", "<!-- m -->\nSomething else.".into(), None),
+        ] {
+            assert_eq!(stop_reason(&body), expected, "{case}");
         }
     }
 }
