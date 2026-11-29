@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- `poll --dry-run --replay FILE` previews a pass replay fixture without a
+  token, and `fixtures/poll/overlap-cap/` gives the standalone poll and
+  `pass --pull` one offline input for the open PR cap's overlap decision
+  (agent-board#1196).
+
 - The pass's new `trackingRepo` (`dispatchRepo` unless set) names the host
   for tracking issues and `midstream` direction staged when a fork has no
   issues. Dispatch can move within the same owner while tracking receipts

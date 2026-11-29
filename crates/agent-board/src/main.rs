@@ -1283,6 +1283,10 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 cli.repo.is_none(),
                 "poll takes --follow and --watch, not --repo"
             );
+            ensure!(
+                args.replay.is_none() || (cli.owner.is_none() && cli.project.is_none()),
+                "poll --replay reads no live board; use --snapshot"
+            );
             poll::run(args, || {
                 // Every repository on the board, upstream included, is watched.
                 if cli.snapshot.is_none() && cli.owner.is_none() && cli.project.is_none() {

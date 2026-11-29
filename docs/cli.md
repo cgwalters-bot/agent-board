@@ -797,6 +797,7 @@ Options:
 - `--dispatch-workflow <FILE>`: Workflow file in --dispatch-repo that --apply starts fix runs with
 - `--review-workflow <FILE>`: Workflow file of the review job in each --follow repository. Its reviews of a head count as the verdict only with this, and only from a run of it on pull_request_target for that head of a --bot dispatch pull request from its fork into a public repository; without it only --operator's count
 - `--fix-pool <POOL>`: The workflow's `pool` input for each fix round in turn. Repeatable; none leaves its default
+- `--replay <FILE>`: With --dry-run, read a pass replay fixture (`pass --record`) at its clock instead of the forge; needs no token. A read it did not record fails the pull request or repository, or leaves the pull request to the operator, naming the read; any write fails
 
 ## agent-board pass
 

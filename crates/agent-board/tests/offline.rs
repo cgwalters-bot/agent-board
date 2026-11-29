@@ -4769,3 +4769,172 @@ fn changes_replay_lists_the_recorded_diff_without_credentials() {
     );
     std::fs::remove_dir_all(&state).unwrap();
 }
+
+/// tracker#1850 could not compare the cap decision offline (agent-board#1196):
+/// the central pass and the standalone poll's generated single-repository
+/// configuration preview one synthetic fixture, documented in docs/poll.md.
+#[test]
+fn overlap_cap_decides_alike_in_pass_and_standalone_replay() {
+    const DIR: &str = "fixtures/poll/overlap-cap";
+    const WAIT: &str =
+        "wait: open-pr-cap: land cgwalters-forge/agentic-job#101 first; overlapping paths";
+    const FIX: &str = "fix: check ci failed";
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let dir = std::env::temp_dir().join(format!("agent-board-overlap-cap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let replay = format!("{DIR}/replay.json");
+    let bounds = format!("{DIR}/fix.toml");
+    // The same configuration without openPrCap, or following a repository
+    // the fixture did not record.
+    let edited = |file: &str, edit: &dyn Fn(&mut Value)| {
+        let mut value: Value =
+            serde_json::from_str(&std::fs::read_to_string(format!("{root}/{DIR}/{file}")).unwrap())
+                .unwrap();
+        edit(&mut value);
+        let path = dir.join(format!(
+            "{}-{file}",
+            value["follow"][0].as_str().unwrap().replace('/', "-")
+        ));
+        let path = path.with_extension(if value.get("openPrCap").is_some() {
+            "json"
+        } else {
+            "nocap.json"
+        });
+        std::fs::write(&path, value.to_string()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let nocap = |value: &mut Value| {
+        value.as_object_mut().unwrap().remove("openPrCap");
+    };
+    let elsewhere =
+        |value: &mut Value| value["follow"] = serde_json::json!(["cgwalters-forge/other"]);
+    let poll = |config: String| vec!["poll".into(), "--dry-run".into(), "--config".into(), config];
+    let pass = |config: String, number: u64| {
+        let pull = format!("cgwalters-forge/agentic-job#{number}");
+        vec![
+            "pass".into(),
+            "--config".into(),
+            config,
+            "--pull".into(),
+            pull,
+        ]
+    };
+    let standalone = format!("{DIR}/agent-board.json");
+    let central = format!("{DIR}/pass.json");
+    // The pass's form of the same settings: its `pr` holds the rest.
+    let read = |path: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(format!("{root}/{path}")).unwrap()).unwrap()
+    };
+    let mut flat = read(&central);
+    let pr = flat.as_object_mut().unwrap().remove("pr").unwrap();
+    flat.as_object_mut()
+        .unwrap()
+        .extend(pr.as_object().unwrap().clone());
+    assert_eq!(flat, read(&standalone));
+    for (case, args, expected) in [
+        (
+            "standalone",
+            poll(standalone.clone()),
+            vec![(101, FIX), (111, WAIT), (112, FIX)],
+        ),
+        (
+            "standalone without cap",
+            poll(edited("agent-board.json", &nocap)),
+            vec![(101, FIX), (111, FIX), (112, FIX)],
+        ),
+        (
+            "central overlap",
+            pass(central.clone(), 111),
+            vec![(111, WAIT)],
+        ),
+        (
+            "central disjoint",
+            pass(central.clone(), 112),
+            vec![(112, FIX)],
+        ),
+        (
+            "central without cap",
+            pass(edited("pass.json", &nocap), 111),
+            vec![(111, FIX)],
+        ),
+    ] {
+        let output = command()
+            .args(&args)
+            .args(["--fix-bounds", &bounds, "--replay", &replay])
+            .current_dir(root)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("DISPATCH_TOKEN")
+            // A network fallback, gh included, fails rather than reads.
+            .env("PATH", "")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{case}: {stdout}{stderr}");
+        // Some unrecorded reads only leave a PR to the operator.
+        let all = format!("{stdout}{stderr}");
+        assert!(
+            !all.contains("error") && !all.contains("did not record"),
+            "{case}: {all}"
+        );
+        for (number, decision) in expected {
+            let line = stdout
+                .lines()
+                .find(|l| l.contains(&format!("cgwalters-forge/agentic-job#{number} ")))
+                .unwrap_or_else(|| panic!("{case}: no #{number} in {stdout}"));
+            assert!(line.contains(&format!(" {decision}")), "{case}: {line}");
+        }
+        // The poll decides every followed PR: the nine parked ones skip.
+        if args[0] == "poll" {
+            assert_eq!(
+                stdout.matches("skip: labelled needs-human").count(),
+                9,
+                "{case}: {stdout}"
+            );
+        }
+    }
+    // An unrecorded read fails the repository, and the command.
+    let output = command()
+        .args(poll(edited("agent-board.json", &elsewhere)))
+        .args(["--replay", &replay])
+        .current_dir(root)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env("PATH", "")
+        .assert()
+        .code(1)
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("the replay did not record"), "{stdout}");
+    // A replay is a dry run alone, reads no live board and keeps no state.
+    for (refused, diagnostic) in [
+        (vec!["--apply"], "cannot be used with '--apply'"),
+        (
+            vec!["--dry-run", "--owner", "example", "--project", "1"],
+            "reads no live board",
+        ),
+        (vec![], "--dry-run"),
+        (
+            vec!["--dry-run", "--state", "state.json"],
+            "cannot be used with '--state <FILE>'",
+        ),
+    ] {
+        let output = command()
+            .args(["poll", "--config", &standalone, "--replay", &replay])
+            .args(&refused)
+            .current_dir(root)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .assert()
+            .code(1)
+            .get_output()
+            .clone();
+        assert!(output.stdout.is_empty(), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(diagnostic), "{refused:?}: {stderr}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

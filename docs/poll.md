@@ -723,6 +723,37 @@ more than 1000 open PRs, or a malformed list, is an error rather than a walk. It
 not schedule issues or hold implements, which only the pass starts, and no
 summary prints the counts.
 
+`poll --dry-run --replay FILE` previews a pass replay fixture at its clock, as
+`pass --replay` does, with no token: a read the fixture did not record fails or
+leaves the pull request to the operator, naming the read, and it keeps no
+`--state`. The fixture in `fixtures/poll/overlap-cap/` holds the
+cap decision to one input for both previews (agent-board#1196). Its
+`agent-board.json` is `just maintain-shadow-config .github/pass.json
+cgwalters-forge/agentic-job` at tracker `de0834ea140e43620f72b45498daf002f92448f1`
+(`openPrCap: 12`); `pass.json` is the same settings in the pass's form, and
+`fix.toml` is tracker's `.github/agentic-job/fix.toml` at that revision. The
+repository has 12 open bot PRs with complete file lists: #101 with a failed
+check, nine parked by `needs-human`, #111 sharing #101's only path and #112
+disjoint, both with a failed check in its second attempt. Both previews wait
+#111 behind #101 for overlapping paths and fix #112; without `openPrCap` both
+fix #111. Rerun it with `cargo test -p agent-board --test offline
+overlap_cap`, or by hand from the checkout:
+
+```sh
+d=fixtures/poll/overlap-cap
+agent-board poll --dry-run --config $d/agent-board.json --fix-bounds $d/fix.toml --replay $d/replay.json
+agent-board pass --config $d/pass.json --fix-bounds $d/fix.toml --replay $d/replay.json --pull 'cgwalters-forge/agentic-job#111'
+```
+
+The fixture is synthetic, its answers written for each read the previews asked
+for, so it shows that the two configuration paths decide alike on these answers,
+not that live GitHub answers so. `pass --pull` decides one PR and reads the
+cap's census and #101's paths over REST, where the poll reads every PR over
+GraphQL; the whole pass's PR stage is not exercised. Nor does it show anything
+about tracker's later
+configuration, other caps, merge-ready or conflicting heads, or the merge-queue
+wait. A read added on either path fails the test until the fixture answers it.
+
 `maintainers` is a top-level list in `agent-board.json` (`pr.maintainers` in
 `pass.json`). It prevents the central poll from competing with a repository's
 own PR maintainer. Entries must be exact `OWNER/REPO` names (no globs or

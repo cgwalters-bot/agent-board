@@ -49,6 +49,14 @@ pub struct Poll {
     /// The workflow's `pool` input for each fix round in turn. Repeatable; none leaves its default.
     #[arg(long, value_name = "POOL")]
     pub fix_pool: Vec<String>,
+    /// With --dry-run, read a pass replay fixture (`pass --record`) at its clock instead of the forge; needs no token. A read it did not record fails the pull request or repository, or leaves the pull request to the operator, naming the read; any write fails.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "dry_run",
+        conflicts_with_all = ["apply", "state"]
+    )]
+    pub replay: Option<PathBuf>,
 }
 
 fn configured(
@@ -117,7 +125,14 @@ pub fn run(
         .map(crate::config::read)
         .transpose()?;
     let pools = args.pools.as_deref().map(read).transpose()?;
-    let now = time::OffsetDateTime::now_utc();
+    let replay = args
+        .replay
+        .as_deref()
+        .map(|path| board_forge::pass::Replay::from_json(&read(path)?))
+        .transpose()?;
+    let now = replay
+        .as_ref()
+        .map_or_else(time::OffsetDateTime::now_utc, |replay| replay.now);
     let (effective, mut policy) = configured(args, value.as_ref(), pools.as_ref(), now)?;
     policy.fix_bounds = FixBoundsSet::read(&args.fix_bounds)?;
     let args = &effective;
@@ -162,32 +177,36 @@ pub fn run(
                 .map(|item| item.identity.repository.clone()),
         );
     }
-    let client = board_forge::github::Client::from_env()?;
-    // Editable/stale Run text must not suppress the existing PR poll's duties.
-    let preview_error = status_preview(
-        &client,
-        snapshot.as_ref(),
-        value.as_ref(),
-        &config.operator,
-        &mut std::io::stderr().lock(),
-    );
-    let dispatcher = board_forge::github::Client::from_var("DISPATCH_TOKEN");
-    let apply = args.apply.then(|| poll::Apply {
-        dispatcher: dispatcher.as_ref().unwrap_or(&client),
-        workflow: args.dispatch_workflow.clone().unwrap_or_default(),
-        pools: args.fix_pool.clone(),
-        git_ref: None,
-    });
-    let outcome = poll::run(
-        &client,
-        &client,
-        &config,
-        state,
-        &watch,
-        &args.follow,
-        apply,
-        now,
-    )?;
+    let inputs = (snapshot.as_ref(), value.as_ref());
+    let (outcome, preview_error) = match &replay {
+        // No client or credential variable: only the fixture, which is read-only.
+        Some(replay) => decide(
+            replay,
+            None,
+            &config,
+            inputs,
+            (state, &watch, &args.follow),
+            now,
+        )?,
+        None => {
+            let client = board_forge::github::Client::from_env()?;
+            let dispatcher = board_forge::github::Client::from_var("DISPATCH_TOKEN");
+            let apply = args.apply.then(|| poll::Apply {
+                dispatcher: dispatcher.as_ref().unwrap_or(&client),
+                workflow: args.dispatch_workflow.clone().unwrap_or_default(),
+                pools: args.fix_pool.clone(),
+                git_ref: None,
+            });
+            decide(
+                &client,
+                apply,
+                &config,
+                inputs,
+                (state, &watch, &args.follow),
+                now,
+            )?
+        }
+    };
     if let Some(path) = &args.state {
         std::fs::write(path, serde_json::to_vec(&outcome.state.to_json())?)
             .with_context(|| format!("write {}", path.display()))?;
@@ -220,6 +239,28 @@ pub fn run(
         preview_error.unwrap_or_default()
     );
     Ok(())
+}
+
+/// The status preview, then the poll itself, through `client`: the forge or
+/// a replay fixture.
+fn decide<C: poll::Rest + board_forge::github::Transport>(
+    client: &C,
+    apply: Option<poll::Apply<'_, C>>,
+    config: &poll::Config,
+    (snapshot, value): (Option<&board_core::Snapshot>, Option<&serde_json::Value>),
+    (state, watch, follow): (State, &[String], &[String]),
+    now: time::OffsetDateTime,
+) -> Result<(poll::Outcome, Option<String>)> {
+    // Editable/stale Run text must not suppress the existing PR poll's duties.
+    let preview_error = status_preview(
+        client,
+        snapshot,
+        value,
+        &config.operator,
+        &mut std::io::stderr().lock(),
+    );
+    let outcome = poll::run(client, client, config, state, watch, follow, apply, now)?;
+    Ok((outcome, preview_error))
 }
 
 /// Diagnostics and receipts share stdout; only receipt data may emit the delimiter.
