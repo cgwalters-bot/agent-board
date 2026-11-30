@@ -138,6 +138,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stopRepeatedEmpty",
     "landableFirst",
     "stopLapses",
+    "fixRecommendations",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -345,6 +346,10 @@ pub struct PollPolicy {
     /// so that the PR is followed again ([`Pass::stop_lapse`]). 0 (the
     /// default) keeps every such stop.
     pub stop_lapses: usize,
+    /// `fixRecommendations` (agent-board#1189): a bot PR's decision line
+    /// reports the recommendation its recorded fix run left for the head
+    /// ([`super::recommendations`]). Report only; off by default.
+    pub fix_recommendations: bool,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -858,6 +863,8 @@ pub struct PrOptions {
     pub landable_first: bool,
     #[serde(default)]
     pub stop_lapses: usize,
+    #[serde(default)]
+    pub fix_recommendations: bool,
 }
 
 // holds/v1 hashes the pass config's Debug representation. Preserve the
@@ -916,6 +923,8 @@ impl std::fmt::Debug for PrOptions {
         if self.stop_lapses > 0 {
             options.field("stop_lapses", &self.stop_lapses);
         }
+        // fix_recommendations only adds to a decision line, so it is left
+        // out: turning it on decides nothing differently.
         options.finish()
     }
 }
@@ -1127,6 +1136,7 @@ impl PrOptions {
             stop_repeated_empty,
             landable_first,
             stop_lapses,
+            fix_recommendations,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1168,6 +1178,7 @@ impl PrOptions {
         policy.stop_repeated_empty = stop_repeated_empty;
         policy.landable_first = landable_first;
         policy.stop_lapses = stop_lapses;
+        policy.fix_recommendations = fix_recommendations;
     }
 }
 
@@ -1341,6 +1352,7 @@ impl PollPolicy {
             stop_repeated_empty: false,
             landable_first: false,
             stop_lapses: 0,
+            fix_recommendations: false,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,

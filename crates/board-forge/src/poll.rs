@@ -40,6 +40,7 @@ mod overlap_recovery;
 pub mod pace;
 mod publication;
 pub mod quiet;
+mod recommendations;
 mod recovery;
 mod recurring_blockers;
 pub mod report;

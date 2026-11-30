@@ -734,7 +734,13 @@ pub(super) fn review_title(pull: &Value) -> String {
 /// and its last update. A rerun moves the start, so an earlier attempt's review
 /// stops counting.
 pub(super) fn within(review: &Value, run: &Value) -> bool {
-    let submitted = timestamp(review["submittedAt"].as_str());
+    ran_during(review["submittedAt"].as_str(), run)
+}
+
+/// Whether `at` is while `run`'s latest attempt ran; never for a time
+/// either side lacks.
+pub(super) fn ran_during(at: Option<&str>, run: &Value) -> bool {
+    let submitted = timestamp(at);
     let (Some(from), Some(to)) = (
         timestamp(run["run_started_at"].as_str()),
         timestamp(run["updated_at"].as_str()),

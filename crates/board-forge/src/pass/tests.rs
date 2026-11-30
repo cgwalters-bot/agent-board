@@ -20515,15 +20515,18 @@ fn enabling_post_v1_options_changes_hold_scope() {
 }
 
 #[test]
-fn promotion_retry_setting_preserves_hold_scope() {
-    let mut settings = json!({"promote": {}});
-    let scope = hold_scope(&config(settings.clone()), "response-scope");
-    for retry in [false, true] {
-        settings["promote"]["retryTransport"] = json!(retry);
-        assert_eq!(
-            hold_scope(&config(settings.clone()), "response-scope"),
-            scope
-        );
+fn display_only_settings_preserve_hold_scope() {
+    for (section, key) in [("promote", "retryTransport"), ("pr", "fixRecommendations")] {
+        let mut settings = json!({ section: {} });
+        let scope = hold_scope(&config(settings.clone()), "response-scope");
+        for value in [false, true] {
+            settings[section][key] = json!(value);
+            assert_eq!(
+                hold_scope(&config(settings.clone()), "response-scope"),
+                scope,
+                "{section}.{key}: {value}"
+            );
+        }
     }
 }
 
