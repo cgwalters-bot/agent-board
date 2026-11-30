@@ -829,7 +829,7 @@ mod text;
 pub use drafts::repair_drafts;
 pub use publish::apply;
 pub use repair::repair;
-pub(crate) use text::midstream_brief;
+pub(crate) use text::{Placement, applied_footer, midstream_brief};
 
 fn comparison(client: &impl Rest, path: &str, head: &str) -> Result<Value> {
     let mut first: Option<Value> = None;

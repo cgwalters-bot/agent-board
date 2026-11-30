@@ -1268,6 +1268,40 @@ than that timeout, a stopped marker, a legacy marker without a time and one on
 the current head are not read. It spends no round and writes nothing; bringing
 a branch up to date and stops are not held by it.
 
+`fixRecommendations` (pass: `pr.fixRecommendations`, off by default,
+agent-board#1189) reports the recommendation a blocked fix run leaves, in the
+format of the tracker's fix profile (tracker#1898): one comment with an
+`agent-board-recommendation` block of schema `agent-board/recommendation/v1`
+naming the pull request, its full head commit, one of `narrow_text`, `split`,
+`close_superseded`, `rebase`, `needs_permission` or `operator_question`, a
+reason and a `detail` object. Only a bot pull request's decision line changes:
+before any started run's link, it gains the accepted action and, for a public
+repository, a bounded excerpt of the reason, or why the bot's comments carrying a block since the
+marker's round were ignored; anyone else's are not mentioned. The
+decision, its writes and the fix rounds stay the same, and the recommendation
+grants no authority to act.
+
+A bot login is not provenance, since the poll posts as the bot too. A comment
+counts only where the run is the one the poll's marker recorded for the
+current head, already read for that head and completed; the comment is the
+bot's and ends with agentic-job's apply footer naming that run and attempt,
+and it was posted and last edited while that attempt ran. A pull request
+whose head the run moved, or one already labelled or stopped, has no run read
+for its head, so its recommendation is reported as unsupported provenance; so
+is one without the footer. More
+than one comment from the run, a wrong pull request, a stale or short head, an
+unknown action, schema or field, or more than one block is reported and not
+taken, as is everything while the pull request is read in part or the run is
+still going. Nothing is recorded between passes, so each pass reports the
+same comment again; a later slice that acts on it must not act twice.
+
+Live recommendations need two rollout steps first: the fix arm of
+`jobs.policy.with.outputs` in cgwalters-forge/actions'
+`.github/workflows/cgwalters-agentic-job.yml` must opt in to `add_comment`
+(with the caller's one-comment cap and fixed pull request target), and the
+tracker must pin that wrapper. Until then the fix profile records its blocker
+in the run report and there is nothing to read here.
+
 `holdRecurringBlockers` (pass: `pr.holdRecurringBlockers`, off by default)
 pauses automatic fixes on a public bot-fork PR in our own space when the
 last fix round's head and the current head received consecutive trusted
