@@ -527,9 +527,10 @@ by hand.
 > `cgwalters-agentic-job.yml` wrapper, with its bounds and profiles under
 > `.github/agentic-job` (step 2), and [`review.yml`][review] with
 > `workflow/review.*` (step 4). Its callers also build through a
-> `just build-agent-board` recipe in tracker's own Justfile, which runs the
-> check and `cargo install` above (taking the source from `agent-board.json`);
-> a deployment does not need that recipe.
+> `just build-agent-board` recipe in tracker's own Justfile, which checks the
+> pin as above and installs that revision's attested binary instead of
+> building it ([locally](#run-a-callers-pinned-revision-locally)); a deployment
+> does not need that recipe.
 
 [tracker]: https://github.com/cgwalters-forge/tracker/tree/bb8363a8cc856cbdb5538b1089d3d175385a3a91
 [poll]: https://github.com/cgwalters-forge/tracker/blob/bb8363a8cc856cbdb5538b1089d3d175385a3a91/.github/workflows/poll.yml
@@ -539,6 +540,40 @@ by hand.
 [broker-probe]: https://github.com/cgwalters-forge/tracker/blob/bb8363a8cc856cbdb5538b1089d3d175385a3a91/.github/workflows/broker-probe.yml
 [dispatch]: https://github.com/cgwalters-forge/tracker/blob/bb8363a8cc856cbdb5538b1089d3d175385a3a91/.github/workflows/dispatch.yml
 [review]: https://github.com/cgwalters-forge/tracker/blob/bb8363a8cc856cbdb5538b1089d3d175385a3a91/.github/workflows/review.yml
+
+### Run a caller's pinned revision locally
+
+A local `pass` against a caller's configuration should run the agent-board
+the caller pins. The configuration is checked strictly, so a binary older than
+the caller's pin refuses a field it does not know, such as `epics.heldPlanHours`;
+a pass then prints the unchanged error with a hint naming this section. Find
+the revision in the caller's reviewed workflows, not by guessing. Nothing in
+agent-board reads them or installs anything.
+
+In tracker, both recipes live in its [Justfile][tracker-justfile] and tracker
+owns changes to them. From a checkout of its default branch,
+[`just agent-board-pin`][tracker-pin] prints the one revision every workflow
+pins and fails when they disagree, and
+[`just build-agent-board REV`][tracker-build] downloads the attested Linux
+x86_64 binary for that revision, verifies it and installs it into
+`$RUNNER_TEMP/agent-board/bin`. Locally it needs Linux x86_64, `RUNNER_TEMP`
+set to a scratch directory (`GITHUB_OUTPUT` is optional), and `just`, an
+authenticated `gh`, `jq`, `node` and `sha256sum` on `PATH`:
+
+```sh
+export RUNNER_TEMP=$(mktemp -d)
+just build-agent-board "$(just agent-board-pin)"
+"$RUNNER_TEMP/agent-board/bin/agent-board" pass --config .github/pass.json
+```
+
+An applying local pass (`--apply` with both caps) writes the configured
+`state` file only after its forge writes, and does not create its directory:
+create the state file's parent directory first, or the pass reports the failed
+state write at the end, after it has acted.
+
+[tracker-justfile]: https://github.com/cgwalters-forge/tracker/blob/d06775e754ba848bfa946f955125fac314b55cff/Justfile
+[tracker-pin]: https://github.com/cgwalters-forge/tracker/blob/d06775e754ba848bfa946f955125fac314b55cff/Justfile#L1556-L1568
+[tracker-build]: https://github.com/cgwalters-forge/tracker/blob/d06775e754ba848bfa946f955125fac314b55cff/Justfile#L2019-L2053
 
 ## Repeat a staging trial
 
