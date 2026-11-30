@@ -117,8 +117,8 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         )?;
         for report in reports {
             if let Some(error) = report.error {
-                self.report.failures += 1;
-                self.line(format!("intake {} error: {error}", report.repository));
+                self.report
+                    .failure(format!("intake {} error: {error}", report.repository));
                 continue;
             }
             let mut durable = true;
@@ -153,12 +153,11 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                     }
                     Err(error) => {
                         durable = false;
-                        self.report.failures += 1;
                         self.intake_held(
                             &item,
                             Hold::new(HoldKind::Unreadable, format!("intake planning: {error:#}")),
                         );
-                        self.line(format!(
+                        self.report.failure(format!(
                             "intake {}#{} comment {} held: {error:#}",
                             item.repository, item.number, item.source.id
                         ));

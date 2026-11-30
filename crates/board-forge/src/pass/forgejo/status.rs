@@ -72,8 +72,8 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         let items = match self.status_items() {
             Ok(items) => items,
             Err(error) => {
-                self.report.failures += 1;
-                self.line(format!("status error: reading the board: {error:#}"));
+                self.report
+                    .failure(format!("status error: reading the board: {error:#}"));
                 return;
             }
         };
@@ -103,8 +103,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         self.line(summary);
         let bound = self.caps.status_changes();
         if changes.len() > bound {
-            self.report.failures += 1;
-            self.line(format!(
+            self.report.failure(format!(
                 "status: refused, {} changes are more than --max-status-changes {bound}; nothing is written. Check them, then pass a higher cap once",
                 changes.len()
             ));
@@ -116,8 +115,8 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         for (item, change) in &changes {
             let said = line(&item.issue, change);
             let Some(label) = status_label(&change.to) else {
-                self.report.failures += 1;
-                self.line(format!("{said} failed: no status/ label names it"));
+                self.report
+                    .failure(format!("{said} failed: no status/ label names it"));
                 continue;
             };
             if let Some(held) = self.caps.check(Kind::Write) {
@@ -136,8 +135,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                     item.issue.display()
                 )),
                 Err(error) => {
-                    self.report.failures += 1;
-                    self.line(format!("{said} failed: {error:#}"));
+                    self.report.failure(format!("{said} failed: {error:#}"));
                 }
             }
         }
@@ -152,9 +150,8 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             None => match self.runs() {
                 Ok((_, busy)) => Some(busy),
                 Err(error) => {
-                    self.report.failures += 1;
                     let why = format!("the runs in flight could not be listed: {error:#}");
-                    self.line(format!("status error: {why}"));
+                    self.report.failure(format!("status error: {why}"));
                     None
                 }
             },

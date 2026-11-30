@@ -4739,7 +4739,7 @@ pub struct Report {
     /// 4 walked its candidates; none keeps the last pass's.
     pub carried_holds: Option<BTreeMap<String, lean::Carried>>,
     pub failures: usize,
-    /// Each counted GitHub operation failure, including its reason.
+    /// Each counted operation failure, including its reason.
     pub failed_operations: Vec<String>,
     /// The transports' sends during the pass, retries included
     /// ([`Rest::network_requests`]), separate from the charged requests in
@@ -4770,9 +4770,15 @@ impl Report {
         }
     }
 
-    fn failure(&mut self, reason: String) {
+    /// Count a named failure whose diagnostic is already carried by a hold
+    /// or another report line.
+    fn record_failure(&mut self, reason: String) {
         self.failures += 1;
-        self.failed_operations.push(reason.clone());
+        self.failed_operations.push(reason);
+    }
+
+    fn failure(&mut self, reason: String) {
+        self.record_failure(reason.clone());
         self.lines.push(reason);
     }
 
