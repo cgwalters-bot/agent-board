@@ -6898,6 +6898,249 @@ fn invalid_bot_plan_replans_once() {
     assert!(forgejo::check_options(&json!({"replanInvalid": true})).is_err());
 }
 
+/// The closed target's facts read: tracker#446's board content as
+/// agentic-job#2822 in `state`, labelled `label` where given.
+fn target_2822(replay: &mut Replay, state: &str, label: Option<&str>) {
+    let pages = (replay.requests.iter())
+        .filter_map(|e| e["answer"].pointer("/data/repositoryOwner/projectV2/items/nodes"))
+        .filter_map(Value::as_array);
+    let node = pages.flatten().find(|n| n["content"]["number"] == 446);
+    let mut issue = node.unwrap()["content"].clone();
+    issue["number"] = 2822.into();
+    issue["state"] = state.into();
+    issue["repository"]["nameWithOwner"] = "cgwalters-forge/agentic-job".into();
+    if let Some(label) = label {
+        let labels = &mut issue["labels"];
+        labels["nodes"] = json!([{"name": label}]);
+        labels["totalCount"] = 1.into();
+    }
+    let variables = json!({"owner": "cgwalters-forge", "name": "agentic-job", "number": 2822});
+    replay.requests.push(json!({
+        "request": graphql_key(&format!("{ISSUE_QUERY}{FACTS}"), &variables),
+        "answer": {"data": {"repository": {"issue": issue}}},
+    }));
+}
+
+/// tracker#1623: tracker#1189's newest plan, the bot's own, named the
+/// separate agentic-job#2822, closed before the plan was posted, and pass
+/// 44859597800 held tracker#1189 on it (`its plan's …: closed`). Replayed
+/// on #446: with `replanClosedTarget`, one replacement triage of the source
+/// carrying the stale plan, nothing written to the closed issue; its
+/// partly answer without a plan (as pass 43591952364's were) is not asked
+/// again while nothing changes, and is asked once after a change. Anything
+/// but the bot's hosted implement plan held only by a closed issue keeps
+/// the hold.
+#[test]
+fn closed_target_plan_replans_once() {
+    let bot = "cgwalters-bot";
+    let held =
+        "hold cgwalters-forge/tracker#446: its plan's cgwalters-forge/agentic-job#2822: closed";
+    let operator = "hold cgwalters-forge/tracker#446: its plan's cgwalters-forge/agentic-job#2822 is closed, and its one replacement triage was asked already, ";
+    let start = "start triage cgwalters-forge/tracker#446 pool=claude record=";
+    // Name, an edit of the recording, and the line it gives.
+    type Case<'a> = (&'a str, &'a str);
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        ("off", held),
+        ("bot", start),
+        ("operator", held),
+        ("operator-edit", held),
+        ("unnamed-edit", "hold cgwalters-forge/tracker#446: its newest plan is invalid"),
+        ("profile", held),
+        ("labelled", held),
+        ("in-flight", held),
+        ("open", "hold cgwalters-forge/tracker#446: its plan's cgwalters-forge/agentic-job#2822: labelled needs-human"),
+        ("pull", "hold cgwalters-forge/tracker#446: its plan's cgwalters-forge/agentic-job#2822 is a pull request"),
+        ("unreadable", "hold cgwalters-forge/tracker#446: its plan's cgwalters-forge/agentic-job#2822 could not be read"),
+        ("asked", operator),
+        ("asked-by-visitor", start),
+        ("triage-off", held),
+        ("cap", "held by --max-dispatch: start triage cgwalters-forge/tracker#446"),
+    ];
+    for (case, expected) in cases {
+        let mut replay = without_epics(replay());
+        only(&mut replay, &["cgwalters-forge/tracker#446"]);
+        assignments(&mut replay, 446, &[], &[]);
+        let plan = json!({"schema": JOB_PLAN_SCHEMA, "repo": "cgwalters-forge/agentic-job",
+            "item": 2822, "kind": "implement",
+            "runner": if case == "profile" {"devspace-rhel10-64"} else {"hosted"},
+            "brief": "Implement a runner-only diagnostic follow-up to closed agentic-job#2822."});
+        let editor = match case {
+            "operator-edit" => json!({"login": "cgwalters"}),
+            _ => Value::Null,
+        };
+        let edited = match case {
+            "operator-edit" | "unnamed-edit" => json!("2026-10-23T01:00:00Z"),
+            _ => Value::Null,
+        };
+        let marker = format!("<!-- {CLOSED_TARGET_MARKER}: cgwalters-forge/agentic-job#2822 -->");
+        let nodes =
+            answer(&mut replay, r#""name":"tracker","number":446"#)["data"]["repository"]["issue"]
+                ["comments"]["nodes"]
+                .as_array_mut()
+                .unwrap();
+        if let Some(author) = match case {
+            "asked" => Some(bot),
+            "asked-by-visitor" => Some("visitor"),
+            _ => None,
+        } {
+            nodes.push(json!({"url": "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-8",
+                "body": format!("{CLOSED_REPLAN}: earlier.\n\n{marker}"),
+                "createdAt": "2026-10-22T00:00:00Z", "lastEditedAt": null,
+                "author": {"login": author}, "editor": null}));
+        }
+        nodes.push(
+            json!({"url": "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-9",
+            "body": format!("```{PLAN_FENCE}\n{plan}\n```"),
+            "createdAt": "2026-10-23T00:00:00Z", "lastEditedAt": edited,
+            "author": {"login": if case == "operator" {"cgwalters"} else {bot}}, "editor": editor}),
+        );
+        match case {
+            "open" => target_2822(&mut replay, "OPEN", Some("needs-human")),
+            "labelled" => target_2822(&mut replay, "CLOSED", Some("needs-human")),
+            "pull" | "unreadable" => {
+                let variables =
+                    json!({"owner": "cgwalters-forge", "name": "agentic-job", "number": 2822});
+                let error = match case {
+                    "pull" => {
+                        "GitHub GraphQL: NOT_FOUND: Could not resolve to an Issue with the number of 2822."
+                    }
+                    _ => "GitHub GraphQL: connection reset",
+                };
+                replay.requests.push(json!({
+                    "request": graphql_key(&format!("{ISSUE_QUERY}{FACTS}"), &variables),
+                    "answer": {"error": error},
+                }));
+                replay.requests.push(json!({
+                    "request": graphql_key(KIND_QUERY, &variables),
+                    "answer": {"data": {"repository": {"issueOrPullRequest": {"__typename": "PullRequest"}}}},
+                }));
+            }
+            _ => target_2822(&mut replay, "CLOSED", None),
+        }
+        // Another issue's run still works on the closed target.
+        if case == "in-flight" {
+            in_flight(
+                &mut replay,
+                vec![json!({"id": 7,
+                "display_title": "implement cgwalters-forge/agentic-job#2822 (claude)",
+                "html_url": "https://github.com/cgwalters-forge/tracker/actions/runs/7"})],
+            );
+        }
+        let mut forge = Forge::new(None, false);
+        forge.replay = replay;
+        let settings = outside_harness(config(json!({
+            "replanClosedTarget": case != "off", "triage": case != "triage-off",
+            "triageFollowUpDays": u64::from(case != "triage-off")})));
+        let limits = Limits {
+            dispatch: if case == "cap" { Some(0) } else { None },
+            ..Limits::default()
+        };
+        let report = apply_limited(&forge, &settings, limits);
+        assert_eq!(report.failures, 0, "{case}: {:#?}", report.lines);
+        let line = (report.lines.iter())
+            .find(|l| l.contains("tracker#446"))
+            .map_or("", String::as_str);
+        assert!(line.starts_with(expected), "{case}: {:#?}", report.lines);
+        let started = expected == start;
+        assert_eq!(forge.dispatches().len(), usize::from(started), "{case}");
+        // Nothing is ever written to the closed issue.
+        let closed = format!("{API_ROOT}repos/cgwalters-forge/agentic-job/");
+        assert!(
+            !forge
+                .writes
+                .borrow()
+                .iter()
+                .any(|(_, u, _)| u.starts_with(&closed)),
+            "{case}"
+        );
+        if !started {
+            assert!(
+                forge.comments_on("cgwalters-forge/tracker", 446).is_empty(),
+                "{case}"
+            );
+            continue;
+        }
+        let request = forge.comments_on("cgwalters-forge/tracker", 446)[0].clone();
+        assert!(request.starts_with(CLOSED_REPLAN), "{case}: {request}");
+        assert!(request.lines().any(|l| l == marker), "{case}: {request}");
+        let job = plan::JobPlan::from_comment(&request).unwrap().unwrap();
+        assert_eq!((job.kind.as_str(), job.item), ("triage", 446), "{case}");
+        for said in [
+            "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-9 names https://github.com/cgwalters-forge/agentic-job/issues/2822, which is closed.",
+            "Do not reopen or write to the closed issue",
+        ] {
+            assert!(job.brief.contains(said), "{case}: {}", job.brief);
+        }
+        if case != "bot" {
+            continue;
+        }
+        // Its triage answers partly with no plan: unchanged, it waits pass
+        // after pass, saying why, and asks nothing more.
+        let verdict =
+            format!("Only partly.\n\n```{TRIAGE_FENCE}\n{{\"verdict\": \"partly\"}}\n```\n");
+        // Answered past its follow-up wait, as the usage snapshot is not.
+        answered(&forge, (bot, None), &verdict, -2);
+        for _ in 0..2 {
+            let again = apply(&forge, &settings);
+            assert_eq!(again.failures, 0, "{:#?}", again.lines);
+            let line = (again.lines.iter()).find(|l| l.contains("tracker#446"));
+            let line = line.unwrap_or_else(|| panic!("{:#?}", again.lines));
+            assert!(
+                line.starts_with("hold cgwalters-forge/tracker#446: triage verdict partly, ")
+                    && line.contains("(the replacement triage of its plan for a closed issue); nothing changed since its triage"),
+                "{line}"
+            );
+            assert_eq!(forge.dispatches().len(), 1);
+        }
+        // Its own status line is no change; someone else's comment is.
+        answered(&forge, (bot, None), "Status: idle.", 0);
+        let again = apply(&forge, &settings);
+        assert_eq!(forge.dispatches().len(), 1, "{:#?}", again.lines);
+        answered(
+            &forge,
+            ("visitor", None),
+            "agentic-job#3000 landed part of it.",
+            0,
+        );
+        let again = apply(&forge, &settings);
+        assert_eq!(again.failures, 0, "{:#?}", again.lines);
+        assert!(
+            again.lines.iter().any(|l| l.starts_with(start)),
+            "{:#?}",
+            again.lines
+        );
+        assert_eq!(forge.dispatches().len(), 2);
+        let again = apply(&forge, &settings);
+        assert_eq!(forge.dispatches().len(), 2, "{:#?}", again.lines);
+        // That one opportunity answering partly again waits for the next
+        // change, as before.
+        answered(&forge, (bot, None), &verdict, -3);
+        for _ in 0..2 {
+            let again = apply(&forge, &settings);
+            assert_eq!(again.failures, 0, "{:#?}", again.lines);
+            assert!(
+                again.lines.iter().any(|l| l
+                    .starts_with("hold cgwalters-forge/tracker#446: triage verdict partly, ")
+                    && l.contains("; nothing changed since its triage")),
+                "{:#?}",
+                again.lines
+            );
+            assert_eq!(forge.dispatches().len(), 2);
+        }
+        assert!(
+            !forge
+                .writes
+                .borrow()
+                .iter()
+                .any(|(_, u, _)| u.contains("/agentic-job/")),
+            "{case}"
+        );
+    }
+    assert!(!config(json!({})).replan_closed_target);
+    assert!(forgejo::check_options(&json!({"replanClosedTarget": true})).is_err());
+}
+
 fn apply(forge: &Forge, config: &Config) -> Report {
     apply_limited(forge, config, Limits::default())
 }

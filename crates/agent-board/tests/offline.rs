@@ -2277,7 +2277,7 @@ fn status_loads_every_pass_key() {
         "triageReplans": 0, "operatorAsk": {"text": "Ask about architecture", "domains": ["architecture"]},
         "guidance": {}, "skipActiveWork": false, "idleReplan": false, "existingChildPlans": false,
         "researchPlans": false, "fixPlans": false, "sessionPlans": false, "triageClose": false,
-        "replanInvalid": false, "operatorQuestionsOnly": false, "reserveOperator": false,
+        "replanInvalid": false, "replanClosedTarget": false, "operatorQuestionsOnly": false, "reserveOperator": false,
         "assignHolds": false, "readFreeHolds": false, "scheduleRestReads": false,
         "leanReads": false, "reuseGraphqlItems": false, "replanAfterDays": 0,
         "bodyPlans": false, "revisit": {"perPass": 1, "afterDays": 7},
