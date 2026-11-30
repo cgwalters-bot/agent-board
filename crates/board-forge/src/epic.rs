@@ -270,6 +270,14 @@ pub struct Epic {
     pub closed: Vec<IssueRef>,
 }
 
+impl Epic {
+    /// How many more sub-issues GitHub lets it have: closed ones count too,
+    /// so a full epic needs a successor rather than a cleanup.
+    pub fn room(&self) -> usize {
+        SUB_ISSUE_LIMIT.saturating_sub(self.sub_issues.len() + self.closed.len())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EpicPlan {
     pub request: Option<String>,

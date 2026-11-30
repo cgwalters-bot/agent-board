@@ -1,5 +1,5 @@
 use super::*;
-use crate::epic::{EPIC_PLAN_SCHEMA, SUB_ISSUES_QUERY};
+use crate::epic::{EPIC_PLAN_SCHEMA, SUB_ISSUE_LIMIT, SUB_ISSUES_QUERY};
 use crate::pass::tests::{
     answer, block, config, preview, preview_within, replay as board, set_usage, subs_mut,
     subs_request, unfinished, usage,
@@ -649,19 +649,21 @@ fn replay_plans_one_epic_and_recreates_nothing() {
     );
 }
 
-/// tracker#596 with 60 sub-issues, more than a page of them: 9 recorded and
-/// closed, and 51 open ones, read in two pages after the cursor of the
-/// first. All are planned for; were the second page lost, or read twice,
-/// the epic could not be read.
-#[test]
-fn replay_pages_an_epics_sub_issues() {
-    const SUBS: usize = 60;
+/// The second page of tracker#596's sub-issues, the last of `total`.
+fn sub_page_answer(nodes: &[Value], total: usize) -> Value {
+    json!({"data": {"repository": {"issue": {"subIssues": {"nodes": nodes, "totalCount": total,
+        "pageInfo": {"hasNextPage": false, "endCursor": null}}}}}})
+}
+
+/// tracker#596 with `total` sub-issues in two pages, the recorded ones and
+/// open ones added: the replay, the recorded nodes and all of them.
+fn paged_596(total: usize) -> (Replay, Vec<Value>, Vec<Value>) {
     const CURSOR: &str = "Y3Vyc29yOjUw";
     let mut replay = replay();
     let subs = subs_mut(&mut replay, 596);
     let recorded = subs["nodes"].as_array().unwrap().clone();
     let mut nodes = recorded.clone();
-    nodes.extend((recorded.len()..SUBS).map(|i| {
+    nodes.extend((recorded.len()..total).map(|i| {
         let mut open = recorded[0].clone();
         open["number"] = (10_000 + i).into();
         open["state"] = "OPEN".into();
@@ -669,14 +671,70 @@ fn replay_pages_an_epics_sub_issues() {
         open
     }));
     let (first, second) = nodes.split_at(SUBS_PER_PAGE);
-    *subs = json!({"nodes": first, "totalCount": SUBS,
+    *subs = json!({"nodes": first, "totalCount": total,
         "pageInfo": {"hasNextPage": true, "endCursor": CURSOR}});
-    let page = |nodes: &[Value]| {
-        json!({"data": {"repository": {"issue": {"subIssues": {"nodes": nodes, "totalCount": SUBS,
-            "pageInfo": {"hasNextPage": false, "endCursor": null}}}}}})
-    };
-    (replay.requests)
-        .push(json!({"request": subs_request(596, CURSOR.into()), "answer": page(second)}));
+    let answer = sub_page_answer(second, total);
+    (replay.requests).push(json!({"request": subs_request(596, CURSOR.into()), "answer": answer}));
+    (replay, recorded, nodes)
+}
+
+/// An operator can replan a full epic without adding any children.
+#[test]
+fn full_epic_can_replan_on_operator_direction() {
+    use crate::pass::tests::{Forge as PassForge, apply_limited};
+
+    let mut forge = PassForge::new(None, false);
+    forge.replay = paged_596(SUB_ISSUE_LIMIT).0;
+    let direction = posted(
+        &forge.replay,
+        596,
+        7_000_000_010,
+        "cgwalters",
+        1,
+        "Change the Priority of the first open child; don't add work.",
+    );
+    comments(&mut forge.replay, COMMENTS_596).push(direction);
+    let report = apply_limited(&forge, &config(json!({})), Limits::default());
+    assert_eq!(report.failures, 0, "{:?}", report.lines);
+    assert!(
+        stage(&report).iter().any(
+            |l| l.starts_with("start planning cgwalters-forge/tracker#596 ")
+                && l.contains("operator direction")
+        ),
+        "{:?}",
+        report.lines
+    );
+    let comments = forge.comments_on("cgwalters-forge/tracker", 596);
+    assert_full_epic_brief(&comments);
+}
+
+fn assert_full_epic_brief(comments: &[String]) {
+    let job = comments
+        .iter()
+        .find_map(|body| plan::fenced_json(body, PLAN_FENCE).unwrap())
+        .unwrap();
+    let brief = job["brief"].as_str().unwrap();
+    for text in [
+        "room for 0 more sub-issues",
+        "closed ones count",
+        "Do not propose create_sub_issue or attach_sub_issue",
+        "rescope",
+        "Priority",
+    ] {
+        assert!(brief.contains(text), "{brief}");
+    }
+}
+
+/// tracker#596 with 60 sub-issues, more than a page of them: 9 recorded and
+/// closed, and 51 open ones, read in two pages after the cursor of the
+/// first. All are planned for; were the second page lost, or read twice,
+/// the epic could not be read.
+#[test]
+fn replay_pages_an_epics_sub_issues() {
+    const SUBS: usize = 60;
+    let (replay, recorded, nodes) = paged_596(SUBS);
+    let (first, second) = nodes.split_at(SUBS_PER_PAGE);
+    let page = |nodes: &[Value]| sub_page_answer(nodes, SUBS);
     let report = preview(&config(json!({})), &replay);
     let lines = stage(&report);
     let planned = (lines.iter())
@@ -2553,9 +2611,8 @@ fn living_historical_recovery_never_reimports_the_stopped_source() {
 /// is what bounds it: its plan comment names the request it retries.
 #[test]
 fn retry_behind_the_focus_keeps_its_intro() {
-    let mut replay = replay();
+    let (mut replay, _, _) = paged_596(SUB_ISSUE_LIMIT);
     crate::pass::tests::only(&mut replay, &["cgwalters-forge/tracker#446"]);
-    unfinished(&mut replay);
     requested(&mut replay, 8 * 60);
     run_77(&mut replay, Some(7 * 60));
     // A start's read of the epic again, which the recording never made.
@@ -2606,6 +2663,7 @@ fn retry_behind_the_focus_keeps_its_intro() {
         text(&posted.1, "/body").starts_with(RETRY_INTRO),
         "{posted:#?}"
     );
+    assert_full_epic_brief(&[text(&posted.1, "/body").to_owned()]);
 }
 
 /// An epic not on the board, as tracker#783 was on 31 October, is listed from
