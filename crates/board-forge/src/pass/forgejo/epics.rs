@@ -195,8 +195,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             return;
         };
         if let Err(error) = self.epics_within(&epics.repository, snapshot) {
-            self.report.failures += 1;
-            self.line(format!("epics error: {error:#}"));
+            self.report.failure(format!("epics error: {error:#}"));
         }
     }
 
@@ -278,8 +277,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         let mut turn = Turn::default();
         for (n, epic) in planned.iter().enumerate() {
             if !self.affordable() {
-                self.report.failures += 1;
-                self.line(format!(
+                self.report.failure(format!(
                     "epics: the pass's request or time budget is low; {} live epic(s) deferred",
                     planned.len() - n
                 ));
@@ -612,8 +610,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         let comments = match self.comments(&facts.issue, &epic.thread) {
             Ok(comments) => comments,
             Err(error) => {
-                self.report.failures += 1;
-                self.line(format!("fail epic {name}: {error:#}"));
+                self.report.failure(format!("fail epic {name}: {error:#}"));
                 return;
             }
         };
@@ -733,8 +730,9 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             Err(error) => Some(error),
         };
         if let Some(error) = held {
-            self.report.failures += 1;
             let why = format!("{error:#}");
+            self.report
+                .record_failure(format!("epic {}: {why}", facts.issue.display()));
             self.epic_held(facts, Hold::new(HoldKind::NeedsOperator, why));
         }
     }
@@ -831,11 +829,12 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         let children = CHILD_REQUESTS * epic.listed.len();
         let needed = APPLY_REQUESTS + 3 * children + ACTION_REQUESTS * plan.actions.len();
         if bounds.left.get() < needed + WRITE_RESERVE || Instant::now() > bounds.admit_by {
-            self.report.failures += 1;
             let why = format!(
                 "the pass has {} requests left, fewer than its apply may take ({needed}), or ran out of time",
                 bounds.left.get()
             );
+            self.report
+                .record_failure(format!("apply epic {name} plan={id}: {why}"));
             self.epic_held(facts, wait(&why));
             return None;
         }
@@ -852,8 +851,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                 self.line(format!("apply epic {name} plan={id}: {done}"));
             }
             Err(error) => {
-                self.report.failures += 1;
-                self.line(format!("{line} failed: {error:#}"));
+                self.report.failure(format!("{line} failed: {error:#}"));
             }
         }
         None
@@ -1111,8 +1109,8 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         match written {
             Ok(()) => self.line(format!("{line}; recorded")),
             Err(error) => {
-                self.report.failures += 1;
-                self.line(format!("{line}; recording it failed: {error:#}"));
+                self.report
+                    .failure(format!("{line}; recording it failed: {error:#}"));
             }
         }
     }
@@ -1160,8 +1158,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         match sent {
             Ok(()) => self.line(line),
             Err(error) => {
-                self.report.failures += 1;
-                self.line(format!("{line} failed: {error:#}"));
+                self.report.failure(format!("{line} failed: {error:#}"));
             }
         }
     }
@@ -1192,8 +1189,9 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         let active = match self.runs() {
             Ok((active, _)) => active + self.epic_started,
             Err(error) => {
-                self.report.failures += 1;
                 let then = format!("the runs in flight are unknown: {error:#}");
+                self.report
+                    .record_failure(format!("plan epic {}: {then}", facts.issue.display()));
                 self.epic_held(facts, due(HoldKind::Unreadable, &then));
                 return;
             }
@@ -1252,8 +1250,9 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             Ok(true) => self.epic_started += 1,
             Ok(false) => {}
             Err(error) => {
-                self.report.failures += 1;
                 let why = format!("planning could not start: {error:#}");
+                self.report
+                    .record_failure(format!("plan epic {}: {why}", facts.issue.display()));
                 self.epic_held(facts, Hold::new(HoldKind::Unreadable, why));
             }
         }

@@ -374,8 +374,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             _ => Ok(0),
         };
         step.unwrap_or_else(|error| {
-            self.report.failures += 1;
-            self.line(format!("sweep error: {error:#}"));
+            self.report.failure(format!("sweep error: {error:#}"));
             0
         })
     }
@@ -592,8 +591,8 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                 return Ok(0);
             }
             if let Err(error) = self.apply(&item, "", snapshot) {
-                self.report.failures += 1;
-                self.line(format!("sweep {url}: recovering its start: {error:#}"));
+                self.report
+                    .failure(format!("sweep {url}: recovering its start: {error:#}"));
             }
             return Ok(0);
         }
@@ -803,8 +802,8 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             Ok(true) => Ok(1),
             Ok(false) => Ok(0),
             Err(error) => {
-                self.report.failures += 1;
-                self.line(format!("sweep {url}: its run could not start: {error:#}"));
+                self.report
+                    .failure(format!("sweep {url}: its run could not start: {error:#}"));
                 Ok(0)
             }
         }
@@ -1065,8 +1064,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         let bounds = self.client.bounds;
         let needed = WRITE_REQUESTS * writes;
         if bounds.left.get() < needed + WRITE_RESERVE || Instant::now() > bounds.admit_by {
-            self.report.failures += 1;
-            self.line(format!(
+            self.report.failure(format!(
                 "sweep {url}: the pass has {} requests left, fewer than its apply may take ({needed}), or ran out of time; it waits",
                 bounds.left.get()
             ));
@@ -1076,7 +1074,9 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         bounds.finishing.set(true);
         let result = self.sweep_write(found, labels, reply_id, &mut plan, &mut epics, recovering);
         bounds.finishing.set(false);
-        self.report.failures += result?;
+        for failure in result? {
+            self.report.failure(failure);
+        }
         let done = plan.done.len();
         let left = plan.left.len();
         let what = match recovering {
@@ -1090,7 +1090,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         Ok(())
     }
 
-    /// [`Self::sweep_apply`]'s writes, in order: how many attaches failed,
+    /// [`Self::sweep_apply`]'s writes, in order: attach failures,
     /// each left for the operator; an error where the claim, the receipt
     /// or the last write failed.
     fn sweep_write(
@@ -1101,10 +1101,10 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         plan: &mut Applying,
         epics: &mut Epics,
         recovering: bool,
-    ) -> Result<usize> {
+    ) -> Result<Vec<String>> {
         let forge = self.epic_forge();
         let issue = &found.issue;
-        let mut failures = 0;
+        let mut failures = Vec::new();
         if !recovering {
             let claim = BoardOperation::Claim {
                 marker: SWEEP_APPLY_MARKER.into(),
@@ -1146,7 +1146,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             match written {
                 Ok(()) => plan.done.push(format!("- Attached {name} to {epic}")),
                 Err(error) => {
-                    failures += 1;
+                    failures.push(format!("sweep: attach {name} to {epic}: {error:#}"));
                     plan.left.push(format!(
                         "- {name}: belongs to {epic}, but attaching it failed: {error:#}"
                     ));
@@ -1160,7 +1160,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                     "- Attached {name} to {epic}: its parent comment was there, and the epic now lists it"
                 )),
                 Err(error) => {
-                    failures += 1;
+                    failures.push(format!("sweep: list {name} on {epic}: {error:#}"));
                     plan.left.push(format!(
                         "- {name}: belongs to {epic}, but listing it on the epic failed: {error:#}"
                     ));
@@ -1293,8 +1293,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         match written {
             Ok(()) => self.line(line),
             Err(error) => {
-                self.report.failures += 1;
-                self.line(format!("{line} failed: {error:#}"));
+                self.report.failure(format!("{line} failed: {error:#}"));
             }
         }
     }

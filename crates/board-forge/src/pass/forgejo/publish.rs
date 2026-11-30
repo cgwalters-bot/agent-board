@@ -173,8 +173,15 @@ pub(super) fn usage(
             }
         },
     );
-    report.failures += usize::from(failed);
-    report.lines.push(line);
+    publication_line(report, line, failed);
+}
+
+fn publication_line(report: &mut Report, line: String, failed: bool) {
+    if failed {
+        report.failure(line);
+    } else {
+        report.lines.push(line);
+    }
 }
 
 impl<C: ForgejoTransport> Schedule<'_, C> {
@@ -204,8 +211,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             },
         );
         self.report.lines.extend(alarms);
-        self.report.failures += usize::from(failed);
-        self.line(line);
+        publication_line(self.report, line, failed);
     }
 
     /// The hold snapshot at this pass's clock, with what carries over from

@@ -279,15 +279,13 @@ fn run_within(
             ids
         }
         Err(error) => {
-            report.failures += 1;
-            report.lines.push(format!("identity error: {error:#}"));
+            report.failure(format!("identity error: {error:#}"));
             report.spent = bounds.spent();
             return Ok(report);
         }
     };
     if let Err(error) = publish::private(&client, board, config) {
-        report.failures += 1;
-        report.lines.push(format!("config error: {error:#}"));
+        report.failure(format!("config error: {error:#}"));
         report.spent = bounds.spent();
         return Ok(report);
     }
@@ -341,12 +339,12 @@ fn run_within(
     schedule.epics(snapshot.as_ref());
     bounds.enter(Stage::Schedule);
     if let Err(error) = schedule.intake(snapshot.as_ref()) {
-        schedule.report.failures += 1;
-        schedule.line(format!("intake error: {error:#}"));
+        schedule.report.failure(format!("intake error: {error:#}"));
     }
     if let Err(error) = schedule.run(snapshot.as_ref()) {
-        schedule.report.failures += 1;
-        schedule.line(format!("schedule error: {error:#}"));
+        schedule
+            .report
+            .failure(format!("schedule error: {error:#}"));
     }
     bounds.enter(Stage::Status);
     schedule.status();
@@ -1272,7 +1270,8 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                         taken += 1;
                         busy.insert(key(&facts.issue), "revisit admission attempted".into());
                     }
-                    self.report.failures += 1;
+                    self.report
+                        .record_failure(format!("revisit {}: {error:#}", facts.issue.display()));
                     self.held(
                         facts,
                         Hold::new(HoldKind::Unreadable, format!("revisit: {error:#}")),
@@ -1484,8 +1483,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             match self.find_sweep() {
                 Ok(found) => self.swept = Some(found),
                 Err(error) => {
-                    self.report.failures += 1;
-                    self.line(format!("sweep error: {error:#}"));
+                    self.report.failure(format!("sweep error: {error:#}"));
                 }
             }
         }
@@ -1524,9 +1522,9 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
         let (active, mut busy) = match self.runs() {
             Ok(runs) => runs,
             Err(error) => {
-                self.report.failures += 1;
                 self.busy = Some(None);
                 let why = format!("the runs in flight could not all be listed: {error:#}");
+                self.report.record_failure(format!("schedule: {why}"));
                 self.pass_held(HoldKind::Wip, format!("{why}; new runs wait"));
                 return Ok(());
             }
@@ -1617,7 +1615,10 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                         continue;
                     }
                     Err(error) => {
-                        self.report.failures += 1;
+                        self.report.record_failure(format!(
+                            "read accepted plan for {}: {error:#}",
+                            facts.issue.display()
+                        ));
                         self.held(
                             &facts,
                             Hold::new(HoldKind::Unreadable, format!("{error:#}")),
@@ -1636,7 +1637,10 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                     }
                     Ok(false) => {}
                     Err(error) => {
-                        self.report.failures += 1;
+                        self.report.record_failure(format!(
+                            "start {} pool={pool}: {error:#}",
+                            facts.issue.display()
+                        ));
                         self.held(
                             &facts,
                             Hold::new(HoldKind::Unreadable, format!("{error:#}")),
@@ -1861,8 +1865,9 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             let named = thread.and_then(|t| crate::forgejo::epics::parent(&t, self.ids.bot));
             match (named, &facts.parent) {
                 (Err(error), _) => {
-                    self.report.failures += 1;
                     let why = format!("its parent comment could not be read: {error:#}");
+                    self.report
+                        .record_failure(format!("schedule {}: {why}", issue.display()));
                     return Err(unreadable(why));
                 }
                 (Ok(Some(epic)), None) => {
@@ -1891,8 +1896,9 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             // issue, and has none (issue_dependency.go's GetIssueDependencies).
             Err(error) if error.downcast_ref::<crate::forgejo::NotFound>().is_some() => 0,
             Err(error) => {
-                self.report.failures += 1;
                 let why = format!("its dependencies could not all be read: {error:#}");
+                self.report
+                    .record_failure(format!("schedule {}: {why}", issue.display()));
                 return Err(unreadable(why));
             }
         };
@@ -1915,7 +1921,12 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             let read = api(self.board, &issue.repository, "pulls", &query)
                 .and_then(|url| pages(url, LIST_PAGES, |url| listing(self.client, url)))
                 .map_err(|error| format!("{error:#}"));
-            self.report.failures += usize::from(read.is_err());
+            if let Err(error) = &read {
+                self.report.record_failure(format!(
+                    "read open pull requests for {}: {error}",
+                    issue.repository
+                ));
+            }
             self.pulls.insert(repository.clone(), read);
         }
         let (pulls, whole) = match &self.pulls[&repository] {
@@ -1994,8 +2005,7 @@ fn refresh<B: Broker>(
         .and_then(|budget| match usage::read_grant(&broker, budget) {
             Ok(grant) => Some(grant),
             Err(error) => {
-                report.failures += 1;
-                report.lines.push(format!(
+                report.failure(format!(
                     "usage error: reading the grant: {error:#}; every pool holds"
                 ));
                 None
@@ -2007,8 +2017,7 @@ fn refresh<B: Broker>(
     let snapshot = match read {
         Ok((_, snapshot)) => snapshot,
         Err(error) => {
-            report.failures += 1;
-            report.lines.push(format!(
+            report.failure(format!(
                 "usage error: reading the broker: {error:#}; no forge fallback"
             ));
             let mut snapshot = usage::bare(&config.pools, now)?;
@@ -2381,11 +2390,13 @@ mod tests {
         let preview = (Mode::Preview, Limits::default());
         let recorder = Recorder::new(fake, broker, board);
         let report = run(&recorder, &recorder, config, preview, now).unwrap();
+        assert_eq!(report.failures, report.failed_operations.len());
         let fixture = recorder.fixture(now).unwrap();
         let replay = Replay::from_json(&serde_json::from_str(&fixture).unwrap(), board).unwrap();
         let replayed = run(&replay, &replay, config, preview, replay.now).unwrap();
         replay.finish().unwrap();
         assert_eq!(replayed.lines, report.lines);
+        assert_eq!(replayed.failed_operations, report.failed_operations);
         assert_eq!(replayed.summary_line(), report.summary_line());
         assert_eq!(
             (replayed.failures, replayed.spent.requests),
@@ -2473,9 +2484,74 @@ mod tests {
             assert_eq!(report.failures, 1);
             assert_eq!(report.lines.len(), 1);
             assert!(report.lines[0].contains(diagnostic), "{:?}", report.lines);
+            assert!(report.lines[0].starts_with("identity error: "));
+            assert_eq!(report.failed_operations, report.lines);
             assert_eq!(fake.calls.borrow().len(), reads);
             assert!(broker.calls.borrow().is_empty());
         }
+    }
+
+    #[test]
+    fn status_board_read_failure_is_named_after_identity() {
+        let fake = Fake {
+            listed: Listed {
+                broken: "issues",
+                ..Listed::default()
+            },
+            ..Fake::default()
+        };
+        let mut value = file();
+        value["board"]["url"] = URL.into();
+        value["board"]["statusLabels"] = true.into();
+        let report = preview(&fake, &BrokerFake::default(), &config(&value));
+        assert!(report.lines[0].starts_with("identity: "));
+        assert_eq!(report.failures, 1);
+        assert_eq!(
+            report.failed_operations,
+            [
+                "status error: reading the board: GET repos/example/work/issues: Forgejo HTTP status 500"
+            ]
+        );
+    }
+
+    #[test]
+    fn cached_pull_read_failure_is_named_once_across_schedule_and_status() {
+        let fake = Fake {
+            listed: Listed {
+                issues: vec![issue(7, OPERATOR, &[]), issue(8, BOT, &[])],
+                broken: "pulls",
+                ..Listed::default()
+            },
+            ..Fake::default()
+        };
+        let mut value = file();
+        value["board"]["url"] = URL.into();
+        value["board"]["statusLabels"] = true.into();
+        value["wip"] = 2.into();
+        value["workRepositories"] = json!(["example/work"]);
+        value["pools"] = json!({"claude": {}});
+        let report = preview(&fake, &BrokerFake::default(), &config(&value));
+        assert_eq!(report.failures, 1);
+        assert_eq!(
+            report.failed_operations,
+            [
+                "read open pull requests for example/work: GET repos/example/work/pulls: Forgejo HTTP status 500"
+            ]
+        );
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.starts_with("status example/work#8:"))
+        );
+        assert_eq!(
+            fake.calls
+                .borrow()
+                .iter()
+                .filter(|url| url.contains("/pulls?"))
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -3061,6 +3137,8 @@ mod tests {
             "{}",
             report.summary
         );
+        assert_eq!(report.failures, 0);
+        assert!(report.failed_operations.is_empty());
     }
 
     #[test]
