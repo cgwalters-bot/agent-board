@@ -38,6 +38,7 @@ mod overlap_recovery;
 pub mod pace;
 mod publication;
 pub mod quiet;
+mod recommendations;
 mod recovery;
 mod recurring_blockers;
 pub mod report;
@@ -682,6 +683,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stalledHeadReports",
     "holdRecurringBlockers",
     "waitPriorFix",
+    "fixRecommendations",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -868,6 +870,10 @@ pub struct PollPolicy {
     /// be running, so a second round's run does not push the same branch.
     /// Off by default.
     pub wait_prior_fix: bool,
+    /// `fixRecommendations` (agent-board#1189): a bot PR's decision line
+    /// reports the recommendation its recorded fix run left for the head
+    /// ([`recommendations`]). Report only; off by default.
+    pub fix_recommendations: bool,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -1364,6 +1370,8 @@ pub struct PrOptions {
     pub hold_recurring_blockers: bool,
     #[serde(default)]
     pub wait_prior_fix: bool,
+    #[serde(default)]
+    pub fix_recommendations: bool,
 }
 
 fn maintainer_names<'de, D: serde::Deserializer<'de>>(
@@ -1564,6 +1572,7 @@ impl PrOptions {
             stalled_head_reports,
             hold_recurring_blockers,
             wait_prior_fix,
+            fix_recommendations,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1600,6 +1609,7 @@ impl PrOptions {
         policy.stalled_head_reports = stalled_head_reports;
         policy.hold_recurring_blockers = hold_recurring_blockers;
         policy.wait_prior_fix = wait_prior_fix;
+        policy.fix_recommendations = fix_recommendations;
     }
 }
 
@@ -1763,6 +1773,7 @@ impl PollPolicy {
             stalled_head_reports: 0,
             hold_recurring_blockers: false,
             wait_prior_fix: false,
+            fix_recommendations: false,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,
@@ -3453,7 +3464,13 @@ fn review_title(pull: &Value) -> String {
 /// and its last update. A rerun moves the start, so an earlier attempt's review
 /// stops counting.
 fn within(review: &Value, run: &Value) -> bool {
-    let submitted = timestamp(review["submittedAt"].as_str());
+    ran_during(review["submittedAt"].as_str(), run)
+}
+
+/// Whether `at` is while `run`'s latest attempt ran; never for a time
+/// either side lacks.
+fn ran_during(at: Option<&str>, run: &Value) -> bool {
+    let submitted = timestamp(at);
     let (Some(from), Some(to)) = (
         timestamp(run["run_started_at"].as_str()),
         timestamp(run["updated_at"].as_str()),
@@ -11605,6 +11622,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             },
             &decision.reason,
         );
+        // Report only: nothing above or below reads it. It goes before `done`
+        // so that a started run's ` -> URL` still ends the line.
+        let note = (self.config.policy.fix_recommendations
+            && !merge_only
+            && text(&pull, "/author/login") == self.config.bot)
+            .then(|| {
+                recommendations::report(self.config, &pull, &comments, &marker, fix_run.as_ref())
+            })
+            .flatten()
+            .map(|note| format!(" [{note}]"))
+            .unwrap_or_default();
+        let done = format!("{note}{done}");
         // A rerun's line leads with it, `review rerun OWNER/REPO#N …`.
         let line = if action == "merge" && reason.starts_with("approved by the operator at ") {
             format!("merge {repo}#{number}: {reason}{done}")
@@ -13171,6 +13200,7 @@ mod tests {
     include!("poll/report_tests.rs");
     include!("poll/recovery_tests.rs");
     include!("poll/recurring_blockers_tests.rs");
+    include!("poll/recommendations_tests.rs");
     include!("poll/publication_tests.rs");
 
     /// A marker as a pass with the default attribution posts it.
