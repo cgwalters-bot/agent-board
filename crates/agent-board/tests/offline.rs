@@ -3866,6 +3866,10 @@ fn pass_check_config_table() {
         config["sweep"] = sweep.clone();
         config
     };
+    // A caller's config one field ahead of this binary, as epics.heldPlanHours
+    // was for an older one: still refused, with the skew hint beside it.
+    let mut ahead = base.clone();
+    ahead["epics"]["futurePlanHours"] = 4.into();
     for (name, config, extra, code, expected) in [
         ("base", base.clone(), &[][..], 0, "pass: configuration ok"),
         // tracker#1403's change (agent-board#755).
@@ -3897,6 +3901,7 @@ fn pass_check_config_table() {
             1,
             "cannot be used with",
         ),
+        ("ahead", ahead, &[], 1, "unknown field `futurePlanHours`"),
     ] {
         let path = dir.join(format!("{name}.json"));
         std::fs::write(&path, config.to_string()).unwrap();
@@ -3917,6 +3922,8 @@ fn pass_check_config_table() {
         };
         let said = String::from_utf8(said).unwrap();
         assert!(said.contains(expected), "{name}: {said}");
+        let hinted = said.contains("hint: an unknown field may mean");
+        assert_eq!(hinted, name == "ahead", "{name}: {said}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
