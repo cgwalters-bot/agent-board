@@ -71,6 +71,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         "ciRepair",
         "triageClose",
         "replanInvalid",
+        "replanClosedTarget",
         "operatorQuestionsOnly",
         "reserveOperator",
         "assignHolds",

@@ -253,6 +253,25 @@ does. The independent safe-output checker
 in agentic-job is not changed here. In `cgwalters-forge/tracker`, enable this
 with `.github/pass.json`'s `replanInvalid` set to `true` after deploying this revision.
 
+A bot-written plan can also name a separate issue that has since closed,
+which holds its still-open source issue (`its plan's …: closed`).
+`replanClosedTarget: true` (GitHub only, off by default) gives such a plan one
+replacement triage on the source issue, an ordinary triage job plan under
+`triage` and the usual start checks, whose brief carries the stale plan and
+the closed issue as data and asks only for remaining, verified work. Only the
+bot's own hosted implement plan, last edited by the bot and not yet
+dispatched, qualifies, and only when the target is read as a closed issue with
+no person's hold, run or pull request on it: a pull request, an unreadable
+target, an operator's plan or another editor's keeps the hold. The pass never
+reopens or writes to the closed issue and never dispatches the stale plan.
+The request names the closed issue on a hidden line and spends the source's
+one request for it: a later plan naming the same closed issue waits on the
+operator. A triage that answers partly or not-done with no plan is followed
+up as any other with `triageFollowUpDays` (without it, it stays held as
+dispatched): with `triageReplans` at 0 it is asked again only once its inputs
+change (the bot's own comments, Status and time are not inputs), and a valid
+replacement plan goes through the normal checks.
+
 A live, unheld epic is due initially, after changed intent/operator direction
 or membership/state changes in its children since its last applied plan's
 receipt, and never on a timer alone (agent-board#383), so the early re-plan
