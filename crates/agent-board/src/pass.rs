@@ -73,6 +73,25 @@ pub struct Pass {
 /// What `pass --check-config` prints for a configuration the pass accepts.
 const CONFIG_OK: &str = "pass: configuration ok";
 
+/// What a pass adds on stderr, beside the unchanged error, when its
+/// configuration names a field this binary does not know: a binary older
+/// than the caller's pinned revision is the usual cause. It names no
+/// revision, which only the caller's reviewed pin can say.
+const SKEW_HINT: &str = "hint: an unknown field may mean this agent-board is older than the revision the caller pins; run the caller's pinned build (docs/setup.md#run-a-callers-pinned-revision-locally)";
+
+/// The configuration, with [`SKEW_HINT`] on stderr if it names an unknown field.
+fn parse_config(path: &PathBuf) -> Result<Config> {
+    let parsed = Config::parse_sources(&read(path)?);
+    if let Err(error) = &parsed
+        && error
+            .chain()
+            .any(|cause| cause.to_string().contains("unknown field `"))
+    {
+        eprintln!("{SKEW_HINT}");
+    }
+    parsed.with_context(|| format!("{}", path.display()))
+}
+
 fn cache_bytes(text: &str) -> Result<usize> {
     let bytes = text.parse()?;
     ensure!(bytes > 0, "cache bytes must be positive");
@@ -429,8 +448,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
     }
     let default_path = PathBuf::from(".github/pass.json");
     let path = args.config.as_ref().unwrap_or(&default_path);
-    let mut config =
-        Config::parse_sources(&read(path)?).with_context(|| format!("{}", path.display()))?;
+    let mut config = parse_config(path)?;
     ensure!(
         args.pull.is_none() || config.forgejo_board().is_none(),
         "unsupported_capability: --pull: GitHub-only"
