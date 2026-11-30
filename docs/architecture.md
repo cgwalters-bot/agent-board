@@ -276,6 +276,16 @@ PR or project task without an upstream issue does not get a fabricated associati
 An implement plan posted on the fork issue uses that fork as `repo` and the fork
 issue number as `item`; it needs neither `issue_repo` nor `target_repo`.
 
+For example, `cgwalters-forge/bootc` is a `bot-midstream` fork of
+`bootc-dev/bootc` with issues enabled. The work to retain guest diagnostics
+after a reboot timeout lives in [cgwalters-forge/bootc#89](https://github.com/cgwalters-forge/bootc/issues/89).
+Its [implement plan](https://github.com/cgwalters-forge/bootc/issues/89#issuecomment-6620819864)
+was posted there with `repo: cgwalters-forge/bootc` and `item: 89`, without
+`issue_repo` or `target_repo`. The [dispatch receipt](https://github.com/cgwalters-forge/bootc/issues/89#issuecomment-6620872195)
+on the same issue records the dispatch of that plan. This is a historical
+example of fork placement and dispatch, not proof that the current intake
+path filed the issue.
+
 A fork with issues disabled retains the existing
 [staged-issue fallback](job-plans.md#issues-staged-outside-the-work-repository).
 If the run cannot file an issue within its checked output bounds, it proposes
