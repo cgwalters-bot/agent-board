@@ -232,7 +232,7 @@ impl Config {
     }
 
     /// The plan, checked against the bounds and the caller's opt-ins.
-    pub(crate) fn validate(&self, value: &Value, epic: &Epic) -> Result<EpicPlan> {
+    pub(crate) fn validate(&self, value: &Value, epic: &Epic, room: usize) -> Result<EpicPlan> {
         let validated = EpicPlan::validate(value, &self.bounds, epic);
         let plan = match &validated {
             Ok(plan) => plan,
@@ -257,6 +257,22 @@ impl Config {
                     .any(|a| matches!(a, Action::PostJobPlan { .. })),
             "the plan posts an existing child's job plan, which the configuration does not allow (existing_child_plans)"
         );
+        // Refuse over-capacity plans before any creates. The caller supplies
+        // room in its forge's relationship list, which includes closed children.
+        let adds = (plan.actions.iter())
+            .filter(|a| matches!(a, Action::Create { .. } | Action::Attach { .. }))
+            .count();
+        if adds > room {
+            let advice = if room == 0 {
+                "it is full; use a successor epic for new children".to_owned()
+            } else {
+                format!("trim the plan to at most {room} addition(s)")
+            };
+            bail!(
+                "the plan adds {adds} sub-issue(s), but the epic {} has room for {room}, closed ones included: {advice}",
+                epic.issue
+            );
+        }
         validated
     }
 
@@ -1018,7 +1034,7 @@ fn checked<T: Transport>(
     let (value, from) = accepted(&comments, config).map_err(|e| e.context(Refused))?;
     expected.check(&value, &from)?;
     let epic = read_epic(client, issue)?;
-    let plan = (config.validate(&value, &epic)).map_err(|e| e.context(Refused))?;
+    let plan = (config.validate(&value, &epic, epic.room())).map_err(|e| e.context(Refused))?;
     // Not Refused: a failed read may be a rate limit, not a missing issue.
     existing(client, &plan)?;
     designated(client, issue, &epic, config, false)?;
@@ -1202,7 +1218,7 @@ pub fn apply_checked<C: Transport + Rest>(
     }
     let epic = read_epic(client, issue)?;
     designated(client, issue, &epic, config, false)?;
-    let plan = config.validate(&value, &epic)?;
+    let plan = (config.validate(&value, &epic, epic.room())).map_err(|e| e.context(Refused))?;
     existing(client, &plan)?;
     let path = format!(
         "{API_ROOT}repos/{}/issues/{}/comments",
@@ -1249,7 +1265,8 @@ pub fn apply_checked<C: Transport + Rest>(
         // Recheck membership and all refusals after claiming, before any write.
         let epic = read_epic(client, issue)?;
         designated(client, issue, &epic, config, true)?;
-        let checked = config.validate(&current, &epic)?;
+        let checked =
+            (config.validate(&current, &epic, epic.room())).map_err(|e| e.context(Refused))?;
         // Each new sub-issue is on the receipt before anything more is
         // written, so a pass cut short still names what it created.
         let mut progress = |actions: &[Confirmed]| -> Result<()> {
@@ -1594,7 +1611,7 @@ fn existing_item<T: Transport>(client: &T, issue: &IssueRef, project: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::epic::EPIC_PLAN_SCHEMA;
+    use crate::epic::{EPIC_PLAN_SCHEMA, SUB_ISSUE_LIMIT};
     use crate::github::ALREADY_IN_PROJECT;
     use std::cell::{Cell, RefCell};
 
@@ -1654,6 +1671,8 @@ mod tests {
         /// The project's auto-add puts each issue on it first, so GitHub
         /// refuses the add (tracker#1151).
         auto_added: bool,
+        /// This many more closed sub-issues, from this epic read on.
+        filler: (usize, usize),
     }
 
     impl Forge {
@@ -1684,6 +1703,7 @@ mod tests {
                 reads: Cell::new(0),
                 login: "planner",
                 auto_added: false,
+                filler: (0, 1),
             }
         }
 
@@ -1755,6 +1775,10 @@ mod tests {
                     nodes.push(json!({"number": 10, "state": "OPEN", "repository": {"nameWithOwner": "example/work"}}));
                 }
                 let reads = self.epic_reads.get();
+                let (filler, from) = self.filler;
+                if reads >= from {
+                    nodes.extend((0..filler).map(|n| json!({"number": 100 + n, "state": "CLOSED", "repository": {"nameWithOwner": "example/work"}})));
+                }
                 let closed = self.epic_closed.get()
                     || self.epic_closed_from.is_some_and(|from| reads >= from);
                 let state = if closed { "CLOSED" } else { "OPEN" };
@@ -2926,6 +2950,77 @@ mod tests {
                 assert!(format!("{refused:#}").contains("epic is closed"));
             }
         }
+    }
+
+    /// GitHub refuses addSubIssue past 100 sub-issues, closed ones included,
+    /// only after the create: a plan that would add more is refused before
+    /// its claim and again after it, and one that adds none still applies.
+    #[test]
+    fn full_epic_refuses_new_sub_issues() {
+        let create = |title: &str| json!({"type": "create_sub_issue", "repo": "example/work", "title": title, "body": "b"});
+        let attach = json!({"type": "attach_sub_issue", "issue": "example/work#12"});
+        let close = json!({"type": "close_sub_issue", "issue": "example/work#3", "reason": "done"});
+        let rescope = json!({"type": "rescope_sub_issue", "issue": "example/work#2", "body": "new scope", "reason": "split"});
+        let priority = json!({"type": "set_priority", "issue": "example/work#2", "value": "High"});
+        // The fixture's epic has two open sub-issues; the filler is closed.
+        let full = SUB_ISSUE_LIMIT - 2;
+        let config = || Config {
+            attach_sub_issue: true,
+            ..config()
+        };
+        for (actions, filler, refused) in [
+            (json!([create("a")]), full, true),
+            (json!([attach.clone()]), full, true),
+            (json!([create("a")]), full - 1, false),
+            (json!([create("a"), create("b")]), full - 1, true),
+            (
+                json!([close.clone(), rescope.clone(), priority]),
+                full,
+                false,
+            ),
+        ] {
+            let forge = Forge {
+                filler: (filler, 1),
+                ..Forge::new(actions.clone())
+            };
+            let shown = preview(&forge, &issue(), &config());
+            let applied = apply(&forge, &issue(), &config(), OffsetDateTime::UNIX_EPOCH);
+            if !refused {
+                shown.unwrap();
+                applied.unwrap();
+                assert!(!forge.requests.borrow().is_empty(), "{actions}");
+                continue;
+            }
+            for error in [shown.unwrap_err(), applied.unwrap_err()] {
+                let message = format!("{error:#}");
+                let advice = if filler == full {
+                    "it is full; use a successor epic for new children"
+                } else {
+                    "trim the plan to at most 1 addition(s)"
+                };
+                assert!(message.contains(advice), "{message}");
+                assert!(error.downcast_ref::<Refused>().is_some(), "{message}");
+            }
+            assert!(forge.requests.borrow().is_empty(), "{actions}");
+        }
+        // Filled between the check and the claim: refused before any write.
+        let forge = Forge {
+            filler: (full, 2),
+            ..Forge::new(json!([create("a")]))
+        };
+        let error = apply(&forge, &issue(), &config(), OffsetDateTime::UNIX_EPOCH).unwrap_err();
+        assert!(error.downcast_ref::<Refused>().is_some(), "{error:#}");
+        let targets: Vec<_> = (forge.requests.borrow().iter())
+            .map(|(method, target, _)| format!("{method} {target}"))
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                "POST repos/example/epics/issues/1/comments",
+                "PATCH repos/example/epics/issues/comments/2"
+            ]
+        );
+        assert_eq!(receipt(&forge).detail.outcome, Outcome::Stopped);
     }
 
     /// agent-board#200: a plan closes its epic after its last sub-issues, and

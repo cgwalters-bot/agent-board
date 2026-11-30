@@ -781,7 +781,10 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
             .context("the plan's comment is gone")?;
         let value =
             fenced_json(&from.body, EPIC_PLAN_FENCE)?.context("epic plan fence vanished")?;
-        let plan = config.validate(&value, &epic.facts.census)?;
+        // The next relationship comment preserves every listed child, even
+        // ones that do not yet agree with the parent.
+        let room = relations::CHILD_LIMIT.saturating_sub(epic.listed.len());
+        let plan = config.validate(&value, &epic.facts.census, room)?;
         if let Some(why) = unsupported(&plan) {
             bail!(why);
         }

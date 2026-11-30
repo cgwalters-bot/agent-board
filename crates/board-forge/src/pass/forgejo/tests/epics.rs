@@ -676,6 +676,43 @@ fn apply_creates_links_prioritizes_closes_and_creates_nothing_twice() {
 }
 
 #[test]
+fn full_forgejo_relationship_list_refuses_creates() {
+    use crate::epic::IssueRef;
+    use crate::forgejo::epics::{CHILD_LIMIT, children_comment};
+
+    // These children have no matching parent comment, but their entries
+    // still occupy room in the relationship list that apply must preserve.
+    for count in [CHILD_LIMIT - 1, CHILD_LIMIT] {
+        let instance = Instance::new();
+        let mut listed = instance.listed();
+        for n in 0..(count - listed.len()) as u64 {
+            let number = 100 + n;
+            instance.issue(WORK, number, OPERATOR, &[]);
+            listed.push(IssueRef {
+                repo: WORK.into(),
+                number,
+            });
+        }
+        instance.comment(PLANS, EPIC, BOT, &children_comment(EPIC, &listed));
+        instance.plan(create_and_close());
+        let report = pass(&instance, &epic_config(0), Mode::Preview);
+        assert_eq!(report.failures, 0, "{:?}", report.lines);
+        assert_eq!(
+            has(&report, "apply epic example/plans#3"),
+            count < CHILD_LIMIT,
+            "{:?}",
+            report.lines
+        );
+        if count == CHILD_LIMIT {
+            assert!(has(&report, "room for 0"), "{:?}", report.lines);
+            let report = pass(&instance, &epic_config(0), Mode::Local);
+            assert!(has(&report, "room for 0"), "{:?}", report.lines);
+            assert!(instance.writes.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
 fn stale_foreign_edited_and_unsupported_plans_write_nothing() {
     for case in [
         "edited",
