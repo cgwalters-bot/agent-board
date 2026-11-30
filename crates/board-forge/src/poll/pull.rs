@@ -1407,6 +1407,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             },
             &decision.reason,
         );
+        // Report only: nothing above or below reads it. It goes before `done`
+        // so that a started run's ` -> URL` still ends the line.
+        let note = (self.config.policy.fix_recommendations
+            && !merge_only
+            && text(&pull, "/author/login") == self.config.bot)
+            .then(|| {
+                recommendations::report(self.config, &pull, &comments, &marker, fix_run.as_ref())
+            })
+            .flatten()
+            .map(|note| format!(" [{note}]"))
+            .unwrap_or_default();
+        let done = format!("{note}{done}");
         // A rerun's line leads with it, `review rerun OWNER/REPO#N …`.
         let line = if action == "merge" && reason.starts_with("approved by the operator at ") {
             format!("merge {repo}#{number}: {reason}{done}")

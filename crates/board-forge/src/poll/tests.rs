@@ -9,6 +9,7 @@ include!("dependencies_tests.rs");
 include!("report_tests.rs");
 include!("recovery_tests.rs");
 include!("recurring_blockers_tests.rs");
+include!("recommendations_tests.rs");
 include!("publication_tests.rs");
 
 /// A marker as a pass with the default attribution posts it.
