@@ -191,12 +191,27 @@ pub(crate) fn after_part_of(line: &str) -> Option<&str> {
 /// `#N`, `OWNER/REPO#N` or the issue's URL, as an implement run writes for a
 /// slice that does not finish the issue (and so does not close it on merge).
 pub(crate) fn part_of(body: &str, repo: &str, number: u64) -> bool {
-    let references = references(GITHUB_WEB, repo, number);
+    part_of_any(body, &references(GITHUB_WEB, repo, number))
+}
+
+fn part_of_any(body: &str, references: &[String]) -> bool {
     body.lines().any(|line| {
         after_part_of(line)
             .and_then(|rest| rest.split_whitespace().next())
-            .is_some_and(|word| refers(&references, word))
+            .is_some_and(|word| refers(references, word))
     })
+}
+
+/// Whether the description of a pull request in `from` closes or is part of
+/// issue `number` of `repo` ([`closes`], [`part_of`]). A bare `#N` names an
+/// issue of `from`, so it links only where `from` is `repo`.
+pub(crate) fn links(body: &str, from: &str, repo: &str, number: u64) -> bool {
+    let bare = format!("#{number}");
+    let references: Vec<String> = references(GITHUB_WEB, repo, number)
+        .into_iter()
+        .filter(|r| from.eq_ignore_ascii_case(repo) || *r != bare)
+        .collect();
+    closing_targets(body).any(|word| refers(&references, word)) || part_of_any(body, &references)
 }
 
 /// Where the run of a plan on `dest` that stacks on `lower` (an issue in
