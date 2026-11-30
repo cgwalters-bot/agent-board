@@ -1815,24 +1815,65 @@ fn the_collector_has_a_bounded_request_budget_and_writes_nothing() {
 }
 
 #[test]
-fn dispatch_counts_only_pull_requests_that_predate_the_run() {
+fn dispatch_counts_only_implementations_that_predate_the_run() {
     let (_, now) = recorded();
     let s = settings();
     let started = now - 20 * 60_000;
-    // (pull request created_at, expected dispatch status)
-    let cases: &[(Option<i64>, &str)] = &[
+    let earlier = Some(started - 1);
+    let same = Some("example/project");
+    let other = Some("example/control");
+    let closes = Some(json!("Closes #6"));
+    // (pull request created_at, its repository, its body (None: missing),
+    // expected dispatch status)
+    type Case<'a> = (Option<i64>, Option<&'a str>, Option<Value>, &'a str);
+    let cases: &[Case] = &[
         // The run's own pull request, opened while it is still running.
-        (Some(now - 60_000), "ok"),
-        (Some(started), "ok"),
+        (Some(now - 60_000), same, closes.clone(), "ok"),
+        (Some(started), same, closes.clone(), "ok"),
         // Opened by an earlier attempt, before a re-run's `run_started_at`.
-        (Some(started + 30_000), "ok"),
-        // One that was there before the run: duplicate work.
-        (Some(started - 1), "fail"),
+        (Some(started + 30_000), same, closes.clone(), "ok"),
+        // An implementation that was there before the run: duplicate work.
+        (earlier, same, closes.clone(), "fail"),
+        (earlier, same, Some(json!("Part of #6")), "fail"),
+        (
+            earlier,
+            other,
+            Some(json!("Fixes https://github.com/example/project/issues/6")),
+            "fail",
+        ),
+        (
+            earlier,
+            other,
+            Some(json!("Part of example/project#6")),
+            "fail",
+        ),
         // An undated one cannot be told apart and still counts.
-        (None, "fail"),
+        (None, same, closes.clone(), "fail"),
+        // A pull request elsewhere that only names the issue, as one landing
+        // its prerequisite does, implements nothing; nor does `#6` there,
+        // which is its own repository's issue, or an empty description.
+        (
+            earlier,
+            other,
+            Some(json!(
+                "Pin the action https://github.com/example/project/issues/6 needs.\n\n\
+                 Part of https://github.com/example/control/issues/9"
+            )),
+            "ok",
+        ),
+        (earlier, Some("Example/Project"), closes.clone(), "fail"),
+        (earlier, other, closes.clone(), "ok"),
+        (earlier, other, Some(json!("Part of #6")), "ok"),
+        (earlier, same, Some(json!("Unblocks #6")), "ok"),
+        (earlier, same, Some(Value::Null), "ok"),
+        // Unread evidence does not rule out an implementation.
+        (earlier, same, None, "fail"),
+        (earlier, None, closes.clone(), "fail"),
+        (earlier, Some("example"), Some(json!("unrelated")), "fail"),
     ];
     let running = "/repos/example/control/actions/workflows/dispatch.yml/runs?status=in_progress";
-    for &(created, expected) in cases {
+    for (created, repository, body, expected) in cases.iter().cloned() {
+        let case = format!("{created:?} {repository:?} {body:?}");
         let fake = Fake::new(move |_: &str, path: &str, _: &Value| -> Result<Value> {
             Ok(if path.starts_with(running) {
                 json!({"workflow_runs": [{"display_title": "implement example/project#6 (claude)",
@@ -1845,6 +1886,12 @@ fn dispatch_counts_only_pull_requests_that_predate_the_run() {
                 if let Some(at) = created {
                     pr["created_at"] = json!(iso(at));
                 }
+                if let Some(repo) = repository {
+                    pr["repository_url"] = json!(format!("https://api.github.com/repos/{repo}"));
+                }
+                if let Some(body) = &body {
+                    pr["body"] = body.clone();
+                }
                 json!([{"event": "cross-referenced", "source": {"issue": pr}}])
             } else {
                 json!([])
@@ -1852,11 +1899,11 @@ fn dispatch_counts_only_pull_requests_that_predate_the_run() {
         });
         let snapshot = collect(&fake, &s, "main", now, None);
         let items = snapshot.observations["dispatch"].as_ref().unwrap();
-        assert_eq!(items.len(), 1, "{created:?}");
+        assert_eq!(items.len(), 1, "{case}");
         assert_eq!(
             check(&snapshot, "dispatch", now)["status"],
             expected,
-            "{created:?}"
+            "{case}"
         );
     }
 }

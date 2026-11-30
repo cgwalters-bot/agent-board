@@ -737,6 +737,23 @@ fn skip_line(line: &str) -> Option<(&str, u64)> {
     Some((record_repo, id.parse().ok()?))
 }
 
+/// Whether the cross-referencing pull request `pr`, from an issue timeline,
+/// implements issue `number` of `repo`: its description closes or is part of
+/// it. A bare mention, such as one naming the issue as another's
+/// prerequisite, does not. A null body is an empty description; a missing
+/// body or repository is unread, which does not rule the pull request out.
+fn implements(pr: &Value, repo: &str, number: u64) -> bool {
+    let from = pr["repository_url"]
+        .as_str()
+        .and_then(|u| u.strip_prefix(&format!("{}repos/", crate::github::API_ROOT)))
+        .filter(|r| word_repo(r));
+    match (pr.get("body"), from) {
+        (Some(Value::Null), Some(_)) => false,
+        (Some(Value::String(body)), Some(from)) => crate::stack::links(body, from, repo, number),
+        _ => true,
+    }
+}
+
 /// The last `https://github.com/{repo}/actions/runs/ID` in `text`.
 fn last_run_link(text: &str, repo: &str) -> Option<u64> {
     let needle = format!("https://github.com/{repo}/actions/runs/");
@@ -1266,6 +1283,7 @@ impl Collector<'_> {
                     && millis(&pr["created_at"])
                         .zip(started)
                         .is_none_or(|(created, started)| created < started)
+                    && implements(pr, repo, number)
             });
             result.push(json!({
                 "state": issue["state"],
