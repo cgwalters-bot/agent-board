@@ -25,6 +25,8 @@ use std::io::Write;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+mod followed_pins;
+
 /// Requests a pass may make, however the API answers, unless `requestLimit`
 /// says otherwise.
 pub const REQUEST_LIMIT: u32 = 200;
@@ -402,6 +404,7 @@ const KEYS: &[&str] = &[
     "secureHost",
     "requestLimit",
     "unreachedWorkflows",
+    "followReleasePins",
 ];
 
 /// A problem with what is to be edited rather than with the API: retrying
@@ -556,6 +559,8 @@ pub struct Config {
     /// that no caller runs, directly or nested, left out when comparing
     /// those workflows at two commits, so CI edits do not hold the train.
     pub unreached_workflows: BTreeSet<String>,
+    /// Compare reached release pins instead of workflow trees for `@main` only.
+    pub follow_release_pins: bool,
 }
 
 fn text(value: &Value, key: &str, what: &str) -> Result<String> {
@@ -712,6 +717,11 @@ impl Config {
             .transpose()?
             .unwrap_or(REQUEST_LIMIT);
         let unreached_workflows = unreached_workflows(value, &wrappers)?;
+        let follow_release_pins = value
+            .get("followReleasePins")
+            .map(|v| v.as_bool().context("followReleasePins must be a boolean"))
+            .transpose()?
+            .unwrap_or(false);
         Ok(Self {
             bot,
             release,
@@ -725,6 +735,7 @@ impl Config {
             secure_host,
             request_limit,
             unreached_workflows,
+            follow_release_pins,
         })
     }
 
@@ -1478,6 +1489,9 @@ struct Pass<'a> {
     /// Once checked, why callers at `FOLLOWED_BRANCH` may not run the merged
     /// wrappers bump, if they may not.
     followed: Option<Option<String>>,
+    /// The immutable snapshot and entry points for the opt-in comparison.
+    followed_head: Option<String>,
+    followed_roots: BTreeSet<String>,
     /// While discovering callers, the step it is at, for a budget error.
     discovering: Option<String>,
 }
@@ -1529,6 +1543,8 @@ pub fn pass_with_cache(
         public: BTreeSet::new(),
         forkless: BTreeMap::new(),
         followed: None,
+        followed_head: None,
+        followed_roots: BTreeSet::new(),
         discovering: None,
     }
     .run();
@@ -1713,7 +1729,7 @@ impl Pass<'_> {
                     .collect();
                 for (wrapper, pin) in records {
                     if pin == FOLLOWED_BRANCH {
-                        self.follow(merge)?;
+                        self.follow(merge, &wrapper)?;
                     } else {
                         has_pin = true;
                     }
@@ -1836,8 +1852,12 @@ impl Pass<'_> {
     /// in its place; otherwise the train stalls, as no caller edit can fix
     /// it. Ancestry would not show a later revert, so the branch head's
     /// workflows, all a caller or nested reusable workflow can run from
-    /// it, must be the bump's; otherwise the train cannot close.
-    fn follow(&mut self, merge: &str) -> Result<()> {
+    /// it, must be the bump's by default. With `followReleasePins`, collect
+    /// entry points for a separate comparison after reading all the callers.
+    fn follow(&mut self, merge: &str, wrapper: &str) -> Result<()> {
+        if self.config.follow_release_pins {
+            self.followed_roots.insert(wrapper.to_owned());
+        }
         if self.followed.is_some() {
             return Ok(());
         }
@@ -1857,17 +1877,27 @@ impl Pass<'_> {
                 "callers follow {repo}@{FOLLOWED_BRANCH}, but GitHub runs its tag {FOLLOWED_BRANCH} in place of the branch; delete the tag"
             ));
         }
+        let head = self.followed_branch_head(&repo)?;
+        self.log(&format!("wrappers {repo}@{FOLLOWED_BRANCH} {head}"))?;
+        if self.config.follow_release_pins {
+            self.followed_head = Some(head);
+            self.followed = Some(None);
+        } else {
+            let changed = head != merge && !self.same_workflows(&repo, &head, merge)?;
+            self.followed = Some(changed.then(|| format!(
+                "callers follow {repo}@{FOLLOWED_BRANCH}, whose workflows at {head} differ from the wrappers' pin bump {merge}; if they still run this release, close this issue instead"
+            )));
+        }
+        Ok(())
+    }
+
+    fn followed_branch_head(&mut self, repo: &str) -> Result<String> {
         let head = string(
             &self.get(&format!("/repos/{repo}/git/ref/heads/{FOLLOWED_BRANCH}"))?,
             "/object/sha",
         )?;
         ensure!(full_sha(&head), "invalid {FOLLOWED_BRANCH} head for {repo}");
-        self.log(&format!("wrappers {repo}@{FOLLOWED_BRANCH} {head}"))?;
-        let changed = head != merge && !self.same_workflows(&repo, &head, merge)?;
-        self.followed = Some(changed.then(|| format!(
-            "callers follow {repo}@{FOLLOWED_BRANCH}, whose workflows at {head} differ from the wrappers' pin bump {merge}; if they still run this release, close this issue instead"
-        )));
-        Ok(())
+        Ok(head)
     }
 
     /// The tree of `repo`'s `.github/workflows` at commit `at`, or `None` if
@@ -2321,9 +2351,9 @@ impl Pass<'_> {
                 !pins.is_empty(),
                 "{repo}:{path} no longer pins a configured wrapper"
             );
-            for (at, len, _) in pins {
+            for (at, len, wrapper) in pins {
                 match &content[at..at + len] {
-                    FOLLOWED_BRANCH => self.follow(merge)?,
+                    FOLLOWED_BRANCH => self.follow(merge, &wrapper)?,
                     pin => current &= !self.caller_pin_moves_forward(merge, repo, path, pin)?,
                 }
             }
@@ -2864,6 +2894,11 @@ impl Pass<'_> {
                     }
                     facts.callers.push((caller.repository, pr));
                 }
+                if next(&facts) == Step::Done
+                    && let Some(head) = self.followed_head.clone()
+                {
+                    self.compare_followed_pins(merge, &head)?;
+                }
                 let followed = self.followed.clone().flatten();
                 let all: Vec<_> = followed.iter().chain(self.held.keys()).cloned().collect();
                 for hold in all {
@@ -2887,6 +2922,12 @@ impl Pass<'_> {
         let holds = !facts.holds.is_empty() && step == Step::Stall(joined_holds(&facts.holds));
         if step == Step::Done || holds {
             self.revalidate_forkless()?;
+            if let Some(head) = self.followed_head.clone() {
+                ensure!(
+                    self.followed_branch_head(&c.wrappers.repository)? == head,
+                    "wrappers' {FOLLOWED_BRANCH} moved since pin comparison; the next pass retries"
+                );
+            }
         }
         self.log(&format!("{} v{version}: {step}", issue.html_url))?;
         match self.take(&step, &issue, &version, &branch, &facts) {

@@ -2055,6 +2055,143 @@ fn unreached_workflows_do_not_hold_callers_following_main() {
 }
 
 #[test]
+fn main_followers_compare_reached_release_pins() {
+    let (bumped, moved) = ("5".repeat(40), "6".repeat(40));
+    let mut fixture = following_fixture(FOLLOWING_AHEAD, (&bumped, &moved), None, "main", true);
+    fixture["config"]["secureHost"] = json!({"fork": "cgwalters-bot/actions-1"});
+    host_merged(&mut fixture);
+    let repo = "/repos/cgwalters-forge/actions";
+    let review = |pin: &str| {
+        format!(
+            "on: workflow_call\njobs:\n  policy:\n    uses: cgwalters-forge/agentic-job/.github/workflows/policy.yml@{pin}\n  run:\n    uses: ./.github/workflows/cgwalters-agent.yml\n"
+        )
+    };
+    let release_pin = "a".repeat(40);
+    let host = |pin: &str| {
+        format!(
+            "on: {{workflow_call: {{}}}}\njobs:\n  run:\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          repository: cgwalters-forge/agentic-job\n          ref: {release_pin}\n      - uses: cgwalters-forge/actions/secure-host@{pin}\n"
+        )
+    };
+    let host_pin = "b".repeat(40);
+    let add = |responses: &mut Value, tree: &str, key: char, review: &str, host: &str| {
+        let mut entries = vec![];
+        for (path, sha, text) in [
+            ("cgwalters-review.yml", key.to_string().repeat(40), review),
+            (
+                "cgwalters-agent.yml",
+                format!("{key}{}", "0".repeat(39)),
+                host,
+            ),
+        ] {
+            entries.push(json!({"path": path, "type": "blob", "mode": "100644", "sha": sha}));
+            responses[format!("{repo}/git/blobs/{sha}")] = json!({"encoding": "base64", "sha": sha,
+                "size": text.len(), "content": base64(text)});
+        }
+        responses[format!("{repo}/git/trees/{tree}")] =
+            json!({"tree": entries, "truncated": false});
+    };
+    add(
+        &mut fixture["responses"],
+        &bumped,
+        '7',
+        &review(&release_pin),
+        &host(&host_pin),
+    );
+    let edit = format!("name: Updated wrapper\n{}", review(&release_pin));
+    let nested_edit = host(&host_pin).replace(
+        "          ref:",
+        "          show-progress: false\n          ref:",
+    );
+    for (enabled, top, nested, expected) in [
+        (
+            None,
+            edit.clone(),
+            nested_edit.clone(),
+            "whose workflows at",
+        ),
+        (
+            Some(false),
+            edit.clone(),
+            nested_edit.clone(),
+            "whose workflows at",
+        ),
+        (
+            Some(true),
+            edit.clone(),
+            nested_edit.clone(),
+            "v0.6.4: done",
+        ),
+        (
+            Some(true),
+            review(&"c".repeat(40)),
+            nested_edit.clone(),
+            "whose reached release pins differ",
+        ),
+        (
+            Some(true),
+            edit.clone(),
+            host(&"d".repeat(40)),
+            "whose reached release pins differ",
+        ),
+    ] {
+        let mut f = fixture.clone();
+        if let Some(enabled) = enabled {
+            f["config"]["followReleasePins"] = json!(enabled);
+        }
+        add(&mut f["responses"], &moved, '8', &top, &nested);
+        for apply in [false, true] {
+            let out = replay(&f, apply).unwrap();
+            assert!(out.contains(expected), "{expected}: {out}");
+            assert_eq!(
+                out.contains("v0.6.4: done"),
+                expected.ends_with(": done"),
+                "{out}"
+            );
+        }
+    }
+
+    fixture["config"]["followReleasePins"] = json!(true);
+    add(&mut fixture["responses"], &moved, '8', &edit, &nested_edit);
+    let tree_path = format!("{repo}/git/trees/{moved}");
+    let nested_path = format!("{repo}/git/blobs/8{}", "0".repeat(39));
+    let not_callable = nested_edit.replace("on: {workflow_call: {}}", "on: push");
+    let not_callable_blob = json!({"encoding": "base64", "sha": format!("8{}", "0".repeat(39)),
+        "size": not_callable.len(), "content": base64(&not_callable)});
+    for (path, body, expected) in [
+        (
+            &tree_path,
+            json!({"truncated": true}),
+            "truncated workflows tree",
+        ),
+        (
+            &nested_path,
+            json!({"status": 404}),
+            "read release references in .github/workflows/cgwalters-agent.yml",
+        ),
+        (
+            &nested_path,
+            json!({"size": 262145}),
+            "workflow blob exceeds byte bound",
+        ),
+        (
+            &nested_path,
+            not_callable_blob,
+            "does not declare workflow_call",
+        ),
+    ] {
+        let mut f = fixture.clone();
+        f["responses"][path] = body;
+        let (out, result) = replay_all(&f, true);
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("cannot establish reached release pins") && err.contains(expected),
+            "{err}"
+        );
+        assert!(!out.contains(": done") && !out.contains("PATCH "), "{out}");
+    }
+}
+
+#[test]
 fn workflow_references_are_exact_and_commit_pinned() {
     let wrappers = config().wrappers;
     let reference = format!("example/actions/.github/workflows/review.yml@{CALLER_HEAD}");
@@ -2363,6 +2500,8 @@ fn inventories_paginate_and_never_accept_partial_coverage() {
         public: BTreeSet::new(),
         forkless: BTreeMap::new(),
         followed: None,
+        followed_head: None,
+        followed_roots: BTreeSet::new(),
         discovering: None,
     };
     assert!(
