@@ -49,6 +49,22 @@ pub struct Sweep {
     active: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     queue_waits: QueueWaits,
+    /// Only epics that stage 3 reached and found idle. The store never
+    /// supplies this observation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    idle_epics: BTreeMap<String, IdleEpic>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IdleEpic {
+    pub snapshot: String,
+    /// The comments the observation read, which a reusing listing must count.
+    pub comments: u64,
+    /// When the comments were read; the epic must not have changed since.
+    pub observed: i64,
+    /// A real comment read is required by then; reuse never moves it.
+    pub recheck_at: i64,
 }
 
 impl Sweep {
@@ -90,6 +106,7 @@ impl Sweep {
                 covered: BTreeSet::new(),
                 active: true,
                 queue_waits: BTreeMap::new(),
+                idle_epics: BTreeMap::new(),
             },
             false,
         )
@@ -102,8 +119,8 @@ pub(super) struct Read {
     diffs: Vec<Diff>,
     /// The state after the reads, its watermarks not yet moved.
     state: diff::State,
-    /// The pull request numbers of each repository stage 2 may narrow its
-    /// walk to; empty on a full walk.
+    /// The item numbers in successfully read repositories, whether or not
+    /// stage 2 is doing a full walk.
     changed: BTreeMap<String, BTreeSet<u64>>,
     /// Whether this pass walks every pull request.
     sweep: bool,
@@ -112,6 +129,61 @@ pub(super) struct Read {
     coverage: Sweep,
     repositories: BTreeSet<String>,
     scope_read: bool,
+    previous_idle: BTreeMap<String, IdleEpic>,
+    /// Repositories with a successful diff that goes back at least as far
+    /// as the previous pass's observation.
+    epic_repositories: BTreeSet<String>,
+}
+
+impl Read {
+    /// Whether the listing's optional projection can let an epic of
+    /// `repository` skip its comment read: only with a previous observation
+    /// there and a diff covering it. Otherwise the plain listing records
+    /// observations without risking an extra request on the projection.
+    pub(super) fn epic_metadata_useful(&self, repository: &str) -> bool {
+        let repository = repository.to_ascii_lowercase();
+        self.epic_repositories.contains(&repository)
+            && self
+                .previous_idle
+                .keys()
+                .any(|at| at.rsplit_once('#').is_some_and(|(r, _)| r == repository))
+    }
+
+    pub(super) fn reusable_epic(
+        &self,
+        facts: &epics::EpicFacts,
+        snapshot: &str,
+        now: OffsetDateTime,
+    ) -> Option<IdleEpic> {
+        let unchanged = |repo: &str, number| {
+            let repo = repo.to_ascii_lowercase();
+            self.epic_repositories.contains(&repo)
+                && self
+                    .changed
+                    .get(&repo)
+                    .is_some_and(|ids| !ids.contains(&number))
+        };
+        let was = self.previous_idle.get(&key(&facts.issue))?;
+        // GitHub's updatedAt has whole seconds: a change within the observed
+        // second is not proven older than the comment read.
+        let quiet = facts.listed_comments == Some(was.comments)
+            && (facts.detail.updated).is_some_and(|at| at.unix_timestamp() < was.observed);
+        (quiet
+            && was.snapshot == snapshot
+            && now.unix_timestamp() < was.recheck_at
+            && unchanged(&facts.issue.repository, facts.issue.number)
+            && facts
+                .census
+                .sub_issues
+                .iter()
+                .chain(&facts.census.closed)
+                .all(|child| unchanged(&child.repo, child.number)))
+        .then(|| was.clone())
+    }
+
+    pub(super) fn remember_idle(&mut self, issue: &ItemRef, idle: IdleEpic) {
+        self.coverage.idle_epics.insert(key(issue), idle);
+    }
 }
 
 pub(super) fn check(config: &Config) -> Result<()> {
@@ -286,9 +358,26 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             coverage.active = true;
         }
         wake_queue_waits(&diffs, &mut coverage.queue_waits);
-        let changed = match sweep {
-            true => BTreeMap::new(),
-            false => self::changed(&diffs, &watermarks, &coverage.queue_waits),
+        let changed = self::changed(&diffs, &watermarks, &coverage.queue_waits);
+        let previous_idle = std::mem::take(&mut coverage.idle_epics);
+        let epic_repositories = changed
+            .keys()
+            .filter(|repo| {
+                let since = watermarks
+                    .repositories
+                    .get(*repo)
+                    .and_then(|mark| mark.since.as_deref());
+                since
+                    .and_then(|at| parse_time(at).ok())
+                    .zip(parse_time(&coverage.observed).ok())
+                    .is_some_and(|(since, observed)| since <= observed)
+            })
+            .cloned()
+            .collect();
+        let previous_idle = if !scope_read || previous_idle.len() > epics::OPEN_EPIC_LIMIT {
+            BTreeMap::new()
+        } else {
+            previous_idle
         };
         state.changes_swept = swept.clone();
         state.changes_sweep = Some(coverage.clone());
@@ -319,7 +408,25 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             coverage,
             repositories,
             scope_read,
+            previous_idle,
+            epic_repositories,
         });
+    }
+
+    /// Only observations stage 3 made this pass survive. A share cut, failed
+    /// discovery or failed comment read cannot silently consume a change
+    /// when stage 2 moves the store's watermark.
+    pub(super) fn changes_epics_walked(&mut self) {
+        if self.apply
+            && let Some(read) = &mut self.changes
+            && let Some(sweep) = self
+                .report
+                .state
+                .as_mut()
+                .and_then(|s| s.changes_sweep.as_mut())
+        {
+            sweep.idle_epics = std::mem::take(&mut read.coverage.idle_epics);
+        }
     }
 
     /// The diff of each repository stage 2 may narrow since `stored`, and
@@ -404,6 +511,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
     pub(super) fn changed(&self) -> BTreeMap<String, BTreeSet<u64>> {
         self.changes
             .as_ref()
+            .filter(|read| !read.sweep)
             .map(|read| read.changed.clone())
             .unwrap_or_default()
     }
@@ -459,8 +567,9 @@ fn walked(
         queue_waits.retain(|repo, waits| {
             // A completed full walk also forgets waiters that vanished from
             // the listing without appearing in the diff.
-            let full =
-                visited.contains(repo) && !changes.changed.contains_key(repo) && consumed(repo);
+            let full = visited.contains(repo)
+                && (changes.sweep || !changes.changed.contains_key(repo))
+                && consumed(repo);
             waits.retain(|&number, _| {
                 let key = (repo.clone(), number);
                 held_prs.contains(&key)
@@ -605,6 +714,7 @@ mod tests {
                 covered: covered.into_iter().map(Into::into).collect(),
                 active: true,
                 queue_waits: BTreeMap::new(),
+                idle_epics: BTreeMap::new(),
             });
             let (resumed, compatible) = Sweep::resume(previous, "scope".into(), &repos, now);
             assert_eq!(compatible, valid, "{name}");
@@ -810,11 +920,7 @@ mod tests {
         };
         state.repositories.insert("o/b".into(), first);
         Read {
-            changed: if sweep {
-                BTreeMap::new()
-            } else {
-                changed(&diffs, &state, &BTreeMap::new())
-            },
+            changed: changed(&diffs, &state, &BTreeMap::new()),
             diffs,
             state,
             sweep,
@@ -826,9 +932,12 @@ mod tests {
                 covered: BTreeSet::new(),
                 active: true,
                 queue_waits: BTreeMap::new(),
+                idle_epics: BTreeMap::new(),
             },
             repositories: ["o/a".into(), "o/b".into()].into(),
             scope_read: true,
+            previous_idle: BTreeMap::new(),
+            epic_repositories: BTreeSet::new(),
         }
     }
 
