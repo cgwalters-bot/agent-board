@@ -200,9 +200,51 @@ the durable pending bytes remain unchanged and no new transfer occurs until savi
 succeeds. A `reconciled` output line reports readback, not proof that
 the subsequent journal save succeeded; retain the journal and check the exit status.
 
-Rollout remains blocked on operator-enabled fork issues where disabled,
-admission of any missing work targets through the existing configuration process,
-the manual plan handoff for planned issues, a maintenance window, and a controlled
-transfer verifying real project/Priority/parent preservation. This change neither transfers live issues nor retires tracker
-staging. The `target_repo` staging contract remains necessary for issues-off forks.
-Part of [tracker#1599](https://github.com/cgwalters-forge/tracker/issues/1599).
+## Live caller preview
+
+On 2026-12-01, the migration at agent-board `b03851d` completed a read-only
+preview against the [pinned tracker caller configuration][preview-config]. It
+ran with `--max 650` and without `--apply` or a journal. No issues were eligible
+and no writes occurred. This is a snapshot of the configured project's open
+tracker issues, not an inventory of every issue in tracker or a rollout approval.
+
+Only three issues resolved to a destination. All three stayed in tracker because
+their source plans require a replacement-plan handoff; their upstream
+associations were not resolved by the preview.
+
+| Tracker issue | Selected destination |
+| --- | --- |
+| [#163](https://github.com/cgwalters-forge/tracker/issues/163) | `cgwalters-forge/osbuild` |
+| [#982](https://github.com/cgwalters-forge/tracker/issues/982) | `cgwalters-forge/ostree` |
+| [#1243](https://github.com/cgwalters-forge/tracker/issues/1243) | `cgwalters-forge/ostree` |
+
+The remaining holds are grouped below by the reason reported first. Their
+destinations and upstream associations were unresolved. A hold is not a
+recommendation to clear it: cross-project epics, operator decisions and forge
+infrastructure stay in tracker.
+
+| Hold reason | Tracker issue numbers |
+| --- | --- |
+| Epic plan | 15, 57, 160, 330, 331, 332, 333, 596, 674, 677, 680, 766, 786, 890, 939, 976, 1215, 1224, 1311, 1356, 1396, 1456, 1599, 1671, 1694, 1724, 1727, 1736, 1973 |
+| Parent with sub-issues | 25, 33, 42, 97, 571, 1171, 1572, 1787, 1919 |
+| `needs-design` exclusion | 693, 768, 769, 770, 771 |
+| Ambiguous or unadmitted target | 16, 27, 37, 40, 68, 84, 103, 104, 185, 208, 235, 252, 258, 266, 281, 313, 315, 383, 384, 452, 519, 524, 569, 633, 634, 1160, 1430, 1439, 1497, 1522, 1523, 1623, 1754, 1785, 1814, 1824, 1884, 1885, 1893, 1894, 1923, 1946, 1955 |
+| Conflicting target evidence | 90, 99 |
+| No structured target evidence | 584, 1005, 1022, 1205, 1223, 1227, 1228, 1229, 1231, 1232, 1242, 1245, 1246, 1284, 1289, 1324, 1342, 1358, 1360, 1384, 1429, 1458, 1465, 1490, 1526, 1581, 1614, 1679, 1687, 1712, 1714, 1730, 1732, 1733, 1739, 1758, 1760, 1832, 1843, 1844, 1846, 1854, 1858, 1869, 1871, 1881, 1920, 1922, 1953, 1957, 1991, 1992, 2012, 2017 |
+| Accepted plan issue number mismatch | 21, 24, 52, 66, 86, 102, 247, 248, 249, 485, 1189, 1212, 1268, 1309, 1519, 1527, 1769 |
+| In-flight or unreadable linked PRs | 1550 |
+| In-flight cross-referenced PR | 1574, 1638, 1725, 1729, 1731, 1813, 1966, 1967, 1975 |
+
+No transfer was attempted. Keep [agent-board#942][acceptance-issue] open until a
+separately authorized, journaled transfer with `--max 1` in a paused-dispatch
+maintenance window verifies that the old URL redirects and that comments, the
+board item, Priority, the parent epic and the upstream association survive.
+Record any failure and reconcile the journal before attempting another transfer.
+Rollout also needs operator-enabled fork issues where disabled, admission of
+missing work targets through the existing configuration process, and manual plan
+handoff for planned issues. The `target_repo` staging contract remains necessary
+for issues-off forks. This is part of
+[tracker#1599](https://github.com/cgwalters-forge/tracker/issues/1599).
+
+[preview-config]: https://github.com/cgwalters-forge/tracker/blob/9cda5750ef5c08b08a0357a5b7371f8064e13587/.github/pass.json
+[acceptance-issue]: https://github.com/cgwalters-forge/agent-board/issues/942
