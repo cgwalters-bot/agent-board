@@ -3513,6 +3513,8 @@ pub struct Marker {
     pub queue: Option<QueueState>,
     /// Continuation rounds used, counted apart from fix rounds.
     pub continued: u64,
+    /// Rounds carried across a machine grant for the checkpoint cap only.
+    pub continued_before_grant: u64,
     /// Whether the run `sha` and `run` name is a continuation, not a fix.
     pub continuing: bool,
     /// Whether a continuation round ran on this branch before its counts
@@ -3690,6 +3692,9 @@ impl Marker {
         if self.continued > 0 {
             state["continued"] = self.continued.into();
         }
+        if self.continued_before_grant > 0 {
+            state["continued_before_grant"] = self.continued_before_grant.into();
+        }
         if self.continuing {
             state["continuing"] = true.into();
         }
@@ -3765,6 +3770,11 @@ impl Marker {
     /// finished, not the description ([`untested`]).
     fn continued_here(&self) -> bool {
         self.continued > 0 || self.continued_before
+    }
+
+    /// A machine grant renews other continuation rounds, not the checkpoint cap.
+    fn checkpoint_rounds_used(&self) -> u64 {
+        self.continued.saturating_add(self.continued_before_grant)
     }
 
     /// The marker an operator reset starts from: fresh counts, keeping only
@@ -3874,6 +3884,9 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
             queue: QueueState::from_json(&state["queue"]),
             // More than any cap reads as the cap reached, not as none used.
             continued: state["continued"]
+                .as_u64()
+                .map_or(0, |c| c.min(CONTINUATION_ROUNDS_LIMIT)),
+            continued_before_grant: state["continued_before_grant"]
                 .as_u64()
                 .map_or(0, |c| c.min(CONTINUATION_ROUNDS_LIMIT)),
             continuing: state["continuing"].as_bool().unwrap_or(false),
@@ -5218,12 +5231,16 @@ pub fn decide(
                         short(head)
                     ));
                 }
-                if marker.continued >= rounds {
+                let used = if config.policy.agent_recovery {
+                    marker.checkpoint_rounds_used()
+                } else {
+                    marker.continued
+                };
+                if used >= rounds {
                     return recovery::exhausted(
                         config,
                         format!(
-                            "{} of {rounds} continuation rounds used and {} is still a draft ({why})",
-                            marker.continued,
+                            "{used} of {rounds} continuation rounds used and {} is still a draft ({why})",
                             short(head)
                         ),
                     );
@@ -7432,6 +7449,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             pool: pool.clone(),
             queue: marker.queue.clone(),
             continued: if continuing { round } else { carried.continued },
+            continued_before_grant: carried.continued_before_grant,
             continuing,
             continued_before: carried.continued_before,
             raised,
@@ -7709,6 +7727,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     || review_hold(self.config, &current).is_some()
                 {
                     return Ok(Some("not granted: head changed or held".into()));
+                }
+                if recovery::capped_checkpoint(self.config, &current, marker) {
+                    return Ok(Some("not granted: draft is at its continuation cap".into()));
                 }
                 let state = json!({"from": claim_from(marker), "triage_grant": head});
                 let claim = match self.claim(
@@ -11324,6 +11345,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
                 if let Some(hold) = review_hold(self.config, &p) {
                     return Ok(Some(hold.reason(&p, &marker)));
+                }
+                if decision.action == "continue"
+                    && self.config.policy.agent_recovery
+                    && !marker.stopped
+                    && recovery::capped_checkpoint(self.config, &p, &marker)
+                {
+                    return Ok(Some("draft is at its checkpoint continuation cap".into()));
                 }
                 // A failing or overdue check can recover without a push.
                 // Don't claim a round or stop on evidence the fresh read no

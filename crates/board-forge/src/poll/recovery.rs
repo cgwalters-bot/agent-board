@@ -49,12 +49,15 @@ pub(super) fn exhausted(config: &Config, reason: String) -> Decision {
     )
 }
 
+/// A machine grant renews ordinary rounds. Carry their spend separately so
+/// a checkpoint that appears later is still subject to the original cap.
 pub(super) fn granted(marker: &Marker) -> Marker {
     let mut next = marker.clone();
     next.continued_before = marker.continued_here();
+    next.continued_before_grant = marker.checkpoint_rounds_used();
+    next.continued = 0;
     next.rounds = 0;
     next.diagnosed = false;
-    next.continued = 0;
     next.rebased = 0;
     next.sha = None;
     next.run = None;
@@ -70,6 +73,12 @@ pub(super) fn granted(marker: &Marker) -> Marker {
         queue.reasons.clear();
     }
     next
+}
+
+pub(super) fn capped_checkpoint(config: &Config, pull: &Value, marker: &Marker) -> bool {
+    pull["isDraft"] == true
+        && marker.checkpoint_rounds_used() >= config.policy.continuation.rounds
+        && matches!(checkpoint(pull), Ok(Some(_)))
 }
 
 pub(super) fn read(value: &Value) -> Recovery {
@@ -218,6 +227,16 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             ));
         };
         Ok(match result.decision {
+            Outcome::MoreRounds if capped_checkpoint(self.config, pull, marker) => {
+                if recovery.attempts < TRIAGE_LIMIT {
+                    step(
+                        "triage",
+                        "continuation cap reached; use the remaining triage attempt to re-plan the draft",
+                    )
+                } else {
+                    wait("continuation cap reached and triage budget exhausted; no further rounds")
+                }
+            }
             Outcome::MoreRounds if !recovery.granted => step(
                 "triage-grant",
                 format!(
@@ -328,26 +347,41 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             &format!("Agent triage reserved: {reason}"),
             (marker, read),
         )?;
+        let capped = capped_checkpoint(self.config, pull, marker)
+            || capped_checkpoint(self.config, &current, marker);
+        let more_rounds = !capped && !next.recovery.as_ref().is_some_and(|r| r.granted);
+        let (choices, instruction, example) = if more_rounds {
+            (
+                ", more-rounds",
+                "One bounded set of additional repair rounds is available.",
+                "more-rounds",
+            )
+        } else if capped {
+            (
+                "",
+                "This checkpointed draft has hit its continuation cap. Do not grant more rounds or mark unfinished work ready. When replanning, scope the new issue to an independently verifiable change.",
+                "replan",
+            )
+        } else {
+            (
+                "",
+                "This PR already received its one round grant. Do not grant more rounds.",
+                "replan",
+            )
+        };
         let task = format!(
             "Triage {repo}#{number} at head {head}. Its recovery budget is exhausted: {reason}. \
-             Read the PR, issue, runs and current base. Decide whether it is obsolete (close it), \
-             needs replanning (create a fresh issue with an implement plan and close this PR linking it), \
-             or merits one more bounded set of repair rounds. Record the concrete evidence and why. \
+             Read the PR, issue, runs and current base. Close it if obsolete, or re-plan by creating \
+             a fresh issue with an implement plan and closing this PR linking it. {instruction} \
+             Record the concrete evidence and why. \
              Engineering problems, conflicts and exhausted rounds are not operator questions. Only a truly \
              architectural decision may ask the operator, with a concrete question. Do not request review \
              or add needs-human. Use only the caller's independently checked safe outputs for closure, \
              issue creation and a comment on this PR. Never mutate the forge directly. Do not change the head. \
              The comment must start with this JSON fence (replace RUN with this caller run's numeric id, \
-             select decision obsolete, replan, more-rounds or architecture; question is null except for architecture):\n\
-             {RESULT_FENCE}{{\"head\":\"{head}\",\"run\":RUN,\"decision\":\"more-rounds\",\"reason\":\"evidence and why\",\"question\":null}}\n```"
+             select decision obsolete, replan{choices} or architecture; question is null except for architecture):\n\
+             {RESULT_FENCE}{{\"head\":\"{head}\",\"run\":RUN,\"decision\":\"{example}\",\"reason\":\"evidence and why\",\"question\":null}}\n```"
         );
-        let task = if next.recovery.as_ref().is_some_and(|r| r.granted) {
-            format!(
-                "{task}\nThis PR already received its one round grant. Do not grant more rounds: close as obsolete, re-plan into a fresh issue, or ask a concrete architectural question."
-            )
-        } else {
-            task
-        };
         let apply = self.apply.as_ref().context("triage apply")?;
         let (dispatcher, workflow) = (apply.dispatcher, apply.workflow.clone());
         let start = Start {

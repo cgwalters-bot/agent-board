@@ -40,6 +40,14 @@ caps, shared-head and fix scope checks. Its bot-owned marker is claimed and writ
 runs and one grant of fresh configured repair budgets are permitted between
 explicit human resets. A failed first triage or an exhausted grant can use the
 second triage; it cannot grant rounds twice. Corrupt reservation data fails closed.
+Grants can renew continuation rounds for untested midstream drafts without a
+checkpoint, but do not erase prior rounds from the checkpoint cap. If a draft
+has a checkpoint at its continuation cap, recovery triage may close it as
+obsolete or re-plan it into a smaller verifiable issue, but cannot grant more
+rounds. It does not mark the draft ready or merge it. Only a genuine
+architectural question takes the existing operator path. If triage asks for
+more rounds anyway, the poll uses the remaining triage attempt to ask for
+replanning, or waits if both attempts were used.
 
 The brief asks triage to record evidence and choose obsolete (close), replan (open
 a fresh issue with an implement plan, then close linking it), more rounds, or a
@@ -77,8 +85,9 @@ impersonate a disposition; this is not protection from a compromised caller.
 Deployment is caller-side: `cgwalters-forge/tracker`, `.github/pass.json`, key
 `pr.agentRecovery`, value `true`. Standalone poll, if still used, needs
 `.github/poll/agent-board.json`, key `agentRecovery`, value `true`. Update the pin
-and verify the caller's triage bounds/output support before enabling. No caller
-configuration or workflow permissions are changed in this repository.
+and verify that a PR-targeted triage returns a checked disposition before
+enabling; see [tracker#1729](https://github.com/cgwalters-forge/tracker/issues/1729)
+for rollout. No caller configuration or workflow permissions are changed here.
 
 ### Missing-data recovery holds
 
