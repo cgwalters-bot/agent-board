@@ -80,6 +80,19 @@ caps still apply; intake cannot promise a start while those gates hold it.
 Followed repositories outside `workRepositories` can be enrolled, but this does
 not grant permission to start work there.
 
+Separately, `reportStaleUpstreamTodo: true` (GitHub only, off by default) names
+operator-authored open Todo issues older than a day that have no board Priority
+and are outside `workRepositories`. It checks configured `follow` repositories
+and, only when `notifications` is on and its routing read succeeds, verified
+parents of midstream forks. It does not require `issueIntake`. Stage 5 uses the
+cached scheduling board if available, even if Status reconciliation cannot
+read its own snapshot. The report gives the total and at most the five oldest
+issue identities. Restricting the report to the operator and bounding the list
+keeps traffic from ordinary reporters or a large backlog from flooding the log.
+This reports why scheduling excludes those cards even when the candidate scan
+stops early; it does not establish whether they already have plans or runs
+elsewhere. It adds no forge requests, writes or dispatches.
+
 Caller activation: in `cgwalters-forge/tracker`, `.github/pass.json`, set
 `issueIntake` to `true` after updating the agent-board revision, and
 `intakeLookbackDays` to backfill on its first pass. No deployed configuration

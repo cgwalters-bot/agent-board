@@ -650,6 +650,9 @@ pub struct Config {
     /// Off by default: enroll updated issues from followed repositories.
     #[serde(default)]
     pub issue_intake: bool,
+    /// Off by default: report stale, unranked operator Todo issues outside work scope.
+    #[serde(default)]
+    pub report_stale_upstream_todo: bool,
     /// Off unless set: intake's first listing of a work repository looks
     /// back this many days instead of two, enrolling older open issues
     /// ([`intake`]).
@@ -1677,6 +1680,12 @@ impl Config {
             ensure!(
                 self.change_sweep_hours == 0,
                 "overlapRecoveryHours needs a full PR walk; disable changeSweepHours"
+            );
+        }
+        if self.report_stale_upstream_todo {
+            ensure!(
+                self.github_board().is_some(),
+                "reportStaleUpstreamTodo needs a GitHub board"
             );
         }
         if self.issue_intake {
@@ -5332,6 +5341,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         top: None,
         follows: config.follow.clone(),
         midstreams: config.midstream.is_none().then(Vec::new),
+        intake_upstreams: BTreeSet::new(),
         released: Cell::new(0),
         followed: None,
         overlap: None,
@@ -6104,6 +6114,8 @@ struct Scheduler<'a, C> {
     /// where they were not read, when no repository is harness
     /// ([`Self::harness_repository`]).
     midstreams: Option<Vec<String>>,
+    /// Parent identities verified by stage 2's notification routing read.
+    intake_upstreams: BTreeSet<String>,
     /// The waits released from harness work this pass ([`RELEASES_PER_PASS`]).
     released: Cell<usize>,
     /// Stage 2's review waits and the repositories it left undecided
@@ -6696,6 +6708,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                         self.line(format!(
                             "notifications: the midstream fork of {parent} has issues disabled; its direction is staged in {tracking}"
                         ));
+                    }
+                    if config.report_stale_upstream_todo {
+                        self.intake_upstreams.extend(read.staging.keys().cloned());
                     }
                     routes = Some(read);
                 }

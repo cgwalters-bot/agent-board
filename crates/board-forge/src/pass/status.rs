@@ -14,6 +14,9 @@ use crate::Forge;
 use crate::github::{GitHub, field_writes};
 use board_core::{Item, Status, StatusRules, StatusSignals, derive_status};
 
+/// Bound the diagnostic even if many operator-authored cards are out of scope.
+const STALE_UPSTREAM_TODO_LIMIT: usize = 5;
+
 /// The pass's rules over [`derive_status`]. Done is released too: an issue
 /// open again goes back to Todo like any derived value that no longer holds.
 /// Blocked and Backlog are a person's holds, which only Done replaces; the
@@ -168,6 +171,44 @@ enum Wrote {
 }
 
 impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
+    /// Report board facts, not a conclusion about plans or work on another issue.
+    fn stale_upstream_todo_line(&self, open: Option<&BoardRead>) -> Option<String> {
+        let Some(open) = open else {
+            return Some("upstream Todo: not checked (open board issues unread)".into());
+        };
+        let config = self.config;
+        let cutoff = self.now - time::Duration::days(1);
+        let mut matches: Vec<_> = open
+            .items
+            .values()
+            .filter(|facts| {
+                let repo = &facts.issue.repository;
+                facts.open
+                    && facts.created < cutoff
+                    && facts.status.as_deref() == Some("Todo")
+                    && facts.priority.is_none()
+                    && is(facts.author.as_deref(), &[&config.operator])
+                    && !config.works_in(repo)
+                    && (self.intake_upstreams.contains(&repo.to_ascii_lowercase())
+                        || config.follow.iter().any(|r| r.eq_ignore_ascii_case(repo)))
+            })
+            .collect();
+        if matches.is_empty() {
+            return None;
+        }
+        matches.sort_by_key(|facts| (facts.created, &facts.issue));
+        let items = matches
+            .iter()
+            .take(STALE_UPSTREAM_TODO_LIMIT)
+            .map(|facts| facts.issue.display())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "upstream Todo: {} operator issue(s) older than a day without Priority, outside workRepositories: {items}; plans and runs not checked",
+            matches.len()
+        ))
+    }
+
     /// The board through the pass's budget, without borrowing the pass.
     fn github(&self, board: &Board) -> GitHub<Budget<'a, C>> {
         GitHub {
@@ -188,6 +229,18 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
         let Some(board) = config.github_board() else {
             self.line("status: off (no board)".into());
             return Ok(());
+        };
+        // A separate Status snapshot can be deferred or fail even though the
+        // candidate scan already read the board. Don't lose that observation.
+        let todo_pending = if !config.report_stale_upstream_todo {
+            false
+        } else if let Some(open) = &self.board {
+            if let Some(line) = self.stale_upstream_todo_line(open.as_ref()) {
+                self.line(line);
+            }
+            false
+        } else {
+            true
         };
         let github = self.github(board);
         // A snapshot is all-or-nothing. Its size is only known while reading;
@@ -232,6 +285,9 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
             self.line(format!(
                 "status: {pulls}, so no open issue goes back to Todo"
             ));
+        }
+        if todo_pending && let Some(line) = self.stale_upstream_todo_line(open.as_ref()) {
+            self.line(line);
         }
         let days = config.pr.poll.stale_days;
         let ours = Ours {

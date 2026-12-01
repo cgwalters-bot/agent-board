@@ -26775,6 +26775,124 @@ fn notifications_run_without_followed_repositories_and_report_denied_reads() {
     }
 }
 
+#[test]
+fn stale_upstream_todo_is_visible_when_schedule_runs_out_of_requests() {
+    const UPSTREAM: &str = "upstream/project";
+    const FORK: &str = "cgwalters-forge/fork";
+    let mut recorded = replay();
+    let since = (recorded.now - time::Duration::days(2) - time::Duration::minutes(10))
+        .replace_nanosecond(0)
+        .unwrap()
+        .format(&Rfc3339)
+        .unwrap();
+    for query in intake_queries(&since) {
+        recorded.requests.push(json!({"request": {"get": format!("{API_ROOT}search/issues?q={query}&sort=updated&order=asc&per_page=20&page=1")},
+            "answer": {"status": 200, "link": null, "body": {"items": [], "total_count": 0, "incomplete_results": false}}}));
+    }
+    recorded.requests.push(json!({"request": {"get": format!("{API_ROOT}orgs/cgwalters-forge/repos?per_page=100")},
+        "answer": {"status": 200, "link": null, "body": [{"full_name": FORK, "topics": ["bot-midstream"]}]}}));
+    recorded.requests.push(
+        json!({"request": {"get": format!("{API_ROOT}repos/{FORK}")},
+        "answer": {"status": 200, "link": null, "body": {"full_name": FORK, "fork": true,
+            "has_issues": true, "parent": {"full_name": UPSTREAM}}}}),
+    );
+    followed(&mut recorded, (FORK, 1), json!({}), json!([]));
+    let nodes = recorded
+        .requests
+        .iter_mut()
+        .rev()
+        .find(|entry| entry["request"]["graphql"] == fnv(&board_query(false, false)))
+        .unwrap()["answer"]
+        .pointer_mut("/data/repositoryOwner/projectV2/items/nodes")
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    let template = nodes
+        .iter()
+        .find(|node| node["content"]["__typename"] == "Issue")
+        .unwrap()
+        .clone();
+    for (n, repo, author, status, priority, age_hours) in [
+        (3703, UPSTREAM, "cgwalters", "Todo", Value::Null, 144),
+        (3704, UPSTREAM, "visitor", "Todo", Value::Null, 200),
+        (3705, UPSTREAM, "cgwalters", "Todo", Value::Null, 24),
+        (
+            3706,
+            UPSTREAM,
+            "cgwalters",
+            "Todo",
+            json!({"name":"P1"}),
+            200,
+        ),
+        (3707, UPSTREAM, "cgwalters", "Blocked", Value::Null, 200),
+        (3708, "other/project", "cgwalters", "Todo", Value::Null, 200),
+    ]
+    .into_iter()
+    .chain(
+        (3710..3715)
+            .rev()
+            .map(|n| (n, UPSTREAM, "cgwalters", "Todo", Value::Null, 25)),
+    ) {
+        let mut card = template.clone();
+        card["priority"] = priority;
+        card["status"] = json!({"name":status});
+        card["content"]["number"] = json!(n);
+        card["content"]["repository"]["nameWithOwner"] = json!(repo);
+        card["content"]["author"]["login"] = json!(author);
+        let created = recorded.now - time::Duration::hours(age_hours);
+        card["content"]["createdAt"] = json!(created.format(&Rfc3339).unwrap());
+        nodes.push(card);
+    }
+    let settings = json!({"notifications": true, "pr": {"fixPools": ["claude"]},
+        "midstream": {"owner": "cgwalters-forge", "topic": "bot-midstream"}});
+    let off = preview_within(&config(settings.clone()), &recorded, 120);
+    let mut enabled = settings;
+    enabled["reportStaleUpstreamTodo"] = json!(true);
+    let enabled = config(enabled);
+    let on = preview_within(&enabled, &recorded, 120);
+    let line = "upstream Todo: 6 operator issue(s) older than a day without Priority, outside workRepositories: upstream/project#3703, upstream/project#3710, upstream/project#3711, upstream/project#3712, upstream/project#3713; plans and runs not checked";
+    assert_eq!(on.failures, 0, "{:#?}", on.lines);
+    assert!(
+        off.lines
+            .iter()
+            .any(|l| l.starts_with("budget:") && l.contains("more candidate(s) wait")),
+        "{:#?}",
+        off.lines
+    );
+    assert!(
+        off.lines
+            .iter()
+            .all(|l| !l.contains("upstream/project#3703"))
+    );
+    let mut lines = on.lines.clone();
+    lines.retain(|l| l != line);
+    assert_eq!(on.lines.len(), lines.len() + 1, "{:#?}", on.lines);
+    assert_eq!(off.lines, lines);
+    assert_eq!(off.spent.requests, on.spent.requests);
+    assert_eq!(off.planned_starts, on.planned_starts);
+
+    // The status snapshot is a separate read. Losing it must not suppress a
+    // finding from the scheduling board already in memory.
+    recorded
+        .requests
+        .retain(|entry| entry["answer"].pointer("/data/node/items").is_none());
+    let unread = preview_within(&enabled, &recorded, 120);
+    assert!(
+        unread
+            .lines
+            .iter()
+            .any(|l| l.contains("reading the whole board")),
+        "{:#?}",
+        unread.lines
+    );
+    assert_eq!(
+        unread.lines.iter().filter(|l| *l == line).count(),
+        1,
+        "{:#?}",
+        unread.lines
+    );
+}
+
 /// A midstream fork with issues disabled stages its upstream's direction in
 /// the tracker: `trackingRepo` where set, else `dispatchRepo`
 /// (agent-board#1157); the pass says so, and the poll's intake routes name
