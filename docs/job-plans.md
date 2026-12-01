@@ -93,9 +93,15 @@ claim free, at most one takes it.
 
 The claim is the incident. The dispatch takes it at the send, with the
 start's lease, and gives it back where the start sent nothing (a refused
-lease or an HTTP 4xx). An ambiguous answer keeps it. A claim names its issue
-and holds for 24 hours, until the bot's open pull request for that issue
-from a `dispatch/` branch (one that closes or is part of the issue) is found.
+lease or an HTTP 4xx). An ambiguous answer keeps it. Before binding, a claim
+holds for 24 hours against repairs of other issues. If GitHub names a fresh
+dispatch's run, the pass records it in the claim commit's tree so older versions
+can still read the message during rollback. The pass prefers the bot's open pull
+request from the named run's standard publication branch, even if its issue
+link was edited. Otherwise it looks for one from a `dispatch/` branch that
+closes or is part of the claimed issue. A missing match never shortens the
+timeout: a configured publisher can use another branch, even if the run ended
+in failure.
 The claim is then bound to that pull request by number and holds while that
 pull request is open, whatever its body says later. A repository with more than
 100 open pull requests cannot show the claim has none, so the start fails
