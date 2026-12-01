@@ -390,7 +390,13 @@ pub(super) fn advance(
                     .map(|c| format!("#{}", c.number))
                     .collect::<Vec<_>>()
                     .join(", ");
-                lines.push(format!("{repo}: overlap recovery for {pulls} held: caller must preserve ordered commits when opening one checked replacement PR"));
+                let heads = group
+                    .iter()
+                    .map(|c| format!("#{}@{}", c.number, c.evidence.head))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let base = &group[0].evidence.base;
+                lines.push(format!("{repo}: overlap recovery for {pulls} held: caller must preserve ordered commits when opening one checked replacement PR; observed base {base}; source heads in rebuild order: {heads}"));
             }
         }
     }

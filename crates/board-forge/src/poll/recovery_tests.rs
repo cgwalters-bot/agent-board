@@ -156,6 +156,9 @@ fn overlap_recovery_replay_leaves_existing_steps_and_writes_alone() {
             fake.page(&format!("repos/{REPO}/pulls/470/files?per_page=100"), None, None, json!([{"filename":"b"}]));
         }
         let listing = format!("repos/{REPO}/pulls?state=open&per_page=100");
+        if case == "aged" {
+            listed.reverse();
+        }
         fake.page(&listing, None, None, json!(listed));
         if case == "census truncated" {
             fake.rest.get_mut(&format!("{API_ROOT}{listing}")).unwrap().2 = Some(format!("<{API_ROOT}{listing}&page=2>; rel=\"next\""));
@@ -262,9 +265,16 @@ fn overlap_recovery_replay_leaves_existing_steps_and_writes_alone() {
             _ => (),
         }
         let second = run(&fake, restored, now() + Duration::hours(1));
-        let line = format!("{REPO}: overlap recovery for #470, #471, #472 held: caller must preserve ordered commits when opening one checked replacement PR");
-        assert!(!first.lines.contains(&line), "{case}");
-        let detected = matches!(case, "aged" | "disjoint fix bounds" | "unrelated park" | "review holds off" | "dependency hold" | "dependency closed" | "action first quiet");
+        let prefix = format!("{REPO}: overlap recovery for ");
+        let holds = |outcome: &Outcome| {
+            outcome.lines.iter().filter(|l| l.starts_with(&prefix)).cloned().collect::<Vec<_>>()
+        };
+        assert!(holds(&first).is_empty(), "{case}");
+        let members: &[u64] = match case {
+            "aged" | "disjoint fix bounds" | "unrelated park" | "review holds off" | "dependency hold" | "dependency closed" | "action first quiet" => &[470, 471, 472],
+            "parked" => &[471, 472],
+            _ => &[],
+        };
         if case == "action first quiet" {
             assert!(second.lines.iter().any(|l| l.contains("quietWaits decided 1 ")), "{:?}", second.lines);
         }
@@ -306,12 +316,19 @@ fn overlap_recovery_replay_leaves_existing_steps_and_writes_alone() {
             assert!(second.lines.iter().any(|l| l.starts_with(&format!("{REPO}#470 ")) && l.contains(if case == "late dependency hold" { "not started: blocked by other/repo#12" } else { "not started: dependency hold:" })), "{case}: {:?}", second.lines);
             assert!(second.state.overlap_recovery.is_empty(), "{case}");
         }
-        assert_eq!(second.lines.contains(&line), detected, "{case}: {:?}", second.lines);
+        let expected = if members.is_empty() {
+            vec![]
+        } else {
+            let pulls = members.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+            let heads = members.iter().map(|n| format!("#{n}@{n:040x}")).collect::<Vec<_>>().join(", ");
+            vec![format!("{prefix}{pulls} held: caller must preserve ordered commits when opening one checked replacement PR; observed base {base}; source heads in rebuild order: {heads}")]
+        };
+        assert_eq!(holds(&second), expected, "{case}: {:?}", second.lines);
         if matches!(case, "failing ci" | "fix bounds") {
             assert!(second.lines.iter().any(|l| l.starts_with(&format!("{REPO}#471 ")) && l.contains("wait: open-pr-cap: land")), "{:?}", second.lines);
             assert!(second.state.overlap_recovery.is_empty());
         }
-        if detected {
+        if !members.is_empty() {
             assert_eq!(second.state.overlap_recovery.len(), 1);
             assert!(second.lines.iter().any(|l| l.contains("wait: open-pr-cap: land")));
         }
