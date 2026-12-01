@@ -86,6 +86,16 @@ outside-space requests. It is also the tracker named in cross-project triage
 filing advice (agent-board#1157). It must be in our own space, `dispatchRepo`'s
 owner or the bot's account, so the pass does not track its own tracking issues.
 
+For issues-disabled routes, operator-comment triage gets the verified parent-to-fork
+mapping, including on a reply to a bot-authored operator-request issue. If
+implementation is requested and both repositories are in `workRepositories`, the
+planner keeps the existing tracking issue and names the fork in `target_repo`;
+it does not ask for a fork issue first. A genuine missing follow-up issue is
+reported with the concrete blocker and a `needs-issue` verdict. If stage 4 already
+schedules that tracker issue with
+`triageFollowUpDays`, it can surface the existing controller hold; intake does not
+enroll the issue or create the proposed follow-up.
+
 To move dispatch **within the same owner** without losing tracking receipts,
 first pin `trackingRepo` to the old issue host, then change `dispatchRepo` in a
 later change. A bare tracking issue number resolves only in the current

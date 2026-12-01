@@ -746,15 +746,15 @@ pub fn option<'a>(value: &'a Value, key: &str) -> Result<Option<&'a Value>> {
 pub enum IntakeRoute {
     /// The fork has its own issues, so upstream issue numbers are meaningful.
     Direct(String),
-    /// The fork has issues disabled; stage in the configured tracking repository.
-    Fallback,
+    /// The named fork has issues disabled; stage in the configured tracking repository.
+    Fallback { fork: String, work: bool },
 }
 
 impl IntakeRoute {
     pub(crate) fn repository<'a>(&'a self, tracker: &'a str) -> &'a str {
         match self {
             Self::Direct(fork) => fork,
-            Self::Fallback => tracker,
+            Self::Fallback { .. } => tracker,
         }
     }
 }
@@ -881,6 +881,8 @@ pub struct PollPolicy {
     /// empty admits only ours.
     /// Reuses the operator search cursor; `notifications` stays optional.
     pub notification_intake: Option<BTreeMap<String, IntakeRoute>>,
+    /// Whether stage 4 can consider issues in the fallback tracker.
+    pub(crate) notification_tracker_work: bool,
     /// `brokerOutage`: where the inference broker's outages are recorded, so
     /// that a run they failed is not charged; none (the default) charges it.
     pub broker_outage: Option<BrokerOutage>,
@@ -1706,6 +1708,7 @@ impl PollPolicy {
             operator_comments: comments::scopes(get("operatorComments")?)?,
             notifications: notify::Notifications::from_json(get("notifications")?)?,
             notification_intake: None,
+            notification_tracker_work: false,
             broker_outage: BrokerOutage::from_json(get("brokerOutage")?)?,
             operator_answers: get("operatorAnswers")?
                 .map(|a| a.as_bool().context("operatorAnswers is not a boolean"))

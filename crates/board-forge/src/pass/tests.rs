@@ -27095,11 +27095,14 @@ fn notification_routes_require_verified_unambiguous_fork_parents() {
             json!({"request": {"get": format!("{API_ROOT}repos/o/fork")},
             "answer": {"status": status, "body": body}}),
         );
-        let routes = midstream::routes(&recorded, &["o/fork".into()]);
+        let routes = midstream::routes(&recorded, &["o/fork".into()], &["O/Fork".into()]);
         assert_eq!(routes.is_ok(), valid, "{status} {body}: {routes:?}");
         if valid && body["fork"] == true {
             let staging = match body["has_issues"] == false {
-                true => poll::IntakeRoute::Fallback,
+                true => poll::IntakeRoute::Fallback {
+                    fork: "o/fork".into(),
+                    work: true,
+                },
                 false => poll::IntakeRoute::Direct("o/fork".into()),
             };
             let routes = routes.unwrap();
@@ -27134,9 +27137,14 @@ fn notification_routes_require_verified_unambiguous_fork_parents() {
         recorded.requests.push(json!({"request": {"get": format!("{API_ROOT}repos/{repo}")},
             "answer": {"status": 200, "body": {"full_name": repo, "fork": true, "parent": {"full_name": "upstream/project"}}}}));
     }
-    assert!(midstream::routes(&recorded, &["o/fork".into(), "o/another".into()]).is_err());
+    assert!(midstream::routes(&recorded, &["o/fork".into(), "o/another".into()], &[]).is_err());
     assert!(
-        midstream::routes(&recorded, &vec!["o/fork".into(); POLL_REPOSITORY_LIMIT + 1],).is_err()
+        midstream::routes(
+            &recorded,
+            &vec!["o/fork".into(); POLL_REPOSITORY_LIMIT + 1],
+            &[]
+        )
+        .is_err()
     );
 }
 
@@ -27152,10 +27160,13 @@ fn authored_priority_maps_forks_not_staging() {
         "answer": {"status": 200, "body": {"full_name": "o/fork", "fork": true,
             "has_issues": false, "parent": {"full_name": "Upstream/Project"}}}}),
     );
-    let routes = midstream::routes(&recorded, &["o/fork".into()]).unwrap();
+    let routes = midstream::routes(&recorded, &["o/fork".into()], &[]).unwrap();
     assert_eq!(
         routes.staging["upstream/project"],
-        poll::IntakeRoute::Fallback
+        poll::IntakeRoute::Fallback {
+            fork: "o/fork".into(),
+            work: false
+        }
     );
     for (named, expected) in [
         ("o/fork", &["o/fork", "upstream/project"][..]),

@@ -637,7 +637,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             let (done, what) = self.comment_triage(
                 repo,
                 number,
-                (false, Some(&login), None),
+                (&issue, Some(&login), None),
                 (&comments, tries),
                 &said,
             )?;
@@ -1656,15 +1656,24 @@ mod tests {
         const TRACKER: &str = "upstream/midstream";
         for (pull, route, upstream) in [
             (true, IntakeRoute::Direct(TRACKER.into()), None),
-            (false, IntakeRoute::Fallback, None),
+            (
+                false,
+                IntakeRoute::Fallback {
+                    fork: "upstream/fork".into(),
+                    work: true,
+                },
+                None,
+            ),
             (false, IntakeRoute::Direct(TRACKER.into()), Some(2)),
             (false, IntakeRoute::Direct(DISPATCH.into()), None),
         ] {
             let fake = intake_github(OTHER, pull, "mention", OPERATOR);
             let mut config = search_intake(&fake, OTHER);
             let destination = route.repository(TRACKER).to_owned();
+            let staged = matches!(&route, IntakeRoute::Fallback { .. });
             config.tracking_repo = TRACKER.into();
             config.policy.notification_intake = Some(BTreeMap::from([(OTHER.into(), route)]));
+            config.policy.notification_tracker_work = true;
             let report = pass(&fake, &config, State::default(), true);
             assert_eq!(report.errors, 0, "{:?}", report.lines);
             let writes = fake.writes.borrow();
@@ -1681,6 +1690,108 @@ mod tests {
                 crate::upstream::parse(text(&issues[0].1, "/body")).unwrap(),
                 upstream
             );
+            let starts = dispatches(&fake);
+            assert_eq!(starts.len(), 1);
+            assert_eq!(starts[0]["kind"], "triage");
+            assert_eq!(starts[0]["repo"], destination);
+            assert_eq!(
+                text(&starts[0], "/task").contains("set target_repo to upstream/fork"),
+                staged
+            );
+        }
+    }
+
+    #[test]
+    fn tracker_reply_uses_only_its_own_admitted_staged_route() {
+        for (tracking_title, author, tracker_work, work, expected) in [
+            (
+                true,
+                BOT,
+                true,
+                Some(true),
+                Some("set target_repo to upstream/fork"),
+            ),
+            (
+                true,
+                BOT,
+                true,
+                Some(false),
+                Some("upstream/fork has issues disabled and is not in workRepositories"),
+            ),
+            (
+                true,
+                BOT,
+                false,
+                Some(true),
+                Some("fallback tracking repository upstream/tracker is not in workRepositories"),
+            ),
+            (
+                true,
+                BOT,
+                true,
+                None,
+                Some("no topic-admitted midstream route"),
+            ),
+            (false, BOT, true, Some(true), None),
+            (true, "visitor", true, Some(true), None),
+        ] {
+            let fake = intake_github(DISPATCH, false, "mention", OPERATOR);
+            let path = format!("{API_ROOT}repos/{DISPATCH}/issues/2");
+            {
+                let mut pages = fake.rest.borrow_mut();
+                let issue = pages.get_mut(&path).unwrap();
+                issue["user"]["login"] = author.into();
+                issue["title"] = if tracking_title {
+                    comments::tracking_title("Other/Place", 3)
+                } else {
+                    "Unrelated controller issue".into()
+                }
+                .into();
+                // The association comes from the tracking title, not the body.
+                issue["body"] = "Target: wrong/project".into();
+            }
+            reword(&fake, DISPATCH, "@worker please implement this");
+            let mut config = search_intake(&fake, DISPATCH);
+            let mut routes = BTreeMap::from([(
+                "wrong/project".into(),
+                IntakeRoute::Fallback {
+                    fork: "upstream/unrelated".into(),
+                    work: true,
+                },
+            )]);
+            if let Some(work) = work {
+                routes.insert(
+                    OTHER.into(),
+                    IntakeRoute::Fallback {
+                        fork: "upstream/fork".into(),
+                        work,
+                    },
+                );
+            }
+            config.policy.notification_intake = Some(routes);
+            config.policy.notification_tracker_work = tracker_work;
+            let report = pass(&fake, &config, State::default(), true);
+            assert_eq!(report.errors, 0, "{:?}", report.lines);
+            let starts = dispatches(&fake);
+            assert_eq!(starts.len(), 1, "{:?}", report.lines);
+            assert_eq!(starts[0]["kind"], "triage");
+            assert_eq!(starts[0]["repo"], DISPATCH);
+            assert_eq!(starts[0]["item"], "2");
+            let brief = text(&starts[0], "/task");
+            assert!(!brief.contains("upstream/unrelated"), "{brief}");
+            assert_eq!(
+                brief.contains("set target_repo"),
+                tracking_title && author == BOT && tracker_work && work == Some(true),
+                "{brief}"
+            );
+            assert_eq!(
+                brief.contains(r#"{"verdict":"needs-issue"}"#),
+                expected.is_some(),
+                "{brief}"
+            );
+            if let Some(expected) = expected {
+                assert!(brief.contains(expected), "{brief}");
+            }
         }
     }
 
@@ -2645,8 +2756,13 @@ mod tests {
             let mut config = search_intake(&fake, repo);
             config.policy.operator_review_fixes = enabled;
             if !fix {
-                config.policy.notification_intake =
-                    Some(BTreeMap::from([(repo.into(), IntakeRoute::Fallback)]));
+                config.policy.notification_intake = Some(BTreeMap::from([(
+                    repo.into(),
+                    IntakeRoute::Fallback {
+                        fork: "upstream/fork".into(),
+                        work: true,
+                    },
+                )]));
             }
             // This is not our space, but fixes on the bot's own PR are allowed.
             config.policy.own_space_only = true;

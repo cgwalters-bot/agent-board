@@ -273,19 +273,76 @@ fn pending(comments: &[Value], bot: &str, now: OffsetDateTime) -> bool {
 }
 
 /// The title of the issue in the tracker that tracks a thread.
+const TRACKING_SUFFIX: &str = ": operator request";
+
 pub(super) fn tracking_title(repo: &str, number: u64) -> String {
-    format!("{repo}#{number}: operator request")
+    format!("{repo}#{number}{TRACKING_SUFFIX}")
 }
 
 /// Match the exact GitHub API prefix and the whole case-insensitive repository
 /// name, not a transferred issue or a lookalike URL.
 pub(super) fn is_tracking_issue(issue: &Value, tracker: &str, bot: &str, title: &str) -> bool {
+    tracking_issue_identity(issue, tracker, bot) && text(issue, "/title") == title
+}
+
+fn tracking_issue_identity(issue: &Value, tracker: &str, bot: &str) -> bool {
     text(issue, "/repository_url")
         .strip_prefix(&format!("{API_ROOT}repos/"))
         .is_some_and(|repo| repo.eq_ignore_ascii_case(tracker))
         && text(issue, "/user/login") == bot
-        && text(issue, "/title") == title
         && issue.get("pull_request").is_none_or(Value::is_null)
+}
+
+/// Planning advice only. Follow-ups on the tracker name the source in the
+/// controller's tracking title; do not resolve a route from issue-body prose.
+fn staged_advice(repo: &str, issue: &Value, config: &Config, tracking: bool) -> Option<String> {
+    let routes = config.policy.notification_intake.as_ref()?;
+    let upstream = if tracking {
+        repo
+    } else {
+        let title = text(issue, "/title");
+        if !repo.eq_ignore_ascii_case(&config.tracking_repo)
+            || !tracking_issue_identity(issue, &config.tracking_repo, &config.bot)
+        {
+            return None;
+        }
+        let (upstream, number) = title.strip_suffix(TRACKING_SUFFIX)?.split_once('#')?;
+        if validate_repository(upstream).is_err() || !number.parse::<u64>().is_ok_and(|n| n > 0) {
+            return None;
+        }
+        upstream
+    };
+    let advice = match routes.get(&upstream.to_ascii_lowercase()) {
+        Some(IntakeRoute::Direct(_)) => return None,
+        Some(IntakeRoute::Fallback { .. }) if !config.policy.notification_tracker_work => format!(
+            "The fallback tracking repository {} is not in workRepositories. \
+             Do not post a staged implement plan until the tracking repository is in scheduling scope.",
+            config.tracking_repo
+        ),
+        Some(IntakeRoute::Fallback { fork, work: true }) => format!(
+            "The verified midstream fork for this upstream thread is {fork}, which has issues disabled. \
+             If the operator asks for implementation for this project, post an implement agent-board-plan \
+             on the tracking issue. Use the tracking issue's repo and number as repo and item, \
+             and set target_repo to {fork}. Require a draft PR in the fork; do not invent a fork issue. \
+             The issue must be eligible for board scheduling, and the plan still needs the caller's implement bounds."
+        ),
+        Some(IntakeRoute::Fallback { fork, work: false }) => format!(
+            "The verified midstream fork {fork} has issues disabled and is not in workRepositories. \
+             Do not post an implement plan for it or substitute another repository."
+        ),
+        None => {
+            "This upstream thread has no topic-admitted midstream route. Do not guess a target."
+                .into()
+        }
+    };
+    let fence = crate::plan::TRIAGE_FENCE;
+    Some(format!(
+        "{advice} Do not retarget controller or cross-project work. \
+         If a controller or caller change needs a follow-up issue before work can proceed, \
+         name the concrete blocker and link the existing follow-up, or propose its repository, \
+         title and body. When a follow-up issue number is still needed, end with a {fence} \
+         fenced JSON block containing {{\"verdict\":\"needs-issue\"}}."
+    ))
 }
 
 /// The bot's issues in the tracker that track a thread outside our own
@@ -457,7 +514,7 @@ fn triage_brief(
     url: &str,
     said: &[Said],
     config: &Config,
-    (kind, tracking): (&str, Option<&str>),
+    (kind, tracking, issue): (&str, Option<&str>, &Value),
 ) -> String {
     let (operator, bot) = (&config.operator, &config.bot);
     let intent = if said.iter().any(|c| explicit(&c.body, bot)) {
@@ -471,6 +528,7 @@ fn triage_brief(
         "research" => "Research it: read the thread, investigate what they ask",
         _ => "Triage it: read the thread",
     };
+    let routes = config.policy.notification_intake.as_ref();
     let answer = match tracking {
         Some(issue) => format!(
             "then report your findings or answer on {issue}, the issue that tracks it, which is your item. Post an implement plan on the issue where the work belongs under the project-work routing below, or on {issue} when no fork route applies; link any fork issue from your report. Your report stays on that issue: post nothing to the {what}. This is read-only investigation of the source: do not change its code, branch, labels, holds or fix-round markers"
@@ -492,16 +550,19 @@ fn triage_brief(
         crate::plan::VALIDATE_PLAN_JSON.into(),
         crate::plan::project_work_brief(
             &config.tracking_repo,
-            config
-                .policy
-                .notification_intake
-                .iter()
+            routes
+                .into_iter()
                 .flat_map(|routes| routes.iter())
                 .map(|(upstream, route)| {
                     (upstream.as_str(), route.repository(&config.tracking_repo))
                 }),
         ),
     ];
+    if kind == "triage"
+        && let Some(advice) = staged_advice(repo, issue, config, tracking.is_some())
+    {
+        lines.push(advice);
+    }
     lines.extend(quote(said, url, operator));
     lines.join("\n")
 }
@@ -1619,7 +1680,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             self.comment_triage(
                 repo,
                 number,
-                (pull, None, tracked.as_ref()),
+                (hit, None, tracked.as_ref()),
                 (comments, tries),
                 &said,
             )?
@@ -1943,10 +2004,11 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         &mut self,
         repo: &str,
         number: u64,
-        (pull, peer, tracked): (bool, Option<&str>, Option<&Tracked>),
+        (issue, peer, tracked): (&Value, Option<&str>, Option<&Tracked>),
         (read, tries): (&[Value], usize),
         said: &[Said],
     ) -> Result<Handled> {
+        let pull = issue.get("pull_request").is_some_and(|p| !p.is_null());
         ensure!(peer.is_none() || !pull, "a peer's run is on an issue");
         ensure!(
             peer.is_none() || tracked.is_none(),
@@ -2084,7 +2146,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 &url,
                 said,
                 self.config,
-                (kind, tracking.as_deref()),
+                (kind, tracking.as_deref(), issue),
             ),
         };
         let start = Start {
@@ -2482,9 +2544,13 @@ pub(super) mod tests {
                 routes
                     .into_iter()
                     .map(|(source, fork)| {
-                        let route = fork.map_or(IntakeRoute::Fallback, |fork| {
-                            IntakeRoute::Direct(fork.to_owned())
-                        });
+                        let route = fork.map_or_else(
+                            || IntakeRoute::Fallback {
+                                fork: "upstream/issues-off".into(),
+                                work: true,
+                            },
+                            |fork| IntakeRoute::Direct(fork.to_owned()),
+                        );
                         (source.to_owned(), route)
                     })
                     .collect(),
@@ -2499,6 +2565,7 @@ pub(super) mod tests {
                 (
                     "triage",
                     Some("https://github.com/upstream/tracker/issues/2"),
+                    &Value::Null,
                 ),
             );
             assert_eq!(

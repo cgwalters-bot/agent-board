@@ -155,6 +155,12 @@ plans without the field are not retargeted implicitly. For example, work on
 tracker#1574 for the ostree midstream uses `repo: "cgwalters-forge/tracker"`,
 `item: 1574`, `target_repo: "cgwalters-forge/ostree"`.
 
+[Operator-direction triage](pass/operator-direction.md) also receives the
+issues-disabled mapping from verified GitHub parent metadata. For an implementation
+request on an already tracked upstream thread, it can propose that same staged
+plan without waiting for a fork issue. It does not retarget cross-project or
+controller work.
+
 GitHub dispatch sends `repo=TARGET`, `issue_repo=SOURCE`, `item=N`; claims and
 receipts remain on the tracking issue. Deploy the receiving workflow's
 [`issue_repo` contract](dispatch.md#staged-issue-caller-contract) before using

@@ -30,7 +30,11 @@ pub(super) struct Routes {
 /// A fork with issues disabled cannot hold the tracking issue staged there,
 /// and GitHub refuses that write every pass (HTTP 410): its parent's
 /// direction is staged in the tracking repository instead.
-pub(super) fn routes(client: &impl Rest, repositories: &[String]) -> Result<Routes> {
+pub(super) fn routes(
+    client: &impl Rest,
+    repositories: &[String],
+    work: &[String],
+) -> Result<Routes> {
     ensure!(
         repositories.len() <= POLL_REPOSITORY_LIMIT,
         "too many midstream routes"
@@ -50,7 +54,10 @@ pub(super) fn routes(client: &impl Rest, repositories: &[String]) -> Result<Rout
         let parent = text(&fork, "/parent/full_name");
         validate_repository(parent).context("midstream parent")?;
         let staging = match fork["has_issues"] == false {
-            true => IntakeRoute::Fallback,
+            true => IntakeRoute::Fallback {
+                fork: repository.to_owned(),
+                work: work.iter().any(|r| r.eq_ignore_ascii_case(repository)),
+            },
             false => IntakeRoute::Direct(repository.to_owned()),
         };
         let parent = parent.to_ascii_lowercase();
@@ -73,7 +80,7 @@ pub(super) fn planning(
     work: &[String],
     tracker: &str,
 ) -> Result<String> {
-    let read = routes(client, repositories)?;
+    let read = routes(client, repositories, work)?;
     Ok(plan::project_work_brief(
         tracker,
         read.forks.iter().filter_map(|(upstream, fork)| {
