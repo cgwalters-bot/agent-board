@@ -611,9 +611,13 @@ head, a real successful completed run of the configured per-repository review
 dispatch workflow, matching repository/default branch/head title, submission
 within its latest attempt, and a bot-authored durable reservation for that head
 preceding the run. It also reads **one page**, at most 100 jobs
-(`MAX_REVIEW_JOBS`), of that exact attempt. Exactly one successful completed job
-must have the fixed name `agent-board-review-result-v1` (`RESULT_JOB`), name the
-same run ID and contain the review's submission time in its start/end interval.
+(`MAX_REVIEW_JOBS`), of that exact attempt. Exactly one job must match the
+reserved name `agent-board-review-result-v1` (`RESULT_JOB`) or GitHub's
+reusable-workflow form `CALLER-JOB / agent-board-review-result-v1`, with one
+nonblank caller job name and the exact ` / ` separator. Nested caller prefixes
+and other names that merely contain the reserved name do not count. That one
+job must be completed and successful, name the same run ID and contain the
+review's submission time in its start/end interval.
 The trusted default-branch caller must reserve that job name for the independently
 checked review-result writer, conditional on `kind=review`, and must not execute
 the untrusted head with its write token. A general implementation job with a

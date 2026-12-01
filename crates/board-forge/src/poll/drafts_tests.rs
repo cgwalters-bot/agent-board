@@ -94,6 +94,40 @@ fn draft_review_verified_completion_repeat_push_and_ci_change() {
 }
 
 #[test]
+fn draft_review_result_writer_names() {
+    use drafts::Bucket::{Deep, Quick};
+    let writer = drafts::RESULT_JOB;
+    let called = format!("Run review / {writer}");
+    for (names, run_id, bucket) in [
+        (vec![writer.into()], REVIEW_RUN, Quick),
+        (vec![called.clone()], REVIEW_RUN, Quick),
+        (vec![writer.into(), called.clone()], REVIEW_RUN, Deep),
+        (vec![format!("{called}-extra")], REVIEW_RUN, Deep),
+        (vec![format!("Run review / other-{writer}")], REVIEW_RUN, Deep),
+        (vec![format!("Run review/{writer}")], REVIEW_RUN, Deep),
+        (vec![format!(" / {writer}")], REVIEW_RUN, Deep),
+        (vec![format!("Outer / {called}")], REVIEW_RUN, Deep),
+        (vec![called.clone()], REVIEW_RUN + 1, Deep),
+    ] {
+        let (mut fake, cfg) = draft_fixture();
+        let path = format!("{API_ROOT}repos/{DRAFT_REPO}/actions/runs/{REVIEW_RUN}/attempts/1/jobs?per_page=100");
+        let page = &mut fake.rest.get_mut(&path).unwrap().3;
+        let jobs: Vec<_> = names.iter().map(|name| {
+            let mut job = page["jobs"][0].clone();
+            job["name"] = json!(name);
+            job["run_id"] = json!(run_id);
+            job
+        }).collect();
+        *page = json!({"total_count": jobs.len(), "jobs": jobs});
+
+        let out = draft_pass(&fake, &cfg, false, None);
+        assert_eq!(out.errors, 0, "{names:?}, {run_id}: {:?}", out.lines);
+        let assessment = out.waits[0].review_bucket.as_ref().unwrap();
+        assert_eq!(assessment.bucket, bucket, "{names:?}, {run_id}: {assessment:?}");
+    }
+}
+
+#[test]
 fn draft_review_vetoes_forgery_staleness_and_incomplete_reads() {
     for bad in ["author", "run", "title", "interval", "job", "job-interval", "job-page", "reservation", "head", "result", "semantic", "risk", "description", "category", "evidence", "file-page", "file-count", "unknown-path", "rename", "ci-page", "ci-count", "ci-head", "ci-pending", "required", "reviews"] {
         let (mut fake, cfg) = draft_fixture();
