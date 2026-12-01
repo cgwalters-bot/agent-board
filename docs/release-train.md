@@ -133,6 +133,19 @@ is sorted by repository, file, wrapper path and current pin. Multiple files
 and different pins in one repository produce one PR. Already-current files
 need no edit or PR.
 
+Set `followReleasePins: true` to compare declared release pins for `@main`
+callers instead of comparing their workflow trees. The train starts at the
+wrappers those callers reference and follows local reusable calls at the same
+commit, at both `main` and the merged bump. Commit-pinned release workflows,
+release actions and checkouts, and secure-host action pins must match at their
+points of use. This checks pins, not whether the workflows behave identically.
+A changed pin holds completion, and unreadable files, unsupported reusable
+calls, or a missing release pin (or missing secure-host pin with `secureHost`)
+refuse completion. The walk reads at most 32 workflow files per commit, each
+at most 256 KiB, within the pass's existing request and response byte limits.
+The default-branch and tag checks still apply. This option is off by default;
+it does not use `unreachedWorkflows` and does not change SHA-pinned callers.
+
 `callers` entries add extra files, including test fixture strings, and select
 fork-name overrides; they never restrict discovery. Files are deduplicated.
 An entry with `files: []` only overrides a discovered repository's fork. The
@@ -199,7 +212,8 @@ identical reference in a `run` string is left untouched.
 ## Configuration
 
 The file comes from the caller's protected default branch; every key is
-required except `secureHost`, `callers`, `requestLimit` and `unreachedWorkflows`, and unknown keys are refused. `callers`
+required except `secureHost`, `callers`, `requestLimit`, `unreachedWorkflows`
+and `followReleasePins`, and unknown keys are refused. `callers`
 may be omitted or empty. An example with an additive test fixture exception:
 
 ```json
