@@ -210,6 +210,17 @@ pub(super) fn write(
     (name, parent): (&str, Option<&str>),
     message: &str,
 ) -> Result<bool> {
+    Ok(write_commit(client, repo, (name, parent), message, None)?.is_some())
+}
+
+/// Like `write`, but choose the tree's marker and return the new commit ID.
+pub(super) fn write_commit(
+    client: &impl Rest,
+    repo: &str,
+    (name, parent): (&str, Option<&str>),
+    message: &str,
+    marker: Option<&str>,
+) -> Result<Option<String>> {
     // Lease messages name potentially private work items and remain in Git
     // history after release. Refuse before creating even an unreachable
     // object in a public or unreadable destination.
@@ -221,12 +232,16 @@ pub(super) fn write(
     let git = format!("{API_ROOT}repos/{repo}/git");
     let trees = format!("{git}/trees");
     // GitHub refuses to create an empty tree.
-    let entry = json!({"path": TREE_FILE, "mode": "100644", "type": "blob", "content": TREE_TEXT});
+    let entry = json!({"path": marker.unwrap_or(TREE_FILE), "mode": "100644", "type": "blob", "content": TREE_TEXT});
     let (_, tree) = plan::send(client, "POST", &trees, &json!({"tree": [entry]}), 0)?;
     let parents: Vec<&str> = parent.into_iter().collect();
     let body = json!({"message": message, "tree": text(&tree, "/sha"), "parents": parents});
     let (_, commit) = plan::send(client, "POST", &format!("{git}/commits"), &body, 0)?;
     let sha = text(&commit, "/sha");
+    ensure!(
+        !sha.is_empty(),
+        "creating a commit for {name}: no commit ID"
+    );
     let (status, answer) = match parent {
         None => {
             let body = json!({"ref": format!("refs/{name}"), "sha": sha});
@@ -239,8 +254,8 @@ pub(super) fn write(
     };
     let said = text(&answer, "/message");
     match status {
-        200 | 201 => Ok(true),
-        422 if said.contains(TAKEN) || MOVED.iter().any(|m| said.contains(m)) => Ok(false),
+        200 | 201 => Ok(Some(sha.to_owned())),
+        422 if said.contains(TAKEN) || MOVED.iter().any(|m| said.contains(m)) => Ok(None),
         status => bail!("writing {name}: GitHub HTTP status {status}: {said}"),
     }
 }
@@ -512,7 +527,7 @@ pub struct Dispatch<'a, C, D> {
     /// A CI repair's start ([`ci_repair`]): it takes its repository's claim
     /// before anything else, and gives it back where it sends nothing.
     pub ci_repair: bool,
-    pub claimed: RefCell<Option<ci_repair::Claim>>,
+    pub(super) claimed: RefCell<Option<ci_repair::Taken>>,
 }
 
 impl<'a, C, D> Dispatch<'a, C, D> {
@@ -615,13 +630,7 @@ impl<C: Rest, D: Rest> Rest for Dispatch<'_, C, D> {
 impl<C: Rest, D: Rest> Dispatch<'_, C, D> {
     /// [`Rest::send`] of the request, with its lease where `leases` is on.
     fn send_leased(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
-        if !self.config.leases {
-            self.sent.set(true);
-            let answer = self.dispatcher.send(method, url, body)?;
-            self.status.set(Some(answer.0));
-            return Ok(answer);
-        }
-        if self.reserved.borrow().is_none() {
+        if self.config.leases && self.reserved.borrow().is_none() {
             let request = Request {
                 pool: self.pool,
                 item: self.item,
@@ -642,28 +651,44 @@ impl<C: Rest, D: Rest> Dispatch<'_, C, D> {
         self.sent.set(true);
         let answer = self.dispatcher.send(method, url, body)?;
         self.status.set(Some(answer.0));
-        if let Some(run) = (answer.1["workflow_run_id"].as_u64())
-            .or(self.rerun)
-            .filter(|_| answer.0 < 300)
+        let run = answer.1["workflow_run_id"].as_u64();
+        let binding = match run.or(self.rerun) {
+            Some(run) if self.config.leases && answer.0 < 300 => self.bind_dispatch_lease(run),
+            _ => Ok(()),
+        };
+        // Bind the lease first, but still try to record the accepted dispatch
+        // if lease binding failed. A rerun reuses its old run ID and does not
+        // name a fresh dispatch.
+        if self.rerun.is_none()
+            && (200..300).contains(&answer.0)
+            && let Some(run) = run.filter(|id| *id > 0)
+            && let Some(claim) = self.claimed.borrow().as_ref()
+            && let Err(error) = ci_repair::record_run(self.client, self.config, claim, run)
         {
-            let reserved = self.reserved.borrow();
-            let held = reserved.as_ref().context("dispatch has no reservation")?;
-            for found in read(self.client, &self.config.dispatch_repo, self.now)? {
-                if found.held.as_ref() == Some(held) {
-                    let mut bound = held.lease.clone();
-                    bound.run = run;
-                    // A caller may have adopted it already. Never overwrite
-                    // a new generation, even if the answer arrives late.
-                    write(
-                        self.client,
-                        &self.config.dispatch_repo,
-                        (&found.name, Some(&found.sha)),
-                        &serde_json::to_string(&bound)?,
-                    )?;
-                }
+            eprintln!("Could not record run {run} on the CI repair claim: {error:#}");
+        }
+        binding?;
+        Ok(answer)
+    }
+
+    fn bind_dispatch_lease(&self, run: u64) -> Result<()> {
+        let reserved = self.reserved.borrow();
+        let held = reserved.as_ref().context("dispatch has no reservation")?;
+        for found in read(self.client, &self.config.dispatch_repo, self.now)? {
+            if found.held.as_ref() == Some(held) {
+                let mut bound = held.lease.clone();
+                bound.run = run;
+                // A caller may have adopted it already. Never overwrite
+                // a new generation, even if the answer arrives late.
+                write(
+                    self.client,
+                    &self.config.dispatch_repo,
+                    (&found.name, Some(&found.sha)),
+                    &serde_json::to_string(&bound)?,
+                )?;
             }
         }
-        Ok(answer)
+        Ok(())
     }
 }
 

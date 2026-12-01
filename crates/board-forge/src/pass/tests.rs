@@ -6236,6 +6236,8 @@ pub(super) struct Forge {
     passes: Vec<Value>,
     /// A confirmed response to workflow dispatch, instead of a successful start.
     dispatch_status: Option<u16>,
+    /// Stateful Git data for tests that take real (simulated) refs on apply.
+    git: Option<ci_repair::tests::Forge>,
     /// Fails the first write whose method and URL contain it before it is
     /// made, unlike `fail`, which loses the answer to one that was.
     refuse: RefCell<Option<String>>,
@@ -6296,6 +6298,7 @@ impl Forge {
             on_get: None,
             passes: vec![],
             dispatch_status: None,
+            git: None,
             refuse: RefCell::new(None),
             rival: None,
             chain_reads: RefCell::new(Vec::new()),
@@ -6550,6 +6553,13 @@ impl Broker for Forge {
 impl Rest for Forge {
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
         self.failing(&format!("GET {url}"))?;
+        if let Some(git) = &self.git
+            && let Some(path) =
+                url.strip_prefix(&format!("{API_ROOT}repos/cgwalters-forge/tracker"))
+            && (path.is_empty() || path.starts_with("/git/"))
+        {
+            return git.get(url, validator);
+        }
         let runs = format!("{API_ROOT}repos/cgwalters-forge/tracker/actions/");
         if url == format!("{runs}runs/4242") {
             return Ok(listed(json!({"id": 4242, "workflow_id": 77})));
@@ -6585,6 +6595,11 @@ impl Rest for Forge {
             bail!("connection refused during {what}");
         }
         drop(refuse);
+        if let Some(git) = &self.git
+            && url.starts_with(&format!("{API_ROOT}repos/cgwalters-forge/tracker/git/"))
+        {
+            return git.send(method, url, body);
+        }
         let written = self.write(method, url, body)?;
         self.failing(&what)?;
         Ok(written)
@@ -19709,38 +19724,29 @@ fn ci_repair_start_waits_on_its_repositorys_claim() {
     use crate::pass::ci_repair::{CLAIM_SECONDS, Claim, ref_name};
     let repo = "cgwalters-forge/tracker";
     let name = "hold cgwalters-forge/tracker#446: ";
-    // Whether ciRepair is on, the claim's issue and pull request (none:
+    // Whether ciRepair is on, the claim's issue, pull request and run (none:
     // no claim), the open pull requests' authors, and the hold it gives.
     type Case<'a> = (
         bool,
-        Option<(u64, Option<u64>)>,
+        Option<(u64, Option<u64>, Option<u64>)>,
         &'a [&'a str],
         Option<&'a str>,
     );
     #[rustfmt::skip]
-    let cases: [Case; 6] = [
-        (false, Some((445, None)), &[], None),
+    let cases: [Case; 7] = [
+        (false, Some((445, None, None)), &[], None),
         (true, None, &[], None),
-        (true, Some((446, None)), &[], None),
-        (true, Some((445, None)), &[], Some("the CI repair of cgwalters-forge/tracker#445, claimed")),
-        (true, Some((445, None)), &["cgwalters-bot"], Some("CI repair cgwalters-forge/tracker#999 of cgwalters-forge/tracker#445 is open; later causes belong there; a preview does not bind its claim")),
-        (true, Some((445, Some(999))), &[], Some("CI repair cgwalters-forge/tracker#999 of cgwalters-forge/tracker#445 is open; later causes belong there")),
+        (true, Some((446, None, None)), &[], None),
+        (true, Some((445, None, None)), &[], Some("the CI repair of cgwalters-forge/tracker#445, claimed")),
+        (true, Some((445, None, Some(42))), &[], Some("the CI repair of cgwalters-forge/tracker#445, claimed")),
+        (true, Some((445, None, None)), &["cgwalters-bot"], Some("CI repair cgwalters-forge/tracker#999 of cgwalters-forge/tracker#445 is open; later causes belong there; a preview does not bind its claim")),
+        (true, Some((445, Some(999), None)), &[], Some("CI repair cgwalters-forge/tracker#999 of cgwalters-forge/tracker#445 is open; later causes belong there")),
     ];
     for (enabled, claim, authors, held) in cases {
         let case = format!("{enabled}/{claim:?}/{authors:?}");
         let mut forge = Forge::new(None, false);
+        ci_repair_plan(&mut forge.replay);
         let replay = &mut forge.replay;
-        only(replay, &["cgwalters-forge/tracker#446"]);
-        job_plan(replay, ("implement", 446), "cgwalters", None);
-        unpathed(replay);
-        let comments = &mut answer(replay, r#""name":"tracker","number":446"#)["data"]["repository"]
-            ["issue"]["comments"]["nodes"];
-        let comment = comments.as_array_mut().unwrap().last_mut().unwrap();
-        let body = comment["body"].as_str().unwrap().replace(
-            r#""kind":"implement""#,
-            r#""ci_repair":true,"kind":"implement""#,
-        );
-        comment["body"] = body.into();
         let git = format!("{API_ROOT}repos/{repo}/git");
         let mut get = |url: String, status: u16, body: Value| {
             let answer = json!({"status": status, "link": null, "body": body});
@@ -19751,7 +19757,7 @@ fn ci_repair_start_waits_on_its_repositorys_claim() {
         let at = format!("{git}/ref/{}", ref_name(repo));
         match claim {
             None => get(at, 404, json!({"message": "Not Found"})),
-            Some((item, pull)) => {
+            Some((item, pull, run)) => {
                 let taken = forge.replay.now - time::Duration::seconds(60);
                 let claim = Claim {
                     repo: repo.into(),
@@ -19771,7 +19777,18 @@ fn ci_repair_start_waits_on_its_repositorys_claim() {
                         .push(json!({"request": {"get": url}, "answer": answer}));
                 };
                 get(at, json!({"object": {"sha": "c0"}}));
-                get(format!("{git}/commits/c0"), json!({"message": message}));
+                get(
+                    format!("{git}/commits/c0"),
+                    json!({"message": message, "tree": {"sha": run.map(|_| "t0")}}),
+                );
+                if let Some(run) = run {
+                    get(
+                        format!("{git}/trees/t0"),
+                        json!({"truncated": false, "tree": [
+                            {"path": format!("{}{run}", ci_repair::RUN_MARKER), "type": "blob", "mode": "100644"}
+                        ]}),
+                    );
+                }
                 let pulls: Vec<Value> = (authors.iter())
                     .map(|login| {
                         json!({"number": 999, "user": {"login": login},
@@ -19804,6 +19821,78 @@ fn ci_repair_start_waits_on_its_repositorys_claim() {
             );
         }
     }
+}
+
+fn ci_repair_plan(replay: &mut Replay) {
+    only(replay, &["cgwalters-forge/tracker#446"]);
+    job_plan(replay, ("implement", 446), "cgwalters", None);
+    unpathed(replay);
+    let comments = &mut answer(replay, r#""name":"tracker","number":446"#)["data"]["repository"]["issue"]
+        ["comments"]["nodes"];
+    let comment = comments.as_array_mut().unwrap().last_mut().unwrap();
+    let body = comment["body"].as_str().unwrap().replace(
+        r#""kind":"implement""#,
+        r#""ci_repair":true,"kind":"implement""#,
+    );
+    comment["body"] = body.into();
+}
+
+#[test]
+fn ci_repair_binds_edited_pull_on_next_pass_when_lease_binding_fails() {
+    let repo = "cgwalters-forge/tracker";
+    let mut forge = Forge::new(None, false);
+    ci_repair_plan(&mut forge.replay);
+    forge.git = Some(ci_repair::tests::Forge::new());
+    let binding = "git/refs/agent-board/leases/0";
+    *forge.refuse.borrow_mut() = Some(format!("PATCH {API_ROOT}repos/{repo}/{binding}"));
+    let mut config = config(json!({"wip": 3, "ciRepair": true, "leases": true}));
+
+    let report = apply(&forge, &config);
+    assert_eq!(
+        forge.dispatches(),
+        [format!("{repo}#446")],
+        "{:?}",
+        report.lines
+    );
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.contains("connection refused") && line.contains(binding)),
+        "{:?}",
+        report.lines
+    );
+    let git = forge.git.take().unwrap();
+    let run = git.recorded_run(&config, repo).unwrap();
+    let mut next = Forge::new(None, false);
+    ci_repair_plan(&mut next.replay);
+    next.git = Some(git);
+    next.replay.requests.insert(
+        0,
+        json!({
+            "request": {"get": format!("{API_ROOT}repos/{repo}/pulls?state=open&per_page=100")},
+            "answer": {"status": 200, "link": null, "body": [{
+                "number": 999, "user": {"login": "cgwalters-bot"},
+                "head": {"ref": format!("{IMPLEMENT_BRANCH_PREFIX}{run}")},
+                "body": "Edited description without an issue link"
+            }]}
+        }),
+    );
+
+    // Isolate the repository claim: the first pass's unbound lease would
+    // otherwise hold this same issue before the scheduler checks the claim.
+    config.leases = false;
+    let report = apply(&next, &config);
+    assert_eq!(report.failures, 0, "{:#?}", report.lines);
+    assert!(next.dispatches().is_empty());
+    assert!(report.lines.iter().any(|line| line.contains(&format!(
+        "CI repair {repo}#999 of {repo}#446 is open; later causes belong there; its claim is bound to it"
+    ))), "{:#?}", report.lines);
+    let claim = ci_repair::read(&next, &config, repo)
+        .unwrap()
+        .claim
+        .unwrap();
+    assert_eq!((claim.item, claim.pull), (446, Some(999)));
 }
 
 /// A multi-item implement plan (agent-board#1082) is held for the operator,

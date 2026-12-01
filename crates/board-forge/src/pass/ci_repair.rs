@@ -18,19 +18,28 @@
 //! says later. A start of another issue's repair while it holds waits on it;
 //! a start or rerun of the same issue retakes it unless its pull request is
 //! open. Off by default.
+//!
+//! Keep the commit message readable by older releases, which reject unknown
+//! fields. A named run lives in the filename of the commit's sole tree entry.
+//! The same fast-forward update publishes the message and its metadata.
+//! A branch match can find a pull request even after its body is edited. A
+//! miss is not evidence for releasing a claim: configured publishers can use
+//! other branches.
 use super::*;
 
 /// The claims' refs, under `refs/`.
 pub const CI_REPAIR_REFS: &str = "agent-board/ci-repairs";
-/// How long a claim not yet bound to a pull request holds.
+/// How long a claim not yet bound to a pull request can hold.
 pub const CLAIM_SECONDS: i64 = 24 * 60 * 60;
 /// Requests a start's claim may take past its other reads: the ref, its
-/// commit, the open pull requests or the bound one, a bind, and the
-/// visibility check, tree, commit and ref of a write and of a give-back.
-pub(super) const CI_REPAIR_REQUESTS: usize = 16;
+/// commit, the open pull requests or the bound one, and writes for taking,
+/// binding, or giving back the claim. Looking for a named run takes one tree
+/// read per check; recording it takes a four-request write.
+pub(super) const CI_REPAIR_REQUESTS: usize = 24;
 /// Open pull requests read to find a claim's: a repository with more cannot
 /// show that it has none, so its claim holds.
 const OPEN_PULL_READS: u64 = 100;
+pub(super) const RUN_MARKER: &str = "ci-repair-run-";
 
 /// A claim commit's message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,7 +62,15 @@ pub struct Claim {
 pub struct Found {
     pub name: String,
     sha: Option<String>,
+    tree: Option<String>,
     pub claim: Option<Claim>,
+}
+
+/// A claim taken for a dispatch, pinned to the exact ref generation.
+#[derive(Debug)]
+pub(super) struct Taken {
+    claim: Claim,
+    sha: String,
 }
 
 /// What a repository's claim says of a start of a CI repair there.
@@ -84,6 +101,7 @@ pub fn read(client: &impl Rest, config: &Config, repo: &str) -> Result<Found> {
         return Ok(Found {
             name,
             sha: None,
+            tree: None,
             claim: None,
         });
     }
@@ -107,14 +125,46 @@ pub fn read(client: &impl Rest, config: &Config, repo: &str) -> Result<Found> {
     Ok(Found {
         name,
         sha: Some(sha.to_owned()),
+        tree: commit
+            .body
+            .pointer("/tree/sha")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         claim,
     })
 }
 
-/// The bot's open pull request for issue `item` of `repo`: from a
-/// `dispatch/` branch, saying it closes or is part of the issue, the lowest
-/// numbered of several. A list that may be incomplete is an error.
-fn repair_pull(client: &impl Rest, repo: &str, item: u64, bot: &str) -> Result<Option<u64>> {
+/// Unreadable or unrecognized metadata does not establish a named run.
+fn named_run(client: &impl Rest, config: &Config, tree: &str) -> Option<u64> {
+    if tree.is_empty() {
+        return None;
+    }
+    let url = format!("{API_ROOT}repos/{}/git/trees/{tree}", config.dispatch_repo);
+    let response = client.get(&url, None).ok()?;
+    if response.status != 200 || response.body["truncated"] != false {
+        return None;
+    }
+    let [entry] = response.body["tree"].as_array()?.as_slice() else {
+        return None;
+    };
+    if entry["type"] != "blob" || entry["mode"] != "100644" {
+        return None;
+    }
+    let id = entry["path"].as_str()?.strip_prefix(RUN_MARKER)?;
+    id.parse::<u64>()
+        .ok()
+        .filter(|run| *run > 0 && run.to_string() == id)
+}
+
+/// Prefer the named run's publication branch to issue links in the body.
+/// A list that may be incomplete is an error.
+fn repair_pull(
+    client: &impl Rest,
+    repo: &str,
+    item: u64,
+    run: Option<u64>,
+    bot: &str,
+) -> Result<Option<u64>> {
     let url = format!("{API_ROOT}repos/{repo}/pulls?state=open&per_page={OPEN_PULL_READS}");
     let response = client.get(&url, None)?;
     ensure!(
@@ -127,16 +177,26 @@ fn repair_pull(client: &impl Rest, repo: &str, item: u64, bot: &str) -> Result<O
         response.link.as_deref().and_then(next_link).is_none(),
         "{repo} has more than {OPEN_PULL_READS} open pull requests; its CI repair's cannot be found"
     );
+    let branch = run.map(|run| format!("{IMPLEMENT_BRANCH_PREFIX}{run}"));
     Ok(list
         .iter()
-        .filter(|p| {
+        .filter_map(|p| {
+            let head = text(p, "/head/ref");
+            if !text(p, "/user/login").eq_ignore_ascii_case(bot)
+                || !head.starts_with(stack::STACK_BRANCH_PREFIX)
+            {
+                return None;
+            }
+            let exact = branch.as_deref() == Some(head);
             let body = text(p, "/body");
-            text(p, "/user/login").eq_ignore_ascii_case(bot)
-                && text(p, "/head/ref").starts_with(stack::STACK_BRANCH_PREFIX)
-                && (stack::closes(body, repo, item) || stack::part_of(body, repo, item))
+            if exact || stack::closes(body, repo, item) || stack::part_of(body, repo, item) {
+                p["number"].as_u64().map(|number| (!exact, number))
+            } else {
+                None
+            }
         })
-        .filter_map(|p| p["number"].as_u64())
-        .min())
+        .min()
+        .map(|(_, number)| number))
 }
 
 /// Whether pull request `pull` of `repo` is open.
@@ -166,26 +226,33 @@ pub fn check(
     let holder = format!("{repo}#{}", claim.item);
     let (pull, bound) = match claim.pull {
         Some(pull) => (pull_open(client, repo, pull)?.then_some(pull), None),
-        None => match repair_pull(client, repo, claim.item, &config.bot)? {
-            Some(pull) => {
-                let bound = Claim {
-                    pull: Some(pull),
-                    ..claim.clone()
-                };
-                (Some(pull), Some(bound))
-            }
-            None => {
-                let lapsed = at(&Value::from(claim.expires_at.as_str())).is_none_or(|e| e <= now);
-                if lapsed || claim.item == item.number {
-                    return Ok(Admission::Free);
+        None => {
+            let run = found
+                .tree
+                .as_deref()
+                .and_then(|tree| named_run(client, config, tree));
+            match repair_pull(client, repo, claim.item, run, &config.bot)? {
+                Some(pull) => {
+                    let bound = Claim {
+                        pull: Some(pull),
+                        ..claim.clone()
+                    };
+                    (Some(pull), Some(bound))
                 }
-                let why = format!(
-                    "the CI repair of {holder}, claimed {}, has no pull request yet; its claim lapses {}",
-                    claim.taken_at, claim.expires_at
-                );
-                return Ok(Admission::Held(why, None));
+                None => {
+                    let lapsed =
+                        at(&Value::from(claim.expires_at.as_str())).is_none_or(|e| e <= now);
+                    if lapsed || claim.item == item.number {
+                        return Ok(Admission::Free);
+                    }
+                    let why = format!(
+                        "the CI repair of {holder}, claimed {}, has no pull request yet; its claim lapses {}",
+                        claim.taken_at, claim.expires_at
+                    );
+                    return Ok(Admission::Held(why, None));
+                }
             }
-        },
+        }
     };
     Ok(match pull {
         // Its pull request closed: that incident is over.
@@ -214,12 +281,12 @@ pub fn bind(client: &impl Rest, config: &Config, found: &Found, bound: &Claim) -
 /// repair of `item`: the claim, or why there is none. A claim whose pull
 /// request it finds is bound to it on the way; a lost race leaves that to
 /// the next reader.
-pub fn claim(
+pub(super) fn claim(
     client: &impl Rest,
     config: &Config,
     item: &ItemRef,
     now: OffsetDateTime,
-) -> Result<std::result::Result<Claim, String>> {
+) -> Result<std::result::Result<Taken, String>> {
     let found = read(client, config, &item.repository)?;
     if let Admission::Held(why, bound) = check(client, config, item, &found, now)? {
         // The start waits either way; binding is the next reader's to retry.
@@ -238,21 +305,45 @@ pub fn claim(
     };
     let message = serde_json::to_string(&claim)?;
     let at = (found.name.as_str(), found.sha.as_deref());
-    match lease::write(client, &config.dispatch_repo, at, &message)? {
-        true => Ok(Ok(claim)),
-        false => Ok(Err(format!(
+    match lease::write_commit(client, &config.dispatch_repo, at, &message, None)? {
+        Some(sha) => Ok(Ok(Taken { claim, sha })),
+        None => Ok(Err(format!(
             "another start took the CI repair claim of {} first",
             item.repository
         ))),
     }
 }
 
+/// Record a fresh dispatch's run if the original claim still holds. A lost
+/// race leaves the claim's existing fallback intact.
+pub(super) fn record_run(
+    client: &impl Rest,
+    config: &Config,
+    taken: &Taken,
+    run: u64,
+) -> Result<()> {
+    let message = serde_json::to_string(&taken.claim)?;
+    lease::write_commit(
+        client,
+        &config.dispatch_repo,
+        (&ref_name(&taken.claim.repo), Some(&taken.sha)),
+        &message,
+        Some(&format!("{RUN_MARKER}{run}")),
+    )?;
+    Ok(())
+}
+
 /// Gives back `claim`, taken by a start that sent nothing, saying `why`,
 /// unless it moved since.
-pub fn unclaim(client: &impl Rest, config: &Config, claim: &Claim, why: &str) -> Result<()> {
-    let found = read(client, config, &claim.repo)?;
-    if let (Some(sha), true) = (&found.sha, found.claim.as_ref() == Some(claim)) {
-        lease::write(client, &config.dispatch_repo, (&found.name, Some(sha)), why)?;
+pub(super) fn unclaim(client: &impl Rest, config: &Config, taken: &Taken, why: &str) -> Result<()> {
+    let found = read(client, config, &taken.claim.repo)?;
+    if found.sha.as_deref() == Some(&taken.sha) {
+        lease::write(
+            client,
+            &config.dispatch_repo,
+            (&found.name, Some(&taken.sha)),
+            why,
+        )?;
     }
     Ok(())
 }
@@ -302,4 +393,4 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

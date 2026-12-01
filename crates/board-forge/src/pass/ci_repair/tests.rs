@@ -10,32 +10,44 @@ const DISPATCHES: &str = "repos/cgwalters-forge/tracker/actions/workflows/dispat
 /// Called with the forge as the next claim commit is written: another start.
 type Hook = Box<dyn FnOnce(&Forge)>;
 
-/// `dispatchRepo`'s refs and commits (message, parent), the work
+struct Commit {
+    message: String,
+    parent: Option<String>,
+    tree: Option<String>,
+}
+
+/// `dispatchRepo`'s refs, commits and trees, the work
 /// repository's open pull requests and each pull request's state, and what
 /// a workflow dispatch is answered.
-struct Forge {
+pub(in crate::pass) struct Forge {
     refs: RefCell<BTreeMap<String, String>>,
-    commits: RefCell<BTreeMap<String, (String, Option<String>)>>,
+    commits: RefCell<BTreeMap<String, Commit>>,
+    trees: RefCell<BTreeMap<String, Value>>,
     open: Vec<Value>,
     more: bool,
     states: BTreeMap<u64, &'static str>,
+    run: Option<RestResponse>,
     hook: RefCell<Option<Hook>>,
     answer: u16,
+    answer_run: Option<u64>,
     dispatched: Cell<usize>,
     /// Whether reading the claim ref fails.
     broken: bool,
 }
 
 impl Forge {
-    fn new() -> Self {
+    pub(in crate::pass) fn new() -> Self {
         Self {
             refs: RefCell::default(),
             commits: RefCell::default(),
+            trees: RefCell::default(),
             open: Vec::new(),
             more: false,
             states: BTreeMap::new(),
+            run: None,
             hook: RefCell::new(None),
             answer: 204,
+            answer_run: None,
             dispatched: Cell::new(0),
             broken: false,
         }
@@ -43,9 +55,14 @@ impl Forge {
 
     /// The forge with `repo`'s claim ref at a commit of `message`.
     fn at(self, message: &str) -> Self {
-        self.commits
-            .borrow_mut()
-            .insert("c0".into(), (message.into(), None));
+        self.commits.borrow_mut().insert(
+            "c0".into(),
+            Commit {
+                message: message.into(),
+                parent: None,
+                tree: None,
+            },
+        );
         self.refs.borrow_mut().insert(ref_name(WORK), "c0".into());
         self
     }
@@ -54,11 +71,19 @@ impl Forge {
     fn message(&self) -> Option<String> {
         let refs = self.refs.borrow();
         let sha = refs.get(&ref_name(WORK))?;
-        Some(self.commits.borrow()[sha].0.clone())
+        Some(self.commits.borrow()[sha].message.clone())
     }
 
     fn claim(&self) -> Option<Claim> {
         serde_json::from_str(&self.message()?).ok()
+    }
+
+    pub(in crate::pass) fn recorded_run(&self, config: &Config, repo: &str) -> Option<u64> {
+        let found = read(self, config, repo).unwrap();
+        found
+            .tree
+            .as_deref()
+            .and_then(|tree| named_run(self, config, tree))
     }
 }
 
@@ -79,6 +104,19 @@ impl Rest for Forge {
         if path == format!("repos/{DISPATCH}") {
             return Ok(ok(json!({"private": true})));
         }
+        if path == format!("repos/{DISPATCH}/actions/runs/42") {
+            return self.run.clone().context("run lookup unavailable");
+        }
+        if let Some(prefix) = path.strip_prefix(&format!("{git}matching-refs/")) {
+            let refs: Vec<Value> = self
+                .refs
+                .borrow()
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+                .map(|(name, sha)| json!({"ref": format!("refs/{name}"), "object": {"sha": sha}}))
+                .collect();
+            return Ok(ok(refs.into()));
+        }
         if let Some(name) = path.strip_prefix(&format!("{git}ref/")) {
             if self.broken {
                 return Ok(RestResponse {
@@ -95,8 +133,15 @@ impl Rest for Forge {
             });
         }
         if let Some(sha) = path.strip_prefix(&format!("{git}commits/")) {
-            let (message, _) = self.commits.borrow()[sha].clone();
-            return Ok(ok(json!({"sha": sha, "message": message})));
+            let commit = &self.commits.borrow()[sha];
+            return Ok(ok(
+                json!({"sha": sha, "message": commit.message, "tree": {"sha": commit.tree}}),
+            ));
+        }
+        if let Some(sha) = path.strip_prefix(&format!("{git}trees/")) {
+            return Ok(ok(
+                json!({"truncated": false, "tree": self.trees.borrow()[sha]}),
+            ));
         }
         if path == format!("repos/{WORK}/pulls?state=open&per_page={OPEN_PULL_READS}") {
             let link = (self.more).then(|| format!("<{API_ROOT}{path}&page=2>; rel=\"next\""));
@@ -116,11 +161,16 @@ impl Rest for Forge {
         let path = url.strip_prefix(API_ROOT).unwrap();
         if path == DISPATCHES {
             self.dispatched.set(self.dispatched.get() + 1);
-            return Ok((self.answer, json!({})));
+            return Ok((self.answer, json!({"workflow_run_id": self.answer_run})));
         }
         let git = format!("repos/{DISPATCH}/git/");
         Ok(match (method, path.strip_prefix(&git).unwrap()) {
-            ("POST", "trees") => (201, json!({"sha": "tree"})),
+            ("POST", "trees") => {
+                let mut trees = self.trees.borrow_mut();
+                let sha = format!("t{}", trees.len());
+                trees.insert(sha.clone(), body["tree"].clone());
+                (201, json!({"sha": sha}))
+            }
             ("POST", "commits") => {
                 let hook = self.hook.borrow_mut().take();
                 if let Some(hook) = hook {
@@ -129,7 +179,14 @@ impl Rest for Forge {
                 let parent = body["parents"][0].as_str().map(str::to_owned);
                 let mut commits = self.commits.borrow_mut();
                 let sha = format!("c{}", commits.len());
-                commits.insert(sha.clone(), (text(body, "/message").into(), parent));
+                commits.insert(
+                    sha.clone(),
+                    Commit {
+                        message: text(body, "/message").into(),
+                        parent,
+                        tree: body["tree"].as_str().map(str::to_owned),
+                    },
+                );
                 (201, json!({"sha": sha}))
             }
             ("POST", "refs") => {
@@ -145,7 +202,7 @@ impl Rest for Forge {
                 assert_eq!(body["force"], false);
                 let name = name.strip_prefix("refs/").unwrap();
                 let sha = text(body, "/sha").to_owned();
-                let parent = self.commits.borrow()[&sha].1.clone();
+                let parent = self.commits.borrow()[&sha].parent.clone();
                 let mut refs = self.refs.borrow_mut();
                 match refs.get_mut(name) {
                     Some(at) if Some(&*at) == parent.as_ref() => *at = sha,
@@ -377,8 +434,8 @@ fn claim_takes_a_free_ref_atomically_and_binds_a_holder() {
         Forge::new().at(&claimed(5, None, CLAIM_SECONDS)),
     ] {
         let taken = claim(&forge, &config, &issue(7), now()).unwrap().unwrap();
-        assert_eq!((taken.item, taken.pull), (7, None));
-        assert_eq!(forge.claim(), Some(taken.clone()));
+        assert_eq!((taken.claim.item, taken.claim.pull), (7, None));
+        assert_eq!(forge.claim(), Some(taken.claim.clone()));
         // A second start sees it held.
         let why = claim(&forge, &config, &issue(8), now())
             .unwrap()
@@ -387,11 +444,18 @@ fn claim_takes_a_free_ref_atomically_and_binds_a_holder() {
         // The start that sent nothing gives it back, and only its own.
         unclaim(&forge, &config, &taken, "given back").unwrap();
         assert_eq!(forge.message().as_deref(), Some("given back"));
-        forge.refs.borrow_mut().insert(ref_name(WORK), "c0".into());
         forge
-            .commits
+            .refs
             .borrow_mut()
-            .insert("c0".into(), (claimed(9, None, 0), None));
+            .insert(ref_name(WORK), "other".into());
+        forge.commits.borrow_mut().insert(
+            "other".into(),
+            Commit {
+                message: claimed(9, None, 0),
+                parent: None,
+                tree: None,
+            },
+        );
         unclaim(&forge, &config, &taken, "given back").unwrap();
         assert_eq!(forge.claim().map(|c| c.item), Some(9));
     }
@@ -421,19 +485,47 @@ fn claim_takes_a_free_ref_atomically_and_binds_a_holder() {
 /// repair, and gives the claim back where GitHub turned the start down.
 #[test]
 fn dispatch_claims_at_the_send_and_gives_back_an_unsent_claim() {
+    // The previous release decodes only these fields, ignoring the tree.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyClaim {
+        repo: String,
+        item: u64,
+        pull: Option<u64>,
+        taken_at: String,
+        expires_at: String,
+    }
+
     let config = on();
     let url = format!("{API_ROOT}{DISPATCHES}");
-    for (answer, kept) in [(204, true), (422, false)] {
+    for (answer, answer_run, rerun, kept, recorded) in [
+        (200, Some(42), None, true, Some(42)),
+        (204, None, None, true, None),
+        (201, None, Some(42), true, None),
+        (422, None, None, false, None),
+        (502, Some(42), None, true, None),
+    ] {
         let mut forge = Forge::new();
         forge.answer = answer;
+        forge.answer_run = answer_run;
         let item = issue(7);
         let dispatch = Dispatch {
             ci_repair: true,
+            rerun,
             ..Dispatch::new((&forge, &forge), &config, (&item, "claude"), now())
         };
         let (status, _) = dispatch.send("POST", &url, &json!({})).unwrap();
         assert_eq!((status, forge.dispatched.get()), (answer, 1));
         assert_eq!(forge.claim().is_some(), kept, "{answer}");
+        assert_eq!(forge.recorded_run(&config, WORK), recorded);
+        if kept {
+            let expected: LegacyClaim = serde_json::from_str(&claimed(7, None, 0)).unwrap();
+            let message = forge.message().unwrap();
+            assert_eq!(
+                serde_json::from_str::<LegacyClaim>(&message).unwrap(),
+                expected
+            );
+        }
     }
     // Held by another repair, or with a claim that cannot be read, it sends
     // nothing and is refused, so the plan's records are released.
@@ -458,4 +550,63 @@ fn dispatch_claims_at_the_send_and_gives_back_an_unsent_claim() {
     let dispatch = Dispatch::new((&forge, &forge), &config, (&item, "claude"), now());
     dispatch.send("POST", &url, &json!({})).unwrap();
     assert_eq!(forge.dispatched.get(), 1);
+}
+
+#[test]
+fn named_dispatch_can_bind_a_pull_but_does_not_shorten_the_timeout() {
+    let config = on();
+    let branch = format!("{IMPLEMENT_BRANCH_PREFIX}42");
+    let edited = "Edited description without an issue link";
+    for (case, open, more, age, free, bound) in [
+        ("no PR", vec![], false, 0, false, None),
+        (
+            "custom branch",
+            vec![pull(9, BOT, "dispatch/custom", edited)],
+            false,
+            0,
+            false,
+            None,
+        ),
+        (
+            "named branch preferred to body link",
+            vec![
+                pull(8, BOT, "dispatch/other", "Closes #5"),
+                pull(9, BOT, &branch, edited),
+            ],
+            false,
+            CLAIM_SECONDS,
+            false,
+            Some(9),
+        ),
+        ("incomplete", vec![], true, CLAIM_SECONDS, false, None),
+        ("lapsed", vec![], false, CLAIM_SECONDS, true, None),
+    ] {
+        let mut forge = Forge::new();
+        let taken = claim(&forge, &config, &issue(5), now()).unwrap().unwrap();
+        record_run(&forge, &config, &taken, 42).unwrap();
+        forge.run = Some(ok(
+            json!({"id": 42, "status": "completed", "conclusion": "failure"}),
+        ));
+        forge.open = open;
+        forge.more = more;
+        let replacement = claim(
+            &forge,
+            &config,
+            &issue(7),
+            now() + time::Duration::seconds(age),
+        );
+        if more {
+            assert!(
+                replacement
+                    .unwrap_err()
+                    .to_string()
+                    .contains("more than 100")
+            );
+        } else {
+            assert_eq!(replacement.unwrap().is_ok(), free, "{case}");
+        }
+        let current = forge.claim().unwrap();
+        assert_eq!(current.item, if free { 7 } else { 5 }, "{case}");
+        assert_eq!(current.pull, bound, "{case}");
+    }
 }
