@@ -3801,6 +3801,127 @@ fn a_changes_diff_past_its_share_leaves_the_walk_its_requests() {
 }
 
 #[test]
+fn change_sweep_replays_a_merged_queue_blocker() {
+    use crate::changes::{diff, format_time};
+
+    const REPO: &str = "cgwalters-forge/agentic-job";
+    let mut config = config(json!({
+        "wip": 0, "changeSweepHours": 6, "store": "s.db", "state": "s.json",
+        "follow": [REPO], "pr": {"mergeQueue": {}, "agentRecovery": true,
+            "mergeAuthors": ["contributor"], "fixPools": ["claude"]}
+    }));
+    config.epics = None;
+    let first = Forge::new(None, false).replay.now;
+    let mut state = State::default();
+    for landed in [false, true] {
+        let mut forge = Forge::new(None, false);
+        let now = first + time::Duration::minutes(if landed { 10 } else { 0 });
+        let since = format_time(
+            first
+                - if landed {
+                    diff::SKEW
+                } else {
+                    diff::FIRST_WINDOW
+                },
+        )
+        .unwrap();
+        forge.replay.now = now;
+        for (number, author) in [
+            (6, "cgwalters-bot"),
+            (7, "contributor"),
+            (8, "cgwalters-bot"),
+        ] {
+            followed(
+                &mut forge.replay,
+                (REPO, number),
+                json!({"author": {"__typename":"User", "login":author},
+                "isDraft":number == 8,
+                "reviews": {"nodes":[{"state":"APPROVED", "author":{"__typename":"User", "login":"cgwalters"},
+                    "commit":{"oid":"abc"}, "submittedAt":since}], "pageInfo":{"hasPreviousPage":false}}}),
+                json!([]),
+            );
+        }
+        let root = format!("{API_ROOT}repos/{REPO}");
+        let listing = json!([{"number":6,"user":{"login":"cgwalters-bot"}},
+            {"number":7,"user":{"login":"contributor"}}, {"number":8,"user":{"login":"cgwalters-bot"}}]);
+        for entry in &mut forge.replay.requests {
+            if entry["request"]["get"] == format!("{root}/pulls?state=open&per_page=100") {
+                entry["answer"]["body"] = listing.clone();
+            }
+            if entry["request"]["get"] == format!("{root}/rules/branches/main") {
+                entry["answer"]["body"] = json!([{"type":"merge_queue"}]);
+            }
+        }
+        let entries = if landed {
+            json!([])
+        } else {
+            json!([{"pullRequest":{"number":5,"files":{"nodes":[{"path":"README.md"}],"pageInfo":{"hasNextPage":false}}}}])
+        };
+        let listed = if landed {
+            json!([{"number":5}])
+        } else {
+            json!([])
+        };
+        forge.replay.requests.extend([
+            json!({"request":{"get":format!("{API_ROOT}user")},
+                "answer":{"status":200,"body":{"login":"cgwalters-bot"}}}),
+            json!({"request":graphql_key(poll::QUEUE_QUERY, &json!({"owner":"cgwalters-forge",
+                "name":"agentic-job","branch":"main","entries":poll::QUEUE_READS,"files":overlap::FILE_READS})),
+                "answer":{"data":{"repository":{"mergeQueue":{"entries":{"nodes":entries,"pageInfo":{"hasNextPage":false}}}}}}}),
+            json!({"request":{"get":format!("{root}/issues?state=all&sort=updated&direction=asc&since={since}&per_page=100")},
+                "answer":{"status":200,"body":listed}}),
+            json!({"request":graphql_key(&diff::detail_query(&[5]), &json!({"owner":"cgwalters-forge", "name":"agentic-job", "since":since})),
+                "answer":{"data":{"repository":{"i0":{"__typename":"PullRequest", "number":5,
+                    "title":"Blocker", "url":format!("https://github.com/{REPO}/pull/5"), "state":"MERGED",
+                    "createdAt":since, "updatedAt":now.format(&Rfc3339).unwrap(), "merged":true,
+                    "mergedAt":now.format(&Rfc3339).unwrap(), "timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}}),
+        ]);
+        // Apply the observation, but cap writes so no enqueue need be mocked.
+        let limits = Limits {
+            writes: Some(0),
+            ..Limits::default()
+        };
+        let bounds = Bounds::new(
+            PASS_REQUEST_LIMIT,
+            Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT),
+        );
+        let report = block(run_within(
+            &forge,
+            &forge,
+            &config,
+            (state, Mode::Actions(&own()), limits, now),
+            &bounds,
+        ))
+        .unwrap();
+        assert_eq!(report.failures, 0, "{:#?}", report.lines);
+        for number in [6, 7] {
+            assert!(
+                report.lines.iter().any(|line| if landed {
+                    (line.starts_with(&format!("merge {REPO}#{number}:"))
+                        || (line.starts_with(&format!("{REPO}#{number} "))
+                            && line.contains(" merge: ")))
+                        && line.ends_with("held by --max-writes")
+                } else {
+                    line.starts_with(&format!("{REPO}#{number} "))
+                        && line.contains("is ahead in the merge queue")
+                }),
+                "{:#?}",
+                report.lines
+            );
+        }
+        assert_eq!(
+            !landed,
+            report
+                .lines
+                .iter()
+                .any(|line| line.starts_with(&format!("{REPO}#8 ")))
+        );
+        state = State::from_json(&report.state.unwrap().to_json()).unwrap();
+        state.changes = report.records.borrow().changes.clone();
+    }
+}
+
+#[test]
 fn change_sweep_accumulates_across_request_share_cuts() {
     change_sweep_walk(false, false, true, 160);
     for action_first in [false, true] {
