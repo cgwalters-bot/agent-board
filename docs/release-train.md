@@ -13,7 +13,13 @@ hourly.
 The steps of a train, each a pass:
 
 1. **bump**: a PR on the release repository raising the workspace version in
-   `Cargo.toml` and its path packages in `Cargo.lock`.
+   `Cargo.toml` and its path packages in `Cargo.lock`. The optional
+   `release.files` lists nested Cargo files that `--locked` needs raised with
+   them: a crate manifest declaring the workspace's version literally rather
+   than inheriting it, and a nested lockfile such as a fuzz crate's, in which
+   those path packages are raised. A listed file with nothing to raise, or that
+   is not a regular file at the edited commit, stalls; an unlisted one is not
+   detected, and its crate's lock entry still moves.
 2. **release**: once it merges into the default branch, and that branch's
    workspace version is still the train's, dispatch the release repository's
    release workflow with `version`. A tracking comment records the dispatch
@@ -212,8 +218,8 @@ identical reference in a `run` string is left untouched.
 ## Configuration
 
 The file comes from the caller's protected default branch; every key is
-required except `secureHost`, `callers`, `requestLimit`, `unreachedWorkflows`
-and `followReleasePins`, and unknown keys are refused. `callers`
+required except `release.files`, `secureHost`, `callers`, `requestLimit`,
+`unreachedWorkflows` and `followReleasePins`, and unknown keys are refused. `callers`
 may be omitted or empty. An example with an additive test fixture exception:
 
 ```json
