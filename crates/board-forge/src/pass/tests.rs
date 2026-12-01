@@ -1763,22 +1763,26 @@ fn response_cache_recorded_steady_state_comparison() {
         contextless: Cell::default(),
     };
     let config = config(json!({"state": ".state/poll.json"}));
-    let pass = |state| {
-        block(run(
+    let pass = |state, separate_bytes| {
+        block(run_with_response_cache(
             &forge,
             &forge,
             &config,
             state,
             (Mode::Preview, Limits::default()),
             forge.replay.now,
+            ResponseCacheOptions {
+                separate_bytes,
+                stage_details: true,
+            },
         ))
         .unwrap()
     };
-    let cold = pass(State::default());
+    let cold = pass(State::default(), None);
     assert_eq!(cold.failures, 0, "{:?}", cold.lines);
     let saved = State::from_json(&cold.state.unwrap().to_json()).unwrap();
     forge.reads.borrow_mut().clear();
-    let warm = pass(saved.clone());
+    let warm = pass(saved.clone(), None);
     let warm_network: usize = forge.reads.borrow().values().sum();
     let mut hot: Vec<_> = forge
         .reads
@@ -1794,13 +1798,46 @@ fn response_cache_recorded_steady_state_comparison() {
             Sha256::digest(key)
         );
     }
+    // Use just enough space for the last response kept in the cold pass.
+    let (last_key, last_entry) = saved
+        .responses
+        .iter()
+        .max_by_key(|(_, entry)| entry["last_used"].as_u64())
+        .unwrap();
+    let limit = cache::entry_bytes(last_key, last_entry);
     let mut lost_state = saved;
     // Lose only the disposable response data, not waiting asks or cursors.
     lost_state.responses.clear();
     forge.reads.borrow_mut().clear();
-    let lost = pass(lost_state);
+    let lost = pass(lost_state, None);
     let lost_network: usize = forge.reads.borrow().values().sum();
     assert_eq!(warm.failures, 0, "{:?}", warm.lines);
+    let cache_stages = |r: &Report| {
+        r.lines
+            .iter()
+            .filter(|l| l.starts_with("cache: detail ") && l.contains(": REST hits "))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let warm_stages = cache_stages(&warm);
+    let lost_stages = cache_stages(&lost);
+    // The epics reads only revalidate with saved responses. Schedule also
+    // repeats reads inside one pass, even when it starts without responses.
+    assert_eq!(
+        lost_stages,
+        [
+            "cache: detail epics: REST hits 0, misses 8 (0 evicted this pass, 8 not cached), shared 304s 0",
+            "cache: detail schedule: REST hits 7, misses 10 (0 evicted this pass, 10 not cached), shared 304s 7",
+        ]
+    );
+    assert_eq!(
+        warm_stages,
+        [
+            "cache: detail epics: REST hits 8, misses 0 (0 evicted this pass, 0 not cached), shared 304s 8",
+            "cache: detail schedule: REST hits 17, misses 0 (0 evicted this pass, 0 not cached), shared 304s 17",
+        ]
+    );
+    eprintln!("warm stages: {warm_stages:?}\nlost stages: {lost_stages:?}");
     assert!(warm.lines.iter().any(|l| l.contains("0 evicted this pass")));
     assert!(warm.lines.iter().any(|l| {
         l.starts_with("cache: evicted 0 disposable responses this pass, 0 more on save;")
@@ -1816,6 +1853,49 @@ fn response_cache_recorded_steady_state_comparison() {
     assert_eq!(decisions(&warm), decisions(&lost));
     assert_eq!(warm.planned_starts, lost.planned_starts);
     assert!(warm.spent.requests < lost.spent.requests);
+
+    // Save and restore under pressure without reaching the forge. The epics
+    // stage does not keep its entries when Schedule spends the small cache.
+    let mut tight = pass(State::default(), Some(limit));
+    assert_eq!(tight.failures, 0, "{:?}", tight.lines);
+    assert!(
+        tight.lines.iter().any(|line| {
+            line == "cache: detail epics: kept 0 entries, 0 bytes; 0 trimmed on save"
+        }),
+        "{:?}",
+        tight.lines
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("responses.json");
+    let mut state = tight.state.take().unwrap();
+    let kept = state.responses.clone();
+    assert!(!kept.is_empty());
+    let bytes: usize = kept
+        .iter()
+        .map(|(key, entry)| cache::entry_bytes(key, entry))
+        .sum();
+    assert!(tight.lines.contains(&format!(
+        "cache: detail schedule: kept {} entries, {bytes} bytes; 0 trimmed on save",
+        kept.len(),
+    )));
+    ResponseCache::take(&mut state)
+        .unwrap()
+        .save(&path)
+        .unwrap();
+    let mut state = State::from_json(&state.to_json()).unwrap();
+    ResponseCache::restore(&path, limit, &mut state);
+    assert_eq!(state.responses, kept);
+    let tight_warm = pass(state, Some(limit));
+    assert_eq!(tight_warm.failures, 0, "{:?}", tight_warm.lines);
+    assert_eq!(decisions(&warm), decisions(&tight_warm));
+    let tight_stages = cache_stages(&tight_warm);
+    assert!(
+        tight_stages.first().is_some_and(|l| {
+            l.starts_with("cache: detail epics: REST hits ") && !l.contains(", misses 0 ")
+        }),
+        "{tight_stages:?}"
+    );
+
     eprintln!(
         "measured: cold charged {}; warm charged {}, transport {}, 304s {}, points {}; lost charged {}, transport {}, 304s {}, points {}",
         cold.spent.requests,
@@ -1888,7 +1968,10 @@ fn response_cache_applying_cold_warm_and_lost_preserve_actions() {
                 state,
                 (mode, Limits::default()),
                 forge.replay.replay.now,
-                Some(CACHE_BYTES),
+                ResponseCacheOptions {
+                    separate_bytes: Some(CACHE_BYTES),
+                    ..ResponseCacheOptions::default()
+                },
             ))
             .unwrap()
         };

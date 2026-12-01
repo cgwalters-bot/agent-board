@@ -33,8 +33,7 @@ pub(super) struct Responses {
     pub entries: BTreeMap<String, Value>,
     index: Index,
     stamp: u64,
-    pub hits: usize,
-    pub misses: usize,
+    rest: [RestCounts; Stage::ALL.len()],
     pub modified: usize,
     pub graphql_reused: usize,
     pub graphql_listed: usize,
@@ -44,10 +43,19 @@ pub(super) struct Responses {
     /// than the read itself.
     pub now: Option<OffsetDateTime>,
     observations: BTreeMap<String, (usize, Version)>,
-    /// Keys this pass evicted and has not kept again, and the misses on them.
+    /// Keys this pass evicted and has not kept again.
     pub evicted: BTreeSet<String>,
-    pub evicted_misses: usize,
+    /// Current stage, only when the pass is collecting retention diagnostics.
+    pub stage: Option<Stage>,
     oversized: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RestCounts {
+    hits: usize,
+    misses: usize,
+    evicted_misses: usize,
+    revalidated: usize,
 }
 
 impl Responses {
@@ -201,30 +209,37 @@ fn last_used(entry: &Value) -> u64 {
     entry["last_used"].as_u64().unwrap_or_default()
 }
 
-fn entry_bytes(url: &str, entry: &Value) -> usize {
+pub(super) fn entry_bytes(url: &str, entry: &Value) -> usize {
     // Count the serialized key (including escaping), colon and comma too.
     json!(url).to_string().len() + entry.to_string().len() + 2
 }
 
 #[derive(Default)]
 struct Index {
-    sizes: BTreeMap<(u64, std::cmp::Reverse<String>), usize>,
+    entries: BTreeMap<(u64, std::cmp::Reverse<String>), Indexed>,
     bytes: usize,
 }
 
+struct Indexed {
+    bytes: usize,
+    stage: Option<Stage>,
+}
+
 impl Index {
-    fn insert(&mut self, url: &str, entry: &Value, size: usize) {
-        self.sizes
-            .insert((last_used(entry), std::cmp::Reverse(url.to_owned())), size);
-        self.bytes += size;
+    fn insert(&mut self, url: &str, entry: &Value, bytes: usize, stage: Option<Stage>) {
+        self.entries.insert(
+            (last_used(entry), std::cmp::Reverse(url.to_owned())),
+            Indexed { bytes, stage },
+        );
+        self.bytes += bytes;
     }
 
     fn remove(&mut self, url: &str, entry: &Value) {
-        if let Some(size) = self
-            .sizes
+        if let Some(indexed) = self
+            .entries
             .remove(&(last_used(entry), std::cmp::Reverse(url.to_owned())))
         {
-            self.bytes -= size;
+            self.bytes -= indexed.bytes;
         }
     }
 
@@ -235,11 +250,11 @@ impl Index {
         entry_limit: Option<usize>,
     ) -> Bounded {
         let mut evicted = BTreeSet::new();
-        self.sizes.retain(|(_, url), size| {
-            if *size <= MAX_ENTRY_BYTES {
+        self.entries.retain(|(_, url), indexed| {
+            if indexed.bytes <= MAX_ENTRY_BYTES {
                 return true;
             }
-            self.bytes -= *size;
+            self.bytes -= indexed.bytes;
             entries.remove(&url.0);
             evicted.insert(url.0.clone());
             false
@@ -254,11 +269,11 @@ impl Index {
         entry_limit: Option<usize>,
         mut evicted: BTreeSet<String>,
     ) -> Bounded {
-        while self.bytes > limit || entry_limit.is_some_and(|max| self.sizes.len() > max) {
-            let Some(((_, url), size)) = self.sizes.pop_first() else {
+        while self.bytes > limit || entry_limit.is_some_and(|max| self.entries.len() > max) {
+            let Some(((_, url), indexed)) = self.entries.pop_first() else {
                 break;
             };
-            self.bytes -= size;
+            self.bytes -= indexed.bytes;
             entries.remove(&url.0);
             evicted.insert(url.0);
         }
@@ -283,7 +298,7 @@ fn bound_entries(
 ) -> Bounded {
     let mut index = Index::default();
     for (url, entry) in entries.iter() {
-        index.insert(url, entry, entry_bytes(url, entry));
+        index.insert(url, entry, entry_bytes(url, entry), None);
     }
     index.bound(entries, limit, entry_limit)
 }
@@ -594,7 +609,7 @@ impl Responses {
         self.index = Index::default();
         for (key, entry) in &entries {
             self.stamp = self.stamp.max(last_used(entry));
-            self.index.insert(key, entry, entry_bytes(key, entry));
+            self.index.insert(key, entry, entry_bytes(key, entry), None);
         }
         self.entries = entries;
         let (limit, entry_limit) = (self.limit(), self.entry_limit());
@@ -619,7 +634,7 @@ impl Responses {
             }
             return;
         }
-        self.index.insert(&key, &entry, size);
+        self.index.insert(&key, &entry, size, self.stage);
         self.evicted.remove(&key);
         self.entries.insert(key, entry);
         let (limit, entry_limit) = (self.limit(), self.entry_limit());
@@ -633,17 +648,22 @@ impl Responses {
         );
     }
 
-    pub fn get(&mut self, url: &str) -> Option<Value> {
+    pub fn get(&mut self, stage: Stage, url: &str) -> Option<Value> {
         let key = format!("{url}{REPRESENTATION}");
         let entry = self.entries.get(&key).cloned();
+        let counts = &mut self.rest[stage as usize];
         if let Some(entry) = &entry {
-            self.hits += 1;
+            counts.hits += 1;
             self.keep_entry(key, entry.clone());
         } else {
-            self.misses += 1;
-            self.evicted_misses += usize::from(self.evicted.contains(&key));
+            counts.misses += 1;
+            counts.evicted_misses += usize::from(self.evicted.contains(&key));
         }
         entry
+    }
+
+    pub fn revalidated(&mut self, stage: Stage) {
+        self.rest[stage as usize].revalidated += 1;
     }
 
     pub fn entry(&self, url: &str) -> Option<&Value> {
@@ -732,16 +752,69 @@ impl Responses {
         )
     }
 
-    /// The misses: those on responses this pass evicted, and the rest, which
-    /// the cache did not hold (never kept or inherited away).
-    pub fn misses(&self) -> String {
-        format!(
-            "misses {} ({} evicted this pass, {} not cached)",
-            self.misses,
-            self.evicted_misses,
-            self.misses - self.evicted_misses
-        )
+    pub fn hits(&self) -> usize {
+        self.rest.iter().map(|counts| counts.hits).sum()
     }
+
+    pub fn misses(&self) -> String {
+        let misses = self.rest.iter().map(|counts| counts.misses).sum();
+        let evicted = self.rest.iter().map(|counts| counts.evicted_misses).sum();
+        miss_summary(misses, evicted)
+    }
+
+    /// Shared REST lookups only. The aggregate 304 count also includes
+    /// validators supplied by the poll, which do not do a shared lookup.
+    pub fn stage_lines(&self) -> impl Iterator<Item = String> + '_ {
+        Stage::ALL.into_iter().filter_map(|stage| {
+            let counts = self.rest[stage as usize];
+            (counts.hits + counts.misses > 0).then(|| {
+                format!(
+                    "cache: detail {}: REST hits {}, {}, shared 304s {}",
+                    stage.name(),
+                    counts.hits,
+                    miss_summary(counts.misses, counts.evicted_misses),
+                    counts.revalidated,
+                )
+            })
+        })
+    }
+
+    /// Attribute entries touched this pass to the last stage that inserted or
+    /// refreshed them. The final bound only removes shared entries, so the
+    /// index still has their exact sizes, including those trimmed on save.
+    pub fn retention_lines(&self, last: &Bounded) -> impl Iterator<Item = String> + '_ {
+        let mut kept = [(0, 0, 0); Stage::ALL.len()];
+        for ((_, key), indexed) in &self.index.entries {
+            if let Some(stage) = indexed.stage {
+                let (entries, bytes, trimmed) = &mut kept[stage as usize];
+                if last.evicted.contains(&key.0) {
+                    *trimmed += 1;
+                } else {
+                    *entries += 1;
+                    *bytes += indexed.bytes;
+                }
+            }
+        }
+        Stage::ALL.into_iter().filter_map(move |stage| {
+            let (entries, bytes, trimmed) = kept[stage as usize];
+            let rest = self.rest[stage as usize];
+            (entries + trimmed + rest.hits + rest.misses > 0).then(|| {
+                format!(
+                    "cache: detail {}: kept {entries} entries, {bytes} bytes; {trimmed} trimmed on save",
+                    stage.name(),
+                )
+            })
+        })
+    }
+}
+
+/// The misses: those on responses this pass evicted, and the rest, which
+/// the cache did not hold (never kept or inherited away).
+fn miss_summary(misses: usize, evicted: usize) -> String {
+    format!(
+        "misses {misses} ({evicted} evicted this pass, {} not cached)",
+        misses - evicted,
+    )
 }
 
 #[cfg(test)]
@@ -808,6 +881,34 @@ mod tests {
         bounds.shared_responses.borrow_mut().enabled = true;
         bounds.shared_responses.borrow_mut().context = Some("0".into());
         bounds
+    }
+
+    #[test]
+    fn retention_follows_the_temporary_stage_for_early_epic_reads() {
+        let forge = Forge::default();
+        let bounds = bounds();
+        bounds.shared_responses.borrow_mut().stage = Some(Stage::Setup);
+        let client = Budget {
+            inner: &forge,
+            bounds: &bounds,
+        };
+        bounds.enter(Stage::PullRequests);
+        // The authored walk reads epic liveness before the normal Epics stage.
+        let previous = bounds.stage.replace(Stage::Epics);
+        let url = format!("{API_ROOT}repos/o/r/issues/1/events");
+        client.get(&url, None).unwrap();
+        bounds.stage.set(previous);
+
+        let cache = bounds.shared_responses.borrow();
+        let mut entries = cache.entries.clone();
+        let last = bound(&mut entries, MAX_BYTES);
+        assert_eq!(
+            cache.retention_lines(&last).collect::<Vec<_>>(),
+            [format!(
+                "cache: detail epics: kept 1 entries, {} bytes; 0 trimmed on save",
+                last.bytes
+            )]
+        );
     }
 
     #[test]
@@ -928,7 +1029,11 @@ mod tests {
         }
         let responses = warm.shared_responses.borrow();
         assert_eq!(forge.conditional.get(), urls.len());
-        assert_eq!((responses.misses, responses.evicted_misses), (0, 0));
+        assert_eq!(responses.hits(), urls.len());
+        assert_eq!(
+            responses.misses(),
+            "misses 0 (0 evicted this pass, 0 not cached)"
+        );
         assert!(responses.evicted.is_empty());
     }
 
@@ -1074,6 +1179,31 @@ mod tests {
     }
 
     #[test]
+    fn retention_counts_the_last_stage_and_separates_save_trims() {
+        let mut responses = Responses::default();
+        let kept = format!("{API_ROOT}kept");
+        let trimmed = format!("{API_ROOT}trimmed");
+        let body = json!({"body": []});
+        responses.keep_entry(format!("{API_ROOT}untouched"), body.clone());
+        responses.stage = Some(Stage::Epics);
+        responses.keep_entry(kept.clone(), body.clone());
+        responses.keep_entry(trimmed, body.clone());
+        responses.stage = Some(Stage::Schedule);
+        responses.keep_entry(kept.clone(), body);
+        let mut entries = std::mem::take(&mut responses.entries);
+        let bytes = entry_bytes(&kept, &entries[&kept]);
+        let last = bound_entries(&mut entries, bytes, None);
+        assert_eq!(entries.keys().collect::<Vec<_>>(), [&kept]);
+        assert_eq!(
+            responses.retention_lines(&last).collect::<Vec<_>>(),
+            [
+                "cache: detail epics: kept 0 entries, 0 bytes; 1 trimmed on save".to_owned(),
+                format!("cache: detail schedule: kept 1 entries, {bytes} bytes; 0 trimmed on save"),
+            ]
+        );
+    }
+
+    #[test]
     fn misses_split_into_evicted_this_pass_and_not_cached() {
         let mut responses = Responses::default();
         let ok = |etag: &str| RestResponse {
@@ -1087,26 +1217,36 @@ mod tests {
         for n in 0..LEGACY_MAX_ENTRIES {
             responses.keep_validated(&format!("{API_ROOT}a/{n:04}"), &ok("1"), None);
         }
-        assert!(responses.get(&format!("{API_ROOT}a/0000")).is_some());
+        let get =
+            |cache: &mut Responses, stage, path| cache.get(stage, &format!("{API_ROOT}{path}"));
+        assert!(get(&mut responses, Stage::Setup, "a/0000").is_some());
         let mut restarted = Responses::default();
         restarted.seed(responses.entries.clone());
         restarted.keep_validated(&format!("{API_ROOT}b"), &ok("1"), None);
-        assert!(restarted.get(&format!("{API_ROOT}b")).is_some());
-        assert!(restarted.get(&format!("{API_ROOT}a/0000")).is_some());
-        assert!(restarted.get(&format!("{API_ROOT}a/0001")).is_none());
+        assert!(get(&mut restarted, Stage::Setup, "b").is_some());
+        assert!(get(&mut restarted, Stage::Setup, "a/0000").is_some());
+        assert!(get(&mut restarted, Stage::Setup, "a/0001").is_none());
         responses.keep_validated(&format!("{API_ROOT}b"), &ok("1"), None);
-        assert!(responses.get(&format!("{API_ROOT}a/0001")).is_none());
-        assert!(responses.get(&format!("{API_ROOT}c")).is_none());
+        assert!(get(&mut responses, Stage::PullRequests, "a/0001").is_none());
+        assert!(get(&mut responses, Stage::Schedule, "c").is_none());
         for _ in 0..2 {
-            assert!(responses.get(&format!("{API_ROOT}oversized")).is_none());
+            assert!(get(&mut responses, Stage::Schedule, "oversized").is_none());
             let mut large = ok("1");
             large.body = json!("x".repeat(MAX_ENTRY_BYTES));
             responses.keep_validated(&format!("{API_ROOT}oversized"), &large, None);
         }
-        assert!(responses.get(&format!("{API_ROOT}a/0000")).is_some());
+        assert!(get(&mut responses, Stage::Schedule, "a/0000").is_some());
         assert_eq!(
             responses.misses(),
             "misses 4 (1 evicted this pass, 3 not cached)"
+        );
+        assert_eq!(
+            responses.stage_lines().collect::<Vec<_>>(),
+            [
+                "cache: detail setup: REST hits 1, misses 0 (0 evicted this pass, 0 not cached), shared 304s 0",
+                "cache: detail pull requests: REST hits 0, misses 1 (1 evicted this pass, 0 not cached), shared 304s 0",
+                "cache: detail schedule: REST hits 1, misses 3 (0 evicted this pass, 3 not cached), shared 304s 0",
+            ]
         );
         let mut state = responses.entries.clone();
         state.insert(format!("{API_ROOT}0"), json!({"body": []}));

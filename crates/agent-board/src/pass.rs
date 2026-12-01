@@ -65,7 +65,7 @@ pub struct Pass {
     /// Where the pass fails, write its outcome (docs/pass/outcome.md) to FILE, which must not exist yet: its run, mode, result and confirmed starts as an agent-board/passes/v1 document. Writes nothing to the forge. GitHub live passes only.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["check_config", "record", "replay"])]
     pub passes_out: Option<PathBuf>,
-    /// Show repository resolution details as well as counts.
+    /// Show repository resolution details and shared response cache diagnostics by stage.
     #[arg(long)]
     pub verbose: bool,
 }
@@ -666,7 +666,10 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                         state,
                         (mode, limits),
                         now,
-                        args.cache.as_ref().map(|_| cache_bytes),
+                        pass::ResponseCacheOptions {
+                            separate_bytes: args.cache.as_ref().map(|_| cache_bytes),
+                            stage_details: args.verbose,
+                        },
                     ));
                     let outcome = args.passes_out.as_ref().and_then(|out| {
                         let document = pass::outcome::document(
@@ -866,7 +869,9 @@ fn save_store(path: &str, report: &Report, now: time::OffsetDateTime) -> bool {
 
 fn print_report(report: &Report, out: &mut impl Write, verbose: bool) -> Result<()> {
     for (index, line) in report.lines.iter().enumerate() {
-        if verbose || !line.starts_with("repositories: detail ") {
+        if verbose
+            || !(line.starts_with("repositories: detail ") || line.starts_with("cache: detail "))
+        {
             write_decision(out, "", line, report.stalled_heads.get(&index))?;
         }
     }
@@ -879,6 +884,22 @@ fn print_report(report: &Report, out: &mut impl Write, verbose: bool) -> Result<
 mod next_tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn cache_stage_details_are_verbose_only() {
+        let mut report = Report::default();
+        report.lines.extend([
+            "cache: totals".into(),
+            "cache: detail setup: cache counts".into(),
+        ]);
+        for verbose in [false, true] {
+            let mut out = Vec::new();
+            print_report(&report, &mut out, verbose).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("cache: totals"));
+            assert_eq!(text.contains("cache: detail setup:"), verbose);
+        }
+    }
 
     #[test]
     fn stalled_head_delimiter_is_reserved_in_pass_diagnostics() {

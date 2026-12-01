@@ -207,6 +207,23 @@ starts in progress and holds publication. It is evidence about that replay,
 not proof that the live pass repeats successful reads or that reuse is safe.
 Replay starts with empty state and does not reproduce live HTTP revalidation.
 
+To compare cold and warm GitHub previews, run `pass --verbose` with the same
+configuration and read the `cache: detail` lines. For the warm preview,
+restore a trusted private response cache from a prior applying pass; a preview
+does not save responses. To test offline without applying a pass, run
+`cargo test --locked -p board-forge response_cache_recorded_steady_state_comparison -- --nocapture`.
+
+Each stage with a shared REST lookup reports entries found, misses
+on entries evicted this pass versus other misses, and HTTP 304s that reused
+a shared response. A found entry is not necessarily revalidated: a changed
+response or a full final page still needs a fresh body. These counts do not
+include standalone poll validators, GraphQL reuse, or requests that bypass
+the cache. Retention counts shared entries and bytes projected to survive
+the final save bound, and entries trimmed by that bound. Each REST or GraphQL
+entry is counted once, under the last stage that inserted or refreshed it this
+pass. Untouched entries from a previous pass and separate poll or editor data
+are not attributed. This is a projection, not proof that saving succeeded.
+
 ### Compare two revisions
 
 A change to the pass can pass its fixtures and review and still do nothing on

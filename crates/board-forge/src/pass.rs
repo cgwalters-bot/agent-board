@@ -3389,6 +3389,16 @@ impl Bounds {
         self.finishing.set(false);
     }
 
+    /// A cache operation inherits the stage under way, including reads a
+    /// stage temporarily attributes to another stage.
+    fn cache_at_stage(&self) -> std::cell::RefMut<'_, cache::Responses> {
+        let mut cache = self.shared_responses.borrow_mut();
+        if let Some(stage) = &mut cache.stage {
+            *stage = self.stage.get();
+        }
+        cache
+    }
+
     /// What the stage under way may still read before it reaches what it
     /// keeps for the stages after it; all that is left where it keeps none.
     fn available(&self) -> usize {
@@ -4138,7 +4148,9 @@ impl<C: Rest> Rest for Budget<'_, C> {
             && !self.bounds.starting.get()
             && !self.bounds.finishing.get();
         let cached = if cacheable {
-            self.bounds.shared_responses.borrow_mut().get(url)
+            self.bounds
+                .cache_at_stage()
+                .get(self.bounds.stage.get(), url)
         } else {
             enabled
                 .then(|| self.bounds.responses.borrow().get(url).cloned())
@@ -4194,6 +4206,12 @@ impl<C: Rest> Rest for Budget<'_, C> {
             && condition.is_some()
             && let Some(cached) = &cached
         {
+            if cacheable {
+                self.bounds
+                    .shared_responses
+                    .borrow_mut()
+                    .revalidated(self.bounds.stage.get());
+            }
             validated = Some(cached);
             response.status = 200;
             response.body = cached["body"].clone();
@@ -4226,8 +4244,7 @@ impl<C: Rest> Rest for Budget<'_, C> {
         }
         if cacheable {
             self.bounds
-                .shared_responses
-                .borrow_mut()
+                .cache_at_stage()
                 .keep_validated(url, &response, validated);
         }
         if current_scope && response.status == 200 {
@@ -4427,7 +4444,7 @@ impl<C: Rest + Transport> Budget<'_, C> {
             return Ok(Some(data));
         }
         if scoped {
-            let mut shared = self.bounds.shared_responses.borrow_mut();
+            let mut shared = self.bounds.cache_at_stage();
             if self.inner.cache_context().as_ref() == shared.context.as_ref() {
                 shared.keep_comment_evidence(&url, &response, fnv(query), &data);
             }
@@ -4511,17 +4528,14 @@ impl<C: Rest + Transport> Budget<'_, C> {
         let versioned = query.versioned();
         let key = cache::Responses::graphql_key(&at, &versioned);
         let writes = self.bounds.writes.get();
-        let mut shared = self.bounds.shared_responses.borrow_mut();
+        let mut shared = self.bounds.cache_at_stage();
         if let Some(body) = shared.graphql_hit(&at, query, &key, writes) {
             return Ok((body, true));
         }
         drop(shared);
         let body = self.graphql(&versioned, vars)?;
         if self.can_reuse_items() {
-            self.bounds
-                .shared_responses
-                .borrow_mut()
-                .keep_graphql(key, query, &body);
+            self.bounds.cache_at_stage().keep_graphql(key, query, &body);
         }
         Ok((body, false))
     }
@@ -4925,11 +4939,28 @@ pub async fn run<C: Rest + Transport + crate::github::GraphQl + Broker>(
     (mode, limits): (Mode<'_>, Limits),
     now: OffsetDateTime,
 ) -> Result<Report> {
-    run_with_response_cache(client, dispatcher, config, state, (mode, limits), now, None).await
+    run_with_response_cache(
+        client,
+        dispatcher,
+        config,
+        state,
+        (mode, limits),
+        now,
+        ResponseCacheOptions::default(),
+    )
+    .await
 }
 
-/// Like [`run`], with an optional independent byte budget for a separate
-/// response file. The caller takes the responses out before saving pass state.
+#[derive(Default)]
+pub struct ResponseCacheOptions {
+    /// Independent byte budget for a separate response file. The caller
+    /// takes the responses out before saving pass state.
+    pub separate_bytes: Option<usize>,
+    /// Report per-stage shared REST lookups and projected cache retention.
+    pub stage_details: bool,
+}
+
+/// Like [`run`], with options for the shared response cache.
 pub async fn run_with_response_cache<C: Rest + Transport + crate::github::GraphQl + Broker>(
     client: &C,
     dispatcher: &C,
@@ -4937,9 +4968,9 @@ pub async fn run_with_response_cache<C: Rest + Transport + crate::github::GraphQ
     state: State,
     (mode, limits): (Mode<'_>, Limits),
     now: OffsetDateTime,
-    cache_bytes: Option<usize>,
+    cache: ResponseCacheOptions,
 ) -> Result<Report> {
-    if let Some(bytes) = cache_bytes {
+    if let Some(bytes) = cache.separate_bytes {
         ensure!(
             config.state.is_some(),
             "a separate response cache requires pass state"
@@ -4957,7 +4988,7 @@ pub async fn run_with_response_cache<C: Rest + Transport + crate::github::GraphQ
         state,
         (mode, limits),
         now,
-        (false, cache_bytes, None),
+        (false, cache, None),
     )
     .await
 }
@@ -4979,7 +5010,7 @@ pub async fn run_replay(
         State::default(),
         (Mode::Preview, limits),
         replay.now,
-        (attribute_root, None, seed),
+        (attribute_root, ResponseCacheOptions::default(), seed),
     )
     .await
 }
@@ -4991,7 +5022,7 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
     state: State,
     (mode, limits): (Mode<'_>, Limits),
     now: OffsetDateTime,
-    (attribute_root, separate_limit, seed): (bool, Option<usize>, Option<u64>),
+    (attribute_root, cache, seed): (bool, ResponseCacheOptions, Option<u64>),
 ) -> Result<Report> {
     ensure!(
         config.forgejo_board().is_none(),
@@ -4999,7 +5030,11 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
     );
     let admit_by = Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT);
     let bounds = Bounds::new(PASS_REQUEST_LIMIT, admit_by);
-    bounds.shared_responses.borrow_mut().separate_limit = separate_limit;
+    {
+        let mut responses = bounds.shared_responses.borrow_mut();
+        responses.separate_limit = cache.separate_bytes;
+        responses.stage = cache.stage_details.then_some(Stage::Setup);
+    }
     bounds.shuffle_seed.set(seed);
     if attribute_root {
         *bounds.root_reads.borrow_mut() = Some(RootReads::default());
@@ -5175,7 +5210,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         }
         report.lines.push(format!(
             "cache: hits {}, {}, 304s {}, GraphQL reuses {}, listed {}/{} item reads, network sends {} (including retries), charged requests {}, GraphQL points {}",
-            responses.hits, responses.misses(), responses.modified, responses.graphql_reused,
+            responses.hits(), responses.misses(), responses.modified, responses.graphql_reused,
             responses.graphql_listed, responses.graphql_lookups,
             report.network_sends.map(|sends| sends.to_string()).unwrap_or_else(|| "unavailable".into()),
             bounds.charged(), bounds.points.get()
@@ -5229,6 +5264,10 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
                 None => cache::bound_embedded(state),
             };
             report.lines.push(responses.evictions(&last));
+            if responses.stage.is_some() {
+                report.lines.extend(responses.stage_lines());
+                report.lines.extend(responses.retention_lines(&last));
+            }
         }
     }
     Ok(report)
