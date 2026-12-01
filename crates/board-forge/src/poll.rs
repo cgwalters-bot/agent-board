@@ -9679,15 +9679,21 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     }
 
     /// Recheck stack evidence on the same fresh read as other admission
-    /// checks. A trip away and back can leave the base name unchanged.
+    /// checks. A rewrite or a trip away and back can leave the base name
+    /// unchanged.
     fn stack_admission(&self, decided: &Value, current: &Value) -> Option<String> {
         self.stack_hold(current).or_else(|| {
-            (self.config.policy.stack_recovery
-                && text(decided, "/author/login") == self.config.bot
-                && (current["baseRefName"] != decided["baseRefName"]
-                    || current["stackChange"] != decided["stackChange"]
-                    || stack_rewrites(current).ne(stack_rewrites(decided))))
-            .then(|| "base retarget history changed after the decision".into())
+            if !self.config.policy.stack_recovery
+                || text(decided, "/author/login") != self.config.bot
+            {
+                return None;
+            }
+            if stack_rewrites(current).ne(stack_rewrites(decided)) {
+                return Some("base force-push history changed after the decision".into());
+            }
+            (current["baseRefName"] != decided["baseRefName"]
+                || current["stackChange"] != decided["stackChange"])
+                .then(|| "base retarget history changed after the decision".into())
         })
     }
 
@@ -21046,6 +21052,21 @@ mod tests {
                 "stack branch dispatch/469 was force-pushed",
             ),
             (
+                "operator reviewed before force-push",
+                LOWER,
+                "stack branch dispatch/469 was force-pushed",
+            ),
+            (
+                "operator reviewed at force-push",
+                LOWER,
+                "stack branch dispatch/469 was force-pushed",
+            ),
+            (
+                "operator reviewed after force-push",
+                LOWER,
+                "its base dispatch/469 is not the default branch main",
+            ),
+            (
                 "unnamed base force-pushed",
                 LOWER,
                 "an unnamed base branch was force-pushed",
@@ -21111,8 +21132,26 @@ mod tests {
                     | "reviewed after unread force-pushes"
                     | "unread force-pushes, never stacked"
             );
+            let reviewed_stack = case == "operator reviewed after force-push";
+            if reviewed_stack {
+                fake.lower = vec![
+                    json!({"number": 469, "state": "OPEN", "baseRefName": "main",
+                    "author": {"login": BOT}, "isCrossRepository": false}),
+                ];
+                for path in ["rules/branches", "branches"] {
+                    let main = fake.rest[&format!("{API_ROOT}repos/{REPO}/{path}/main")].clone();
+                    fake.rest.insert(
+                        format!("{API_ROOT}repos/{REPO}/{path}/dispatch%2F469"),
+                        main,
+                    );
+                }
+            }
             let rewrites = match case {
-                "lower force-pushed" | "force-pushed then retargeted" => {
+                "lower force-pushed"
+                | "operator reviewed before force-push"
+                | "operator reviewed at force-push"
+                | "operator reviewed after force-push"
+                | "force-pushed then retargeted" => {
                     vec![force_push(json!({"name": LOWER}))]
                 }
                 "unnamed base force-pushed" => vec![force_push(Value::Null)],
@@ -21192,6 +21231,9 @@ mod tests {
                 case,
                 "ordinary retargets"
                     | "reviewed after retarget"
+                    | "operator reviewed before force-push"
+                    | "operator reviewed at force-push"
+                    | "operator reviewed after force-push"
                     | "default branch force-pushed"
                     | "unnamed force-push before ordinary retarget"
                     | "unread force-push history"
@@ -21200,10 +21242,13 @@ mod tests {
             ) || action_first
             {
                 let mut approval = review("APPROVED", user("cgwalters"), HEAD, "");
-                // Before the move, so it cannot clear the hold; a default
-                // branch's force-push does not make it stale, but one GitHub
-                // left unread may postdate a review before the oldest read.
+                // A review at or before a rewrite cannot clear the hold.
+                // A default branch's force-push does not make it stale, but
+                // one GitHub left unread may postdate a review before the
+                // oldest read.
                 approval["submittedAt"] = match case {
+                    "operator reviewed before force-push" => "2026-10-12T00:50:00Z",
+                    "operator reviewed at force-push" => AT,
                     "unread force-push history" | "unread force-pushes, never stacked" => {
                         "2026-10-12T00:30:00Z"
                     }
@@ -21234,13 +21279,18 @@ mod tests {
                 .find(|line| line.contains("#470"))
                 .unwrap();
             assert!(line.contains(reason), "{case}: {line}");
-            assert!(fake.lower_reads.borrow().is_empty(), "{case}");
+            let lower_reads = if reviewed_stack {
+                &[json!(LOWER)][..]
+            } else {
+                &[]
+            };
+            assert_eq!(&*fake.lower_reads.borrow(), lower_reads, "{case}");
             if reason == " -> merged" {
                 assert!(!line.contains("stack"), "{case}: {line}");
             } else {
                 assert!(dispatcher.writes.borrow().is_empty(), "{case}: {line}");
                 assert!(fake.writes.borrow().is_empty(), "{case}");
-                if !moved {
+                if !moved && !reviewed_stack {
                     assert!(
                         outcome.waits.iter().any(|wait| wait.number == 470
                             && wait.kind == "needs-human"
@@ -21254,14 +21304,42 @@ mod tests {
     }
 
     #[test]
-    fn stacked_pull_request_deferred_review_rechecks_retarget_history() {
-        for action in [REVIEW, REVIEW_RERUN] {
-            for apply in [false, true] {
+    fn stacked_pull_request_deferred_review_rechecks_base_history() {
+        const LOWER: &str = "dispatch/469";
+        const AT: &str = "2026-10-12T00:55:00Z";
+        let rewrite = json!({"nodes": [{"__typename": "BaseRefForcePushedEvent",
+            "id": "f1", "createdAt": AT, "ref": {"name": LOWER}}],
+            "pageInfo": {"hasPreviousPage": false}});
+        let mut approval = review("APPROVED", user("cgwalters"), HEAD, "");
+        approval["submittedAt"] = "2026-10-12T01:30:00Z".into();
+        let retarget = json!({"stackChange": {"nodes": [
+            {"__typename": "BaseRefChangedEvent", "previousRefName": "main", "createdAt": AT},
+            {"__typename": "BaseRefChangedEvent", "previousRefName": LOWER, "createdAt": "2026-10-12T00:56:00Z"}
+        ], "pageInfo": {"hasPreviousPage": false}}});
+        for (base, fields, reason) in [
+            ("main", retarget, "retargeted from stack branch"),
+            (
+                LOWER,
+                json!({"stackRewrite": rewrite}),
+                "stack branch dispatch/469 was force-pushed",
+            ),
+            // The review clears the hold, but must not take a decision made
+            // before the rewrite was visible.
+            (
+                LOWER,
+                json!({"stackRewrite": rewrite, "reviews": {"nodes": [approval],
+                "pageInfo": {"hasPreviousPage": false}}}),
+                "base force-push history changed after the decision",
+            ),
+        ] {
+            for (action, apply) in [REVIEW, REVIEW_RERUN]
+                .into_iter()
+                .flat_map(|action| [(action, false), (action, true)])
+            {
                 let mut fake = github();
-                fake.late_pull_fields = Some(json!({"stackChange": {"nodes": [
-                    {"__typename": "BaseRefChangedEvent", "previousRefName": "main", "createdAt": "2026-10-12T00:55:00Z"},
-                    {"__typename": "BaseRefChangedEvent", "previousRefName": "dispatch/469", "createdAt": "2026-10-12T00:56:00Z"}
-                ], "pageInfo": {"hasPreviousPage": false}}}));
+                fake.pulls
+                    .insert(470, pull("pull-470", json!({"baseRefName": base})));
+                fake.late_pull_fields = Some(fields.clone());
                 let mut cfg = config();
                 cfg.policy.stack_recovery = true;
                 let dispatcher = Fake::default();
@@ -21282,8 +21360,11 @@ mod tests {
                     at: (0, None),
                 };
                 let (done, ran) = pass.take_review(&review).unwrap();
-                assert!(!ran, "{action}, apply={apply}: {done:?}");
-                assert!(done.unwrap().contains("retargeted from stack branch"));
+                assert!(!ran, "{reason}, {action}, apply={apply}: {done:?}");
+                assert!(
+                    done.as_deref().is_some_and(|line| line.contains(reason)),
+                    "{action}, apply={apply}: {done:?}"
+                );
                 assert!(fake.writes.borrow().is_empty());
                 assert!(dispatcher.writes.borrow().is_empty());
             }
