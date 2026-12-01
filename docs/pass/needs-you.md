@@ -177,6 +177,23 @@ pass remain listed even when their context is unread. This adds no option or
 mutation authority and remains off behind existing `holds.needsYou`; callers
 already publishing the inbox need no setting change.
 
+## Epic activity comment memo
+
+`holds.memoEpicActivity` saves work in the optional needs-you epic activity
+walk. With trusted private state, the pass batches current issue reads and
+reuses the saved operator comment dates and dispatch run IDs only when the
+issue ID, `updatedAt`, and comment count still match. It reads full comments
+on a miss or incomplete read. It never saves comment bodies in this memo.
+
+An update in the same second can leave `updatedAt` unchanged, so recent or
+clock-skewed versions are not reused. A full read is due again after four
+hours even if GitHub still reports the same version. Epic membership,
+open PR counts, run status, and the activity time windows are evaluated in
+the current pass. Scheduling and pre-dispatch reads do not use this memo.
+Use the [trusted response cache](conditional-responses.md#persisting-conditional-responses)
+to carry it across passes; a public state export cannot warm it. Upgrading
+or enabling the memo does not reset saved scheduling waits.
+
 ## Approval evidence (optional v2 extension)
 
 With `holds.approvalEvidence` (off unless set; needs `holds.needsYou`, GitHub

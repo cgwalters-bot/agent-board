@@ -6,6 +6,10 @@ const RUN_HOURS: i64 = 48;
 const COMMENT_DAYS: i64 = 7;
 /// GitHub permits up to 100 identities in one cheap validation read.
 const BATCH_SIZE: usize = 100;
+// A matching issue version is not a guarantee that all comment changes are
+// reflected in it. Bound how long optional activity can lag a full read.
+const MEMO_AGE: time::Duration = time::Duration::hours(4);
+const COMMENT_LIMIT: usize = 100;
 
 pub(in crate::pass) const CHAIN_FIELDS: &str = r#"
   __typename
@@ -18,15 +22,24 @@ pub(in crate::pass) const CHAIN_FIELDS: &str = r#"
     closingIssuesReferences(first: 2) { nodes { number repository { nameWithOwner } } totalCount }
   }
 "#;
-pub(in crate::pass) const CONTEXT_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    issueOrPullRequest(number: $number) {
-      ... on Issue {
-        number state repository { nameWithOwner }
+macro_rules! context_fields {
+    () => {
+        r#"number state repository { nameWithOwner }
         labels(first: 50) { nodes { name } totalCount }
         parent { number repository { nameWithOwner } }
         subIssues(first: 100) { nodes { number repository { nameWithOwner } } totalCount }
-        closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
+        closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }"#
+    };
+}
+
+pub(in crate::pass) const CONTEXT_QUERY: &str = concat!(
+    r#"query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      ... on Issue {
+        "#,
+    context_fields!(),
+    r#"
         comments(last: 100) { nodes { author { login } createdAt body } totalCount }
       }
       ... on PullRequest {
@@ -34,7 +47,88 @@ pub(in crate::pass) const CONTEXT_QUERY: &str = r#"query($owner: String!, $name:
       }
     }
   }
-}"#;
+}"#
+);
+
+pub(in crate::pass) fn versioned_context_query() -> String {
+    CONTEXT_QUERY.replacen(
+        "number state repository",
+        "id updatedAt number state repository",
+        1,
+    )
+}
+
+#[derive(Deserialize, Serialize)]
+enum CommentActivity {
+    Operator(String),
+    Run(u64),
+}
+
+#[derive(Deserialize, Serialize)]
+struct ActivityComments {
+    events: Vec<CommentActivity>,
+    complete: bool,
+}
+
+impl ActivityComments {
+    fn read(node: &Value, operator: &str, bot: &str) -> Result<Self> {
+        let comments = node["comments"]["nodes"]
+            .as_array()
+            .context("missing comments")?;
+        let mut evidence = Self {
+            events: Vec::new(),
+            complete: node["comments"]["totalCount"].as_u64() == Some(comments.len() as u64),
+        };
+        for comment in comments {
+            let author = comment["author"]["login"].as_str();
+            if is(author, &[operator])
+                && let Some(at) = comment["createdAt"].as_str()
+                && OffsetDateTime::parse(at, &Rfc3339).is_ok()
+            {
+                evidence
+                    .events
+                    .push(CommentActivity::Operator(at.to_owned()));
+            }
+            let body = comment["body"].as_str().unwrap_or_default();
+            if is(author, &[bot])
+                && body.starts_with(&format!("<!-- {}:", plan::DISPATCH_MARKER))
+                && let Some(run) = super::super::epics::record_run(body)
+            {
+                evidence.events.push(CommentActivity::Run(run));
+            }
+        }
+        Ok(evidence)
+    }
+
+    fn version(node: &Value, issue: &ItemRef) -> Option<Value> {
+        if key(&reference(node)?) != key(issue) {
+            return None;
+        }
+        let id = node["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)?;
+        let at = node["updatedAt"].as_str()?;
+        OffsetDateTime::parse(at, &Rfc3339).ok()?;
+        let count = node["comments"]["totalCount"].as_u64()?;
+        (count <= COMMENT_LIMIT as u64).then(|| json!([id, at, count]))
+    }
+
+    fn eligible(entry: &Value, now: OffsetDateTime) -> Option<()> {
+        let read = OffsetDateTime::parse(entry["read_at"].as_str()?, &Rfc3339).ok()?;
+        let updated = OffsetDateTime::parse(entry["version"][1].as_str()?, &Rfc3339).ok()?;
+        (updated + cache::READ_SKEW < read && now >= read && now - read < MEMO_AGE).then_some(())
+    }
+
+    fn hit(entry: &Value, version: &Value, now: OffsetDateTime) -> Option<Self> {
+        if &entry["version"] != version {
+            return None;
+        }
+        Self::eligible(entry, now)?;
+        let evidence: Self = serde_json::from_value(entry["body"].clone()).ok()?;
+        let count = version[2].as_u64()? as usize;
+        (evidence.complete && evidence.events.len() <= 2 * count).then_some(evidence)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Node {
@@ -390,17 +484,54 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             );
         }
         let mut attempted = BTreeSet::new();
+        let memo = self.activity_memo();
+        let mut contexts = BTreeMap::new();
         while let Some(issue) = pending.pop() {
             let at = key(&issue);
             if attempted.contains(&at) {
                 continue;
             }
-            if !self.room() {
+            if let Some(memo) = &memo
+                && contexts.len() < BATCH_SIZE
+                && !contexts.contains_key(&at)
+                && self.room()
+                && self.has_activity_memo(memo, &issue)
+            {
+                let mut seen = BTreeSet::from([at.clone()]);
+                let batch = std::iter::once(&issue)
+                    .chain(
+                        pending
+                            .iter()
+                            .rev()
+                            .take(BATCH_SIZE - contexts.len() - 1)
+                            .filter(|other| {
+                                let at = key(other);
+                                !attempted.contains(&at)
+                                    && !contexts.contains_key(&at)
+                                    && seen.insert(at)
+                                    && self.has_activity_memo(memo, other)
+                            }),
+                    )
+                    .collect::<Vec<_>>();
+                contexts.extend(self.activity_contexts(&batch));
+            }
+            let memo_key = memo
+                .as_deref()
+                .and_then(|memo| Self::activity_key(memo, &issue));
+            let hit = contexts.remove(&at).and_then(|node| {
+                let evidence = self.cached_activity(&issue, memo_key.as_deref()?, &node)?;
+                Some((node, evidence))
+            });
+            if hit.is_none() && !self.room() {
                 pending.push(issue);
                 break;
             }
             attempted.insert(at.clone());
-            match self.inbox_node(&issue) {
+            let result = match hit {
+                Some((node, evidence)) => self.inbox_activity(&issue, &node, Some(evidence)),
+                None => self.inbox_node(&issue, memo_key),
+            };
+            match result {
                 Ok((node, refs)) => {
                     // Only downward activity expansion remains. Upward
                     // membership is resolved independently above.
@@ -461,13 +592,137 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         }
     }
 
-    fn inbox_node(&mut self, issue: &ItemRef) -> Result<(Node, Vec<ItemRef>)> {
+    fn activity_memo(&self) -> Option<String> {
+        let responses = self.client.bounds.shared_responses.borrow();
+        if !self.config.holds.as_ref()?.memo_epic_activity
+            || !responses.enabled
+            || self.client.inner.cache_context().as_ref() != responses.context.as_ref()
+        {
+            return None;
+        }
+        // The author classification is part of the representation.
+        Some(format!(
+            "holds-activity-v1\0{}\0{}",
+            self.config.operator, self.config.bot
+        ))
+    }
+
+    fn activity_key(memo: &str, issue: &ItemRef) -> Option<String> {
+        Some(cache::Responses::graphql_key(
+            &cache::item_path(&issue.repository, issue.number)?,
+            memo,
+        ))
+    }
+
+    fn has_activity_memo(&self, memo: &str, issue: &ItemRef) -> bool {
+        Self::activity_key(memo, issue).is_some_and(|key| {
+            self.client
+                .bounds
+                .shared_responses
+                .borrow()
+                .entries
+                .get(&key)
+                .and_then(|entry| ActivityComments::eligible(entry, self.now))
+                .is_some()
+        })
+    }
+
+    /// Read relationships and open PR counts live even on memo hits. Bound
+    /// each request like the upward chain reads and fall back on any miss.
+    fn activity_contexts(&self, batch: &[&ItemRef]) -> BTreeMap<String, Value> {
+        let fields = context_fields!();
+        let mut query = String::from("query HoldsActivityVersions { ");
+        for (n, issue) in batch.iter().enumerate() {
+            let Some((owner, name)) = issue.repository.split_once('/') else {
+                continue;
+            };
+            query.push_str(&format!(
+                "r{n}: repository(owner: {}, name: {}) {{ issueOrPullRequest(number: {}) {{ ... on Issue {{ id updatedAt {fields} comments(first: 1) {{ totalCount }} }} }} }} ",
+                json!(owner),
+                json!(name),
+                issue.number
+            ));
+        }
+        query.push_str("rateLimit { cost } }");
+        let data = self
+            .client
+            .graphql_counted(&query, json!({}), "HoldsActivityVersions", batch.len())
+            .unwrap_or_default();
+        batch
+            .iter()
+            .enumerate()
+            .map(|(n, issue)| {
+                (
+                    key(issue),
+                    data[format!("r{n}")]["issueOrPullRequest"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn cached_activity(
+        &self,
+        issue: &ItemRef,
+        key: &str,
+        node: &Value,
+    ) -> Option<ActivityComments> {
+        let version = ActivityComments::version(node, issue)?;
+        let mut cache = self.client.bounds.shared_responses.borrow_mut();
+        let entry = cache.entries.get(key)?;
+        let evidence = ActivityComments::hit(entry, &version, self.now)?;
+        let entry = entry.clone();
+        cache.keep_entry(key.to_owned(), entry);
+        self.client
+            .bounds
+            .operation("HoldsContext", |row| row.3 += 1);
+        Some(evidence)
+    }
+
+    fn inbox_node(
+        &mut self,
+        issue: &ItemRef,
+        memo_key: Option<String>,
+    ) -> Result<(Node, Vec<ItemRef>)> {
         let (owner, name) = issue.repository.split_once('/').context("repository")?;
-        let data = self.client.graphql(
-            CONTEXT_QUERY,
+        let versioned;
+        let query = if memo_key.is_some() {
+            versioned = versioned_context_query();
+            &versioned
+        } else {
+            CONTEXT_QUERY
+        };
+        let data = self.client.graphql_counted(
+            query,
             json!({"owner":owner,"name":name,"number":issue.number}),
+            "HoldsContext",
+            0,
         )?;
         let node = &data["repository"]["issueOrPullRequest"];
+        let evidence = if let (Some(key), Some(version)) =
+            (memo_key, ActivityComments::version(node, issue))
+        {
+            let evidence = ActivityComments::read(node, &self.config.operator, &self.config.bot)?;
+            if evidence.complete {
+                self.client.bounds.shared_responses.borrow_mut().keep_entry(
+                    key,
+                    json!({
+                        "version": version, "read_at": self.now.format(&Rfc3339)?, "body": evidence
+                    }),
+                );
+            }
+            Some(evidence)
+        } else {
+            None
+        };
+        self.inbox_activity(issue, node, evidence)
+    }
+
+    fn inbox_activity(
+        &mut self,
+        issue: &ItemRef,
+        node: &Value,
+        evidence: Option<ActivityComments>,
+    ) -> Result<(Node, Vec<ItemRef>)> {
         ensure!(node.is_object(), "missing issue or pull request");
         let mut refs = Vec::new();
         if let Some(issues) = node.get("closingIssuesReferences") {
@@ -538,29 +793,20 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         {
             result.why.insert("open-pr".into());
         }
-        let comments = node["comments"]["nodes"]
-            .as_array()
-            .context("missing comments")?;
-        result.complete &= node["comments"]["totalCount"].as_u64() == Some(comments.len() as u64);
-        for comment in comments {
-            if is(
-                comment["author"]["login"].as_str(),
-                &[&self.config.operator],
-            ) && recent(
-                comment["createdAt"].as_str(),
-                self.now,
-                time::Duration::days(COMMENT_DAYS),
-            ) {
-                result.why.insert("operator-comment".into());
-            }
-            let body = comment["body"].as_str().unwrap_or_default();
-            if !is(comment["author"]["login"].as_str(), &[&self.config.bot])
-                || !body.starts_with(&format!("<!-- {}:", plan::DISPATCH_MARKER))
-            {
-                continue;
-            }
-            let Some(run) = super::super::epics::record_run(body) else {
-                continue;
+        let evidence = match evidence {
+            Some(evidence) => evidence,
+            None => ActivityComments::read(node, &self.config.operator, &self.config.bot)?,
+        };
+        result.complete &= evidence.complete;
+        for event in evidence.events {
+            let run = match event {
+                CommentActivity::Operator(at) => {
+                    if recent(Some(&at), self.now, time::Duration::days(COMMENT_DAYS)) {
+                        result.why.insert("operator-comment".into());
+                    }
+                    continue;
+                }
+                CommentActivity::Run(run) => run,
             };
             if !self.room() {
                 result.complete = false;

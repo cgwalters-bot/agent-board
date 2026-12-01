@@ -6698,7 +6698,8 @@ impl Transport for Forge {
                 "updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "PVTI_new"}},
                 "addSubIssue": {"issue": {"id": "I_epic"}}}));
         }
-        if query.contains(needs::epics::CHAIN_FIELDS) {
+        let activity_versions = query.starts_with("query HoldsActivityVersions {");
+        if activity_versions || query.contains(needs::epics::CHAIN_FIELDS) {
             let mut data = json!({});
             let mut read = Vec::new();
             for (n, part) in query.split("repository(owner: ").skip(1).enumerate() {
@@ -6720,7 +6721,11 @@ impl Transport for Forge {
                     .map(|a| a["repository"].clone())
                     .unwrap_or(Value::Null);
                 let node = &mut data[format!("r{n}")]["issueOrPullRequest"];
-                if let Some(fields) = node.as_object_mut()
+                if activity_versions {
+                    if let Some(comments) = node["comments"].as_object_mut() {
+                        comments.remove("nodes");
+                    }
+                } else if let Some(fields) = node.as_object_mut()
                     && let Some(state) = fields.remove("state")
                 {
                     let field = if fields.contains_key("closingIssuesReferences") {
@@ -6732,9 +6737,20 @@ impl Transport for Forge {
                 }
             }
             assert!(read.len() <= 100);
-            self.chain_reads.borrow_mut().push(read);
+            if activity_versions && query.contains("rateLimit { cost }") {
+                data["rateLimit"] = json!({"cost": 2});
+            } else if !activity_versions {
+                self.chain_reads.borrow_mut().push(read);
+            }
             return Ok(data);
         }
+        let query = if query.contains("id updatedAt number state repository")
+            && query == needs::epics::versioned_context_query()
+        {
+            needs::epics::CONTEXT_QUERY
+        } else {
+            query
+        };
         let mut data = match self.replay.graphql(query, variables.clone()) {
             // An issue whose body was not recorded: the operator's, unedited.
             Err(_) if query == BODY_QUERY => {
@@ -8647,6 +8663,120 @@ fn apply_publishes_what_needs_you() {
         context_list["epics"]["cgwalters-forge/tracker#766"]["active"],
         true
     );
+    let memo_forge = || {
+        let mut forge = with_context(forge_with(None));
+        let mut comments = Vec::new();
+        for entry in &mut forge.replay.requests {
+            let vars = entry["request"]["variables"].clone();
+            if entry["request"]["graphql"] == fnv(plan::COMMENTS_QUERY) && vars["after"].is_null() {
+                let url = format!(
+                    "{API_ROOT}repos/{}/{}/issues/{}/comments?per_page=100&page=1",
+                    text(&vars, "/owner"),
+                    text(&vars, "/name"),
+                    vars["number"]
+                );
+                // A full first REST page leaves the GraphQL fixture in use.
+                comments.push(json!({"request":{"get":url}, "answer":{"status":200,"body":vec![json!({});100]}}));
+            }
+            if entry["request"]["graphql"] == fnv(needs::epics::CONTEXT_QUERY) {
+                let node = &mut entry["answer"]["data"]["repository"]["issueOrPullRequest"];
+                node["id"] = json!(format!("I_{}", vars["number"]));
+                node["number"] = vars["number"].clone();
+                node["repository"] = json!({"nameWithOwner":format!("{}/{}", text(&vars, "/owner"), text(&vars, "/name"))});
+                node["updatedAt"] = json!("2026-10-22T12:00:00Z");
+            }
+        }
+        forge.replay.requests.extend(comments);
+        forge
+    };
+    let mut memo_config = with_wip(8);
+    memo_config.state = Some("pass-state.json".into());
+    memo_config.holds.as_mut().unwrap().memo_epic_activity = true;
+    let memo_pass = |forge: Forge, state, now| {
+        let client = ConditionalRecording {
+            replay: forge,
+            reads: RefCell::default(),
+            traffic: RefCell::default(),
+            contextless: Cell::new(false),
+        };
+        let report = block(run_within(
+            &client,
+            &client,
+            &memo_config,
+            (state, Mode::Actions(&own()), Limits::default(), now),
+            &Bounds::new(PASS_REQUEST_LIMIT, Instant::now() + Duration::from_secs(60)),
+        ))
+        .unwrap();
+        let body = client
+            .replay
+            .holds_publication()
+            .unwrap_or_else(|| panic!("{:?}", report.lines));
+        let activity =
+            holds::parse(&body).unwrap()["needs_you"]["epics"]["cgwalters-forge/tracker#766"]
+                .clone();
+        (report, activity)
+    };
+    let cold = memo_forge();
+    let now = cold.replay.now;
+    let (cold, activity) = memo_pass(cold, State::default(), now);
+    assert_eq!(
+        activity, context_list["epics"]["cgwalters-forge/tracker#766"],
+        "{:?}",
+        cold.lines
+    );
+    let full_reads = cold.spent.by_operation["holds/HoldsContext"].0;
+    assert!(full_reads >= 4);
+    for (case, advance, reused) in [
+        ("same", time::Duration::minutes(1), 4),
+        ("moved", time::Duration::minutes(1), 3),
+        ("pr closed", time::Duration::minutes(1), 4),
+        ("expired", time::Duration::hours(4), 0),
+    ] {
+        let mut forge = memo_forge();
+        if matches!(case, "moved" | "pr closed") {
+            let child = forge
+                .replay
+                .requests
+                .iter_mut()
+                .find(|e| {
+                    e["request"]["graphql"] == fnv(needs::epics::CONTEXT_QUERY)
+                        && e["request"]["variables"]["number"] == 446
+                })
+                .unwrap();
+            let node = &mut child["answer"]["data"]["repository"]["issueOrPullRequest"];
+            if case == "moved" {
+                node["updatedAt"] = json!("2026-10-23T12:30:00Z");
+                node["comments"] = json!({"nodes":[],"totalCount":0});
+            } else {
+                node["closedByPullRequestsReferences"]["totalCount"] = 0.into();
+            }
+        }
+        if case == "expired" {
+            let mut snapshot = usage(&mut forge.replay);
+            snapshot["updated_at"] = (now + advance).format(&Rfc3339).unwrap().into();
+            set_usage(&mut forge.replay, &snapshot);
+        }
+        let (report, later) = memo_pass(forge, next_state(&cold), now + advance);
+        assert_eq!(report.failures, 0, "{case}: {:?}", report.lines);
+        let counts = report
+            .spent
+            .by_operation
+            .get("holds/HoldsContext")
+            .unwrap_or_else(|| panic!("{case}: {:?}", report.lines));
+        assert_eq!(counts.3, reused, "{case}");
+        assert_eq!(counts.0, full_reads - reused, "{case}");
+        if case == "same" {
+            let batch = &report.spent.by_operation["holds/HoldsActivityVersions"];
+            assert!(counts.0 + batch.0 < full_reads, "{batch:?}");
+            assert_eq!((batch.5, batch.6), (2 * batch.0 as u64, 0));
+        }
+        let reasons = match case {
+            "moved" => json!(["open-pr"]),
+            "pr closed" => json!(["operator-comment", "recent-run"]),
+            _ => activity["activeWhy"].clone(),
+        };
+        assert_eq!(later["activeWhy"], reasons, "{case}");
+    }
     let mut missing_history = with_context(forge_with(None));
     for entry in &mut missing_history.replay.requests {
         if entry["request"]["get"].as_str().is_some_and(|url| {
@@ -19243,6 +19373,36 @@ fn lean_reads_carry_unchanged_cooldowns_without_reading_them() {
     let cfg = config(json!({"triageFollowUpDays": 1, "state": "pass-state.json"}));
     let without = pass_state(&forge, &cfg, state, false);
     assert!(next_state(&without).carried_holds.is_empty());
+}
+
+#[test]
+fn publication_memo_preserves_legacy_hold_scope() {
+    let mut settings = json!({"state": "pass-state.json", "leanReads": true});
+    // These scopes were produced before the memo was added, with and without
+    // holds configured. Changing scheduling policy may intentionally rekey them.
+    assert_eq!(
+        hold_scope(&config(settings.clone()), "response-scope"),
+        "69af4673b43156d69ed74a586da35dfab1318147bb8cdc9d58562dd54bba95fc"
+    );
+    settings["holds"] =
+        json!({"repository": "cgwalters-forge/tracker", "issue": 1, "needsYou": true});
+    for memo in [None, Some(false), Some(true)] {
+        if let Some(value) = memo {
+            settings["holds"]["memoEpicActivity"] = json!(value);
+        }
+        let config = config(settings.clone());
+        assert_eq!(
+            hold_scope(&config, "response-scope"),
+            "e17943bc5f3c39e2c07959d9b72bf68fceb40340e7aa6183147fcf65f29f224a",
+            "memoEpicActivity: {memo:?}"
+        );
+        assert_eq!(
+            config
+                .off_feature_summary()
+                .contains("holds.memoEpicActivity"),
+            memo != Some(true)
+        );
+    }
 }
 
 #[test]

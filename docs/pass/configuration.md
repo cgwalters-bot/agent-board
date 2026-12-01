@@ -262,6 +262,7 @@ remain open; this inventory is not an implementation claim for proposed behavior
 | `holds.passView` | Add the [pass view](pass-view.md#pass-view) (`agent-board/pass-view/v1`): the last passes, pool pace and runs in flight; needs `holds`, GitHub only; `false` |
 | `holds.today` | Add [today's activity](today.md#today) (`agent-board/today/v1`): UTC-day changes and starts, yesterday's private cost; needs `holds`, GitHub only; `false` |
 | `holds.epicFocus` | Add the [epic focus](epic-focus.md#epic-focus) (`agent-board/epic-focus/v1`): each open P0 epic's progress, runs and blockers; needs `holds` and `epics`, a GitHub board only; `false` |
+| `holds.memoEpicActivity` | Reuse [comment evidence for needs-you epic activity](needs-you.md#epic-activity-comment-memo) when the issue has not changed; requires `holds.needsYou`, `epics`, and trusted private `state`; GitHub only; `false` |
 | `holds.requestShare` | The percentage, 1–50, of the pass's request limit that [holds publication](built.md#what-is-built) may spend, still within what work left; `15` |
 | `decisions.repository`, `decisions.issue` | Existing decisions document read only with `holds.needsYou`; GitHub only; absent (off) |
 | `direction.repository`, `direction.issue` | The issue whose body, the [operator's direction](operator-direction.md#operator-direction), starts every brief the pass writes; a private repository the pass starts no run on; absent (off) |
