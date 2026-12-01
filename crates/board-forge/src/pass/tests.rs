@@ -1021,6 +1021,62 @@ fn next_state(report: &Report) -> State {
     State::from_json(&report.state.as_ref().unwrap().to_json()).unwrap()
 }
 
+#[test]
+fn banked_reset_expiries_are_recorded_once_after_apply() {
+    let fixture = replay();
+    let cfg = config(json!({"state":"pass-state.json", "pools":{
+        "claude":{}, "openai":{"resets":[
+            {"expires":"2026-10-23T15:06:40Z"}, {"expires":"2026-10-24T00:00:00Z"}
+        ]}
+    }}));
+    let pass = |cfg: &Config, state, mode| {
+        block(run(
+            &fixture,
+            &fixture,
+            cfg,
+            state,
+            (
+                mode,
+                Limits {
+                    writes: Some(0),
+                    dispatch: Some(0),
+                    ..Limits::default()
+                },
+            ),
+            fixture.now,
+        ))
+        .unwrap()
+    };
+    let has_expiry = |report: &Report, action| {
+        report.lines.iter().any(|line| {
+            *line == format!("pools: openai {action} banked reset expiry 2026-10-23T15:06:40Z; use unconfirmed")
+        })
+    };
+    let preview = pass(&cfg, State::default(), Mode::Preview);
+    assert!(has_expiry(&preview, "would record"), "{:?}", preview.lines);
+    assert!(next_state(&preview).reset_expiries.is_empty());
+    let apply = pass(&cfg, next_state(&preview), Mode::Local);
+    assert!(has_expiry(&apply, "recorded"), "{:?}", apply.lines);
+    let state = next_state(&apply);
+    assert_eq!(state.reset_expiries["openai"], ["2026-10-23T15:06:40Z"]);
+    let again = pass(&cfg, state, Mode::Local);
+    assert!(!has_expiry(&again, "recorded"), "{:?}", again.lines);
+    let without_resets = config(json!({"state":"pass-state.json"}));
+    let pruned = pass(&without_resets, next_state(&again), Mode::Local);
+    assert!(next_state(&pruned).reset_expiries.is_empty());
+
+    for public in [false, true] {
+        let mut disabled = config(json!({"pools":{"claude":{},"openai":{"resets":[
+            {"expires":"2026-10-23T15:06:40Z"}
+        ]}}}));
+        disabled.state = public.then(|| "pass-state.json".into());
+        disabled.public_state = public;
+        let report = pass(&disabled, State::default(), Mode::Local);
+        assert!(!has_expiry(&report, "recorded"), "{:?}", report.lines);
+        assert!(report.state.is_none_or(|s| s.reset_expiries.is_empty()));
+    }
+}
+
 /// Continue the scan without replaying any cached responses.
 fn scan_only(report: &Report) -> State {
     let state = next_state(report);

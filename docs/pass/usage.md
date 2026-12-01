@@ -61,12 +61,19 @@ the factor, count and earliest expiry, or says the speed is unavailable. A dolla
 budget currently holding work is reported without publishing its amount. No
 configured WIP, dispatch or request cap is raised.
 
-This is an incomplete slice of #940, not ready for caller activation. #781's
-checkbox-resolution mechanism is not implemented yet. Reset asks, recording used
-resets, once-only wasted-reset logging, predictive budget warnings and throughput
-cap evidence remain to be integrated. In particular, do not leave a consumed reset
-in an activated config without used-reset accounting: this slice would count it
-as capacity until expiry. It never presses a provider reset automatically.
+With private `state`, a GitHub pass that reaches inventory processing reports
+configured expiries even without a usage reading. It does not repeat a notice
+while the entry and its state are retained. The report says use is unconfirmed:
+neither the clock nor a change in usage proves whether the operator pressed a
+reset. A preview shows new expiries without recording them. Stateless and
+`publicState` passes do not track expiries. Before activation, retain a copy of
+the state: older binaries cannot read state containing expiry records. For a
+rollback, restore the compatible state before running the older binary.
+
+This is an incomplete slice of #940, not ready for caller activation. Reset asks
+and used-reset accounting await #781's trusted resolution. Until then, a spent
+reset left in config still counts as capacity until expiry. The pass never
+presses a provider reset automatically.
 
 The broker learns a pool's windows only from the responses to requests made
 through it, so after a restart a held pool would never get a reading. With

@@ -2231,6 +2231,8 @@ pub struct State {
     /// Reporting only; these item names never authorize work.
     pub holds_pending: Vec<String>,
     pub holds_summary_cursor: Option<String>,
+    /// Banked reset expiries already reported by this pass, not a usage signal.
+    pub reset_expiries: BTreeMap<String, Vec<String>>,
     /// `notifications` ([`notify`]): the time the next listing starts at,
     /// and where the last one had pages left, the time it goes on before,
     /// for up to [`notify::NOTIFY_PAGES`]. Losing them costs requests: the
@@ -2342,6 +2344,7 @@ impl State {
                     "issue_intake",
                     "holds_pending",
                     "holds_summary_cursor",
+                    "reset_expiries",
                     "notify_since",
                     "notify_before",
                     "maintain",
@@ -2623,6 +2626,11 @@ impl State {
             issue_intake,
             holds_pending,
             holds_summary_cursor,
+            reset_expiries: object
+                .get("reset_expiries")
+                .map(crate::pass::resets::read_expired)
+                .transpose()?
+                .unwrap_or_default(),
             notify_since,
             notify_before,
             maintain,
@@ -2712,6 +2720,9 @@ impl State {
         }
         if let Some(cursor) = &self.holds_summary_cursor {
             state["holds_summary_cursor"] = json!(cursor);
+        }
+        if !self.reset_expiries.is_empty() {
+            state["reset_expiries"] = json!(self.reset_expiries);
         }
         if let Some(since) = &self.notify_since {
             state["notify_since"] = since.as_str().into();
@@ -12714,6 +12725,7 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
         issue_intake: BTreeMap::new(),
         holds_pending: Vec::new(),
         holds_summary_cursor: None,
+        reset_expiries: state.reset_expiries,
         notify_since,
         notify_before,
         maintain: None,

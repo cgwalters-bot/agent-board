@@ -5,6 +5,60 @@ use crate::poll::pace::{Override, OverrideMode};
 /// Bounds the deadline calculation and catches an accidentally expanded config.
 const RESET_LIMIT: usize = 32;
 
+/// Reported expiries by pool. Retain only entries still in the inventory.
+pub(crate) type Expired = BTreeMap<String, Vec<String>>;
+
+pub(crate) fn read_expired(value: &Value) -> Result<Expired> {
+    let expired: Expired =
+        serde_json::from_value(value.clone()).context("banked reset expiries")?;
+    for (name, dates) in &expired {
+        ensure!(valid_pool(name), "invalid pool in banked reset expiries");
+        ensure!(dates.len() <= RESET_LIMIT, "too many banked reset expiries");
+        for date in dates {
+            OffsetDateTime::parse(date, &Rfc3339).context("banked reset expiry in state")?;
+        }
+    }
+    Ok(expired)
+}
+
+/// Neither the clock nor a change in metered usage proves a reset was used.
+/// Record expiry only; the trusted decision path will supply use separately.
+pub(super) fn expiries(
+    pools: &Pools,
+    previous: &Expired,
+    now: OffsetDateTime,
+    preview: bool,
+) -> (Expired, Vec<String>) {
+    let mut next = Expired::new();
+    let mut lines = Vec::new();
+    for (name, pool) in &pools.0 {
+        let seen: BTreeSet<_> = previous
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|date| OffsetDateTime::parse(date, &Rfc3339).ok())
+            .collect();
+        for reset in &pool.resets {
+            let Ok(expires) = OffsetDateTime::parse(&reset.expires, &Rfc3339) else {
+                continue;
+            };
+            if expires <= now || seen.contains(&expires) {
+                next.entry(name.clone())
+                    .or_default()
+                    .push(reset.expires.clone());
+                if !seen.contains(&expires) {
+                    let action = if preview { "would record" } else { "recorded" };
+                    lines.push(format!(
+                        "pools: {name} {action} banked reset expiry {}; use unconfirmed",
+                        reset.expires
+                    ));
+                }
+            }
+        }
+    }
+    (next, lines)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reset {
@@ -402,6 +456,31 @@ mod tests {
             use_at: Some("2026-11-15T00:00:00Z".into()),
         }])
         .unwrap();
+    }
+
+    #[test]
+    fn expiry_identity_is_pool_and_instant() {
+        let now = clock("2026-11-13T00:00:00Z");
+        let mut config = config(vec![reset("2026-11-13T01:00:00+01:00")]);
+        config
+            .pools
+            .0
+            .push(("claude".into(), config.pools.0[0].1.clone()));
+        let previous = read_expired(&json!({"openai":["2026-11-13T00:00:00Z"]})).unwrap();
+        let (next, lines) = expiries(&config.pools, &previous, now, false);
+        assert_eq!(next.len(), 2);
+        assert_eq!(
+            lines,
+            [
+                "pools: claude recorded banked reset expiry 2026-11-13T01:00:00+01:00; use unconfirmed"
+            ]
+        );
+        for invalid in [
+            json!({"openai":["bad"]}),
+            json!({"openai":vec!["2026-11-13T00:00:00Z"; RESET_LIMIT + 1]}),
+        ] {
+            assert!(read_expired(&invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

@@ -605,6 +605,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
         }
         None => None,
     };
+    let mut written = None;
     let report = match (&replay, &args.record) {
         (Some((replay, seed)), None) => runtime.block_on(pass::run_replay(
             replay,
@@ -644,6 +645,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                         None => State::default(),
                     };
                     let public = state.public;
+                    let previous_expiries = state.reset_expiries.clone();
                     let cache_bytes = args.cache_bytes.unwrap_or(ResponseCache::DEFAULT_BYTES);
                     if let Some(path) = &args.cache {
                         ResponseCache::restore(path, cache_bytes, &mut state);
@@ -678,6 +680,14 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                         Some((out, document))
                     });
                     let saved = ran.and_then(|mut report| {
+                        if args.apply && config.state.is_some() && public.is_none() {
+                            written = write_before_recording_expiries(
+                                &mut report,
+                                previous_expiries,
+                                out,
+                                args.verbose,
+                            );
+                        }
                         let mut cache = None;
                         if let (true, Some(state_path), Some(public)) =
                             (args.apply, &config.state, public)
@@ -735,6 +745,11 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             }
         }
     };
+    if let Some(result) = written {
+        result?;
+        ensure!(report.failures == 0, "{}", report.failure_summary());
+        return Ok(());
+    }
     print_report(&report, out, args.verbose)
 }
 
@@ -864,13 +879,39 @@ fn save_store(path: &str, report: &Report, now: time::OffsetDateTime) -> bool {
     }
 }
 
-fn print_report(report: &Report, out: &mut impl Write, verbose: bool) -> Result<()> {
+/// Don't save a notice as delivered if writing it failed. Still save unrelated
+/// pass state: a failed output stream does not undo the pass's actions.
+fn write_before_recording_expiries(
+    report: &mut Report,
+    previous: std::collections::BTreeMap<String, Vec<String>>,
+    out: &mut impl Write,
+    verbose: bool,
+) -> Option<Result<()>> {
+    if report.state.as_ref()?.reset_expiries == previous {
+        return None;
+    }
+    let result =
+        write_report(report, out, verbose).and_then(|()| out.flush().context("flush pass report"));
+    if result.is_err()
+        && let Some(state) = &mut report.state
+    {
+        state.reset_expiries = previous;
+    }
+    Some(result)
+}
+
+fn write_report(report: &Report, out: &mut impl Write, verbose: bool) -> Result<()> {
     for (index, line) in report.lines.iter().enumerate() {
         if verbose || !line.starts_with("repositories: detail ") {
             write_decision(out, "", line, report.stalled_heads.get(&index))?;
         }
     }
     write_decision(out, "", &report.summary_line(), None)?;
+    Ok(())
+}
+
+fn print_report(report: &Report, out: &mut impl Write, verbose: bool) -> Result<()> {
+    write_report(report, out, verbose)?;
     ensure!(report.failures == 0, "{}", report.failure_summary());
     Ok(())
 }
@@ -879,6 +920,40 @@ fn print_report(report: &Report, out: &mut impl Write, verbose: bool) -> Result<
 mod next_tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn expiry_notice_must_be_written_before_its_state_is_saved() {
+        use std::collections::BTreeMap;
+
+        let expiries = BTreeMap::from([("openai".into(), vec!["2026-11-13T00:00:00Z".into()])]);
+        let report = || {
+            let mut report = Report::default();
+            report.lines.push("expiry notice".into());
+            report.state = Some(State {
+                reset_expiries: expiries.clone(),
+                scan_cursor: Some("o/r#1".into()),
+                ..State::default()
+            });
+            report
+        };
+        let mut blocked = report();
+        assert!(
+            write_before_recording_expiries(&mut blocked, BTreeMap::new(), &mut &mut [][..], false)
+                .unwrap()
+                .is_err()
+        );
+        let kept = blocked.state.unwrap();
+        assert!(kept.reset_expiries.is_empty());
+        assert_eq!(kept.scan_cursor.as_deref(), Some("o/r#1"));
+
+        let mut delivered = report();
+        let mut out = Vec::new();
+        write_before_recording_expiries(&mut delivered, BTreeMap::new(), &mut out, false)
+            .unwrap()
+            .unwrap();
+        assert!(out.starts_with(b"expiry notice\n"));
+        assert_eq!(delivered.state.unwrap().reset_expiries, expiries);
+    }
 
     #[test]
     fn stalled_head_delimiter_is_reserved_in_pass_diagnostics() {
