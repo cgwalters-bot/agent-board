@@ -6700,10 +6700,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let mut routes = None;
         if config.notifications && config.pull.is_none() {
             let tracking = config.tracking_repo();
-            match midstream::routes(&self.client, &midstreams) {
+            match midstream::routes(&self.client, &midstreams, &config.work_repositories) {
                 Ok(read) => {
                     for (parent, route) in &read.staging {
-                        if *route != poll::IntakeRoute::Fallback {
+                        if !matches!(route, poll::IntakeRoute::Fallback { .. }) {
                             continue;
                         }
                         self.line(format!(
@@ -6760,6 +6760,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             }
         }
         poll.policy.notification_intake = routes.as_ref().map(|r| r.staging.clone());
+        poll.policy.notification_tracker_work = config.works_in(config.tracking_repo());
         poll.policy.changed = self.changed();
         poll.policy.midstreams = midstreams.clone();
         poll.policy.no_merge.extend(midstreams);
