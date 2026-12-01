@@ -52,23 +52,60 @@ class ReviewContracts(unittest.TestCase):
     def test_caller_uses_a_pinned_wrapper_and_never_checks_out_the_head(self):
         caller = (ROOT / ".github/workflows/review.yml").read_text()
         # The pin itself is read from review.yml, which the release train
-        # rewrites, so a wrapper bump touches no other file; the test holds
-        # its form: one wrapper call, at a full commit, naming its release.
+        # rewrites; the event job keeps its own full-commit wrapper pin.
+        event_job, _ = caller.split("\n  dispatch:\n", 1)
         pins = re.findall(
             r"^    uses: cgwalters-forge/actions/\.github/workflows/cgwalters-review\.yml"
             r"@([0-9a-f]{40}) # agentic-job (v\d+\.\d+\.\d+)\b",
-            caller,
+            event_job,
             re.MULTILINE,
         )
         self.assertEqual(len(pins), 1, pins)
-        self.assertEqual(len(re.findall(r"^\s*(?:-\s+)?uses:", caller, re.MULTILINE)), 1)
+        self.assertEqual(len(re.findall(r"^\s*(?:-\s+)?uses:", event_job, re.MULTILINE)), 1)
         self.assertIn("types: [opened, synchronize, reopened, ready_for_review]", caller)
         self.assertIn("issue_comment:\n    types: [created]", caller)
-        self.assertIn("github.event.issue.pull_request && startsWith", caller)
+        self.assertIn(
+            "    if: >-\n"
+            "      github.event_name == 'pull_request_target' ||\n"
+            "      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))\n",
+            event_job,
+        )
         self.assertIn("permissions: {}", caller)
         for forbidden in ("checkout@", "steps:", "secrets:", "contents: write", "merge_group:"):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, caller)
+
+    def test_dispatched_review_matches_the_poll_contract(self):
+        caller = (ROOT / ".github/workflows/review.yml").read_text()
+        inputs = caller.split("\n  workflow_dispatch:\n    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(
+            re.findall(r"^      (\w+):\n        description: .+\n        type: string\n        required: true$", inputs, re.MULTILINE),
+            ["pr", "head", "pool"],
+        )
+        self.assertIn(
+            "github.event_name == 'workflow_dispatch' && "
+            "format('review {0}#{1} {2} ({3})', github.repository, inputs.pr, inputs.head, inputs.pool)",
+            caller,
+        )
+        job = caller.split("\n  dispatch:\n", 1)[1]
+        self.assertIn(
+            "    if: >-\n"
+            "      github.event_name == 'workflow_dispatch' &&\n"
+            "      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&\n"
+            "      vars.REVIEW_EXACT_HEAD_DISPATCH == 'true' && vars.AGENT_REAL_REVIEWS == 'true'\n",
+            job,
+        )
+        self.assertEqual(
+            job.split("\n    with:\n", 1)[1].splitlines(),
+            [
+                "      kind: review",
+                "      repo: ${{ github.repository }}",
+                "      item: ${{ inputs.pr }}",
+                "      head: ${{ inputs.head }}",
+                "      pool: ${{ inputs.pool }}",
+                "      task: ''",
+            ],
+        )
 
     def test_third_party_uses_are_hash_pinned(self):
         # Covers step-level and job-level (reusable workflow) uses:, which
@@ -95,7 +132,8 @@ class ReviewContracts(unittest.TestCase):
                     elif target in (
                         "cgwalters-forge/actions/.github/workflows/cgwalters-review.yml",
                         "cgwalters-forge/actions/secure-host",
-                    ):
+                    ) or (path.name == "review.yml" and target ==
+                          "cgwalters-forge/actions/.github/workflows/cgwalters-agentic-job.yml"):
                         self.assertRegex(pin, r"\A[0-9a-f]{40}\Z")
                     elif target.startswith("cgwalters-forge/"):
                         self.assertEqual(pin, "main")
