@@ -702,6 +702,71 @@ fn pass_outcome_is_live_only() {
 }
 
 #[test]
+fn pass_outcome_writes_live_failure() {
+    use serde_json::json;
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+    let dir = std::env::temp_dir().join(format!("agent-board-live-outcome-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let config = dir.join("pass.json");
+    let out = dir.join("passes.json");
+    std::fs::write(
+        &config,
+        json!({
+            "operator": "alice", "bot": "alice-bot",
+            "dispatchRepo": "sample/runner", "dispatchWorkflow": "dispatch.yml",
+            "dispatchRef": "main", "livingStatus": dir.join("ledger.json"),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Fail inside the live pass, after CLI validation but before any forge request.
+    std::fs::write(dir.join("ledger.json"), "not JSON").unwrap();
+    for enabled in [false, true] {
+        let mut cmd = command();
+        cmd.env_clear()
+            .env("GH_TOKEN", "fixture-only")
+            .env("HTTPS_PROXY", "http://127.0.0.1:0")
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_REPOSITORY", "sample/runner")
+            .env("GITHUB_RUN_ID", "42")
+            .env("GITHUB_RUN_ATTEMPT", "2")
+            .timeout(std::time::Duration::from_secs(10))
+            .args(["pass", "--apply", "--config"])
+            .arg(&config);
+        if enabled {
+            cmd.arg("--passes-out").arg(&out);
+        }
+        let run = cmd.assert().code(1);
+        let stderr = String::from_utf8_lossy(&run.get_output().stderr);
+        assert!(stderr.contains("decode status ledger"), "{stderr}");
+        assert_eq!(out.exists(), enabled);
+    }
+
+    let doc: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    let started = &doc["passes"][0]["started_at"];
+    let finished = &doc["published_at"];
+    let at = |value: &Value| OffsetDateTime::parse(value.as_str().unwrap(), &Rfc3339).unwrap();
+    assert!(at(started) <= at(finished));
+    // Keep unknown facts distinct from empty lists in review's passes/v1 wire shape.
+    assert_eq!(
+        doc,
+        json!({
+            "schema": "agent-board/passes/v1", "published_at": finished,
+            "retention": 1, "omitted": 0, "pools": null, "in_flight": null,
+            "passes": [{
+                "run": {"repository": "sample/runner", "id": 42, "attempt": 2},
+                "started_at": started, "finished_at": finished,
+                "mode": "actions", "result": "failure", "sections": [],
+                "starts": [], "no_start": [], "candidates": null,
+                "omitted": {"sections": 0, "starts": 0, "no_start": 0},
+            }],
+        })
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn decisions_cli_configuration_table() {
     let dir = std::env::temp_dir().join(format!("agent-board-decisions-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
