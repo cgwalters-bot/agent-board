@@ -1,7 +1,7 @@
 //! `changeSweepHours` (docs/pass/change-walk.md#change-driven-pull-request-walk): stage
 //! 0 reads the changes diff ([`crate::changes::diff`]) of the followed and
 //! midstream repositories since the watermarks the store keeps, and stage 2
-//! visits only the pull requests it lists, rather than every open one
+//! visits the pull requests it lists and waits it wakes, rather than every open one
 //! again (agent-board#1050). Every pull request is still visited at least
 //! `changeSweepHours` apart, by a full walk whose time the trusted `state`
 //! keeps.
@@ -30,6 +30,13 @@ pub const CHANGE_SWEEP_HOURS_LIMIT: u64 = 7 * 24;
 /// list one page short of a full page of 100.
 const VALIDATED_NUMBERS: usize = 99;
 
+/// Bound the extra candidates stale queue waits can add to a narrowed walk.
+const QUEUE_WAIT_LIMIT: usize = 1000;
+
+/// Repository and waiting PR to its blocker. `None` means the blocker has
+/// closed and the waiter stays eligible until stage 2 decides it.
+type QueueWaits = BTreeMap<String, BTreeMap<u64, Option<u64>>>;
+
 /// Trusted coverage, never restored from the changes store. Losing or
 /// invalidating it costs a full walk, not missed work.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -40,6 +47,8 @@ pub struct Sweep {
     observed: String,
     covered: BTreeSet<String>,
     active: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    queue_waits: QueueWaits,
 }
 
 impl Sweep {
@@ -53,6 +62,19 @@ impl Sweep {
             && previous.scope == scope
             && previous.covered.len() <= POLL_REPOSITORY_LIMIT
             && previous.covered.is_subset(repositories)
+            && previous.queue_waits.len() <= POLL_REPOSITORY_LIMIT
+            && previous
+                .queue_waits
+                .values()
+                .map(BTreeMap::len)
+                .sum::<usize>()
+                <= QUEUE_WAIT_LIMIT
+            && previous.queue_waits.iter().all(|(repo, waits)| {
+                repositories.contains(repo)
+                    && waits.iter().all(|(&number, &blocker)| {
+                        number > 0 && blocker.is_none_or(|b| b > 0 && b != number)
+                    })
+            })
             && parse_time(&previous.started).is_ok_and(|start| {
                 parse_time(&previous.observed).is_ok_and(|last| start <= last && last <= now)
             })
@@ -67,6 +89,7 @@ impl Sweep {
                 observed: at,
                 covered: BTreeSet::new(),
                 active: true,
+                queue_waits: BTreeMap::new(),
             },
             false,
         )
@@ -167,7 +190,11 @@ fn sweep_due(swept: Option<&str>, hours: u64, now: OffsetDateTime) -> bool {
 /// The item numbers `diffs` list for each repository whose watermark
 /// `state` had committed before the read; a repository read from its first
 /// window is walked whole, as nothing says what changed before it.
-fn changed(diffs: &[Diff], state: &diff::State) -> BTreeMap<String, BTreeSet<u64>> {
+fn changed(
+    diffs: &[Diff],
+    state: &diff::State,
+    queue_waits: &QueueWaits,
+) -> BTreeMap<String, BTreeSet<u64>> {
     let mut changed = BTreeMap::new();
     for repository in diffs.iter().flat_map(|d| &d.repositories) {
         let key = repository.repository.to_ascii_lowercase();
@@ -180,10 +207,45 @@ fn changed(diffs: &[Diff], state: &diff::State) -> BTreeMap<String, BTreeSet<u64
         }
         let numbers = (repository.items.iter())
             .filter_map(|item| item.reference.rsplit_once('#')?.1.parse().ok())
+            .chain(
+                queue_waits
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(&number, blocker)| blocker.is_none().then_some(number)),
+            )
             .collect();
         changed.insert(key, numbers);
     }
     changed
+}
+
+/// Wake only waits on a terminal PR in the same repository. Keep the wake
+/// in trusted state: the next pass may have a different diff if stage 2
+/// ran out of share or the store was lost.
+fn wake_queue_waits(diffs: &[Diff], waits: &mut QueueWaits) {
+    for repository in diffs.iter().flat_map(|d| &d.repositories) {
+        let key = repository.repository.to_ascii_lowercase();
+        let Some(waits) = waits.get_mut(&key) else {
+            continue;
+        };
+        let pulls: BTreeMap<u64, _> = repository
+            .items
+            .iter()
+            .filter(|item| item.kind == diff::Kind::PullRequest)
+            .filter_map(|item| Some((item.reference.rsplit_once('#')?.1.parse().ok()?, item)))
+            .collect();
+        let terminal = |item: &diff::Item| matches!(item.state.as_str(), "closed" | "merged");
+        waits.retain(|number, blocker| {
+            if blocker
+                .and_then(|b| pulls.get(&b))
+                .is_some_and(|item| terminal(item) || item.changes.contains(&diff::Change::Closed))
+            {
+                *blocker = None;
+            }
+            !pulls.get(number).is_some_and(|item| terminal(item))
+        });
+    }
 }
 
 impl<C: Rest + Transport> Scheduler<'_, C> {
@@ -206,7 +268,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         let scope = format!(
             "{:x}",
             Sha256::digest(format!(
-                "changes/sweep/v1\0{:?}\0{repositories:?}",
+                "changes/sweep/v2\0{:?}\0{repositories:?}",
                 self.config
             ))
         );
@@ -223,12 +285,13 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             coverage.covered.clear();
             coverage.active = true;
         }
-        state.changes_swept = swept.clone();
-        state.changes_sweep = Some(coverage.clone());
+        wake_queue_waits(&diffs, &mut coverage.queue_waits);
         let changed = match sweep {
             true => BTreeMap::new(),
-            false => self::changed(&diffs, &watermarks),
+            false => self::changed(&diffs, &watermarks, &coverage.queue_waits),
         };
+        state.changes_swept = swept.clone();
+        state.changes_sweep = Some(coverage.clone());
         let read = diffs.iter().map(|d| d.repositories.len()).sum::<usize>();
         let walk = match (&swept, sweep) {
             (Some(at), false) => format!(
@@ -383,10 +446,11 @@ fn walked(
         matches!(s.action, "wait" | "skip")
             || (s.action == crate::stop::SUPERVISOR_LABEL && s.reason == labelled)
     };
-    let held: BTreeSet<String> = (outcome.steps.iter())
+    let held_prs: BTreeSet<_> = (outcome.steps.iter())
         .filter(|s| !s.ran && !waits(s))
-        .map(|s| s.repository.to_ascii_lowercase())
+        .map(|s| (s.repository.to_ascii_lowercase(), s.number))
         .collect();
+    let held: BTreeSet<_> = held_prs.iter().map(|(repo, _)| repo.as_str()).collect();
     let undecided = &outcome.undecided;
     let consumed = |repo: &str| !undecided.contains(repo) && !held.contains(repo);
     for diff in &changes.diffs {
@@ -394,6 +458,36 @@ fn walked(
     }
     outcome.state.changes_swept = changes.swept.clone();
     if let Some(now) = applied {
+        let queue_waits = &mut changes.coverage.queue_waits;
+        queue_waits.retain(|repo, waits| {
+            // A completed full walk also forgets waiters that vanished from
+            // the listing without appearing in the diff.
+            let full =
+                visited.contains(repo) && !changes.changed.contains_key(repo) && consumed(repo);
+            waits.retain(|&number, _| {
+                let key = (repo.clone(), number);
+                held_prs.contains(&key)
+                    || outcome.queue_observations.get(&key)
+                        == Some(&poll::QueueObservation::HeldMerge)
+                    || (!full && !outcome.decided.contains(&key))
+            });
+            !waits.is_empty()
+        });
+        let mut tracked = queue_waits.values().map(BTreeMap::len).sum::<usize>();
+        for ((repo, number), observation) in &outcome.queue_observations {
+            if tracked == QUEUE_WAIT_LIMIT {
+                break;
+            }
+            if let poll::QueueObservation::Waiting(blocker) = observation
+                && changes.repositories.contains(repo)
+                && *number > 0
+                && *blocker > 0
+                && number != blocker
+            {
+                let waits = queue_waits.entry(repo.clone()).or_default();
+                tracked += usize::from(waits.insert(*number, Some(*blocker)).is_none());
+            }
+        }
         changes.coverage.observed = now.format(&Rfc3339).unwrap_or_default();
         if changes.sweep && changes.scope_read {
             // Absence from undecided proves completion only for repositories
@@ -513,6 +607,7 @@ mod tests {
                 observed: observed.into(),
                 covered: covered.into_iter().map(Into::into).collect(),
                 active: true,
+                queue_waits: BTreeMap::new(),
             });
             let (resumed, compatible) = Sweep::resume(previous, "scope".into(), &repos, now);
             assert_eq!(compatible, valid, "{name}");
@@ -721,7 +816,7 @@ mod tests {
             changed: if sweep {
                 BTreeMap::new()
             } else {
-                changed(&diffs, &state)
+                changed(&diffs, &state, &BTreeMap::new())
             },
             diffs,
             state,
@@ -733,6 +828,7 @@ mod tests {
                 observed: NOW.into(),
                 covered: BTreeSet::new(),
                 active: true,
+                queue_waits: BTreeMap::new(),
             },
             repositories: ["o/a".into(), "o/b".into()].into(),
             scope_read: true,
@@ -747,6 +843,60 @@ mod tests {
     fn narrows_committed_repositories() {
         let expected: BTreeMap<String, BTreeSet<u64>> = [("o/a".into(), [5].into())].into();
         assert_eq!(read(false).changed, expected);
+    }
+
+    #[test]
+    fn change_sweep_revisits_queue_waiters() {
+        for (kind, status, closed_event, wakes) in [
+            (diff::Kind::PullRequest, "merged", false, true),
+            (diff::Kind::PullRequest, "closed", true, true),
+            (diff::Kind::PullRequest, "open", true, true),
+            (diff::Kind::PullRequest, "open", false, false),
+            (diff::Kind::Issue, "closed", true, false),
+        ] {
+            let mut first = read(true);
+            let visited = first.repositories.clone();
+            let mut sweep = poll::Outcome::default();
+            sweep.state.interval_seconds = poll::MIN_INTERVAL_SECONDS;
+            for (number, blocker) in [(6, 5), (7, 5), (8, 3)] {
+                sweep.queue_observations.insert(
+                    ("o/a".into(), number),
+                    poll::QueueObservation::Waiting(blocker),
+                );
+            }
+            walked(&mut first, &mut sweep, Some(at(NOW)), &visited);
+            let saved = poll::State::from_json(&sweep.state.to_json()).unwrap();
+
+            let mut next = read(false);
+            next.coverage = saved.changes_sweep.unwrap();
+            let item = &mut next.diffs[0].repositories[0].items[0];
+            item.kind = kind;
+            item.state = status.into();
+            if closed_event {
+                item.changes.insert(diff::Change::Closed);
+            }
+            wake_queue_waits(&next.diffs, &mut next.coverage.queue_waits);
+            next.changed = changed(&next.diffs, &next.state, &next.coverage.queue_waits);
+            assert_eq!(
+                next.changed["o/a"],
+                if wakes { [5, 6, 7].into() } else { [5].into() },
+                "{kind:?} {status}"
+            );
+
+            // Only #6 was decided before the cut. Its new step no longer
+            // waits on #5. The blocker need not be in another diff to retry #7.
+            if wakes {
+                let mut partial = poll::Outcome::default();
+                partial.decided.insert(("o/a".into(), 6));
+                partial.undecided.insert("o/a".into());
+                walked(&mut next, &mut partial, Some(at(NOW)), &visited);
+                next.diffs[0].repositories[0].items.clear();
+                assert_eq!(
+                    changed(&next.diffs, &next.state, &next.coverage.queue_waits)["o/a"],
+                    [7].into()
+                );
+            }
+        }
     }
 
     /// The watermarks move where the walk ended and held no step, and a

@@ -212,7 +212,7 @@ pub const QUEUE_TRIES: u64 = 3;
 /// The most `mergeQueue.tries` may ask for.
 pub const QUEUE_TRIES_LIMIT: u64 = 10;
 /// The queue entries read for an overlap ahead, and the files of each.
-const QUEUE_READS: u64 = 50;
+pub(crate) const QUEUE_READS: u64 = 50;
 /// Merge-group runs of one entry whose jobs are read, and the merge-group
 /// runs of the repository listed (one page) to find them.
 const QUEUE_RUN_READS: usize = 3;
@@ -542,7 +542,7 @@ const LOWER_READS: u64 = 10;
 
 /// The entries of a base branch's merge queue, in its order, and their files:
 /// what an approved pull request that changes the same files waits behind.
-const QUEUE_QUERY: &str = r#"query($owner: String!, $name: String!, $branch: String!, $entries: Int!, $files: Int!) {
+pub(crate) const QUEUE_QUERY: &str = r#"query($owner: String!, $name: String!, $branch: String!, $entries: Int!, $files: Int!) {
   repository(owner: $owner, name: $name) {
     mergeQueue(branch: $branch) { entries(first: $entries) {
       nodes { pullRequest { number files(first: $files) { nodes { path } pageInfo { hasNextPage } } } }
@@ -4737,7 +4737,13 @@ pub struct Decision {
 pub enum WaitReason {
     Person,
     Unreviewed,
-    Followed { since: Option<OffsetDateTime> },
+    Followed {
+        since: Option<OffsetDateTime>,
+    },
+    /// A known, overlapping entry in this repository's merge queue.
+    Queue {
+        blocker: u64,
+    },
 }
 
 impl Decision {
@@ -5808,6 +5814,8 @@ pub struct Outcome {
     /// The step this pass decided for each followed pull request of the
     /// bot it decided one for.
     pub steps: Vec<Stepped>,
+    /// Merge-queue decisions for the pass, including non-bot merge authors.
+    pub(crate) queue_observations: BTreeMap<(String, u64), QueueObservation>,
     /// The followed repositories, lower case, of which this pass decided no
     /// step for some pull request: outside its envelope, or a read that
     /// failed. Any of those may wait on the operator too.
@@ -5935,6 +5943,18 @@ pub struct Stepped {
     pub waiting: WaitReason,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueueObservation {
+    Waiting(u64),
+    HeldMerge,
+}
+
+#[derive(Default)]
+struct PullObservations {
+    stalled_head: Option<Value>,
+    queue: Option<QueueObservation>,
+}
+
 /// How a [`Stepped`] pull request goes on, as one that waits on it sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress {
@@ -5961,7 +5981,7 @@ impl Stepped {
             "needs-human" => Progress::Person,
             "blocked" => Progress::Waiting,
             "skip" | "wait" => match self.waiting {
-                WaitReason::Followed { .. } => Progress::Waiting,
+                WaitReason::Followed { .. } | WaitReason::Queue { .. } => Progress::Waiting,
                 WaitReason::Unreviewed => Progress::Unreviewed,
                 WaitReason::Person => Progress::Person,
             },
@@ -9451,7 +9471,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// one is rebased after it, rather than racing it (#88/#89). Paths are
     /// compared as the API gives them, not as `dispatch --bot` reads them from
     /// text; an entry or a file list not read whole is taken to overlap.
-    fn ahead(&mut self, repo: &str, pull: &Value) -> Result<Option<String>> {
+    fn ahead(&mut self, repo: &str, pull: &Value) -> Result<Option<(Option<u64>, String)>> {
         let key = (repo.to_owned(), text(pull, "/baseRefName").to_owned());
         if !self.queues.contains_key(&key) {
             let (owner, name) = repo.split_once('/').context("repository")?;
@@ -9486,16 +9506,26 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     (Some(mine), Some(theirs)) => {
                         let shared: Vec<String> =
                             mine.intersection(theirs).map(|p| plain(p)).collect();
-                        (!shared.is_empty())
-                            .then(|| format!("{repo}#{n} changes {}", overlap::shown(&shared)))
+                        (!shared.is_empty()).then(|| {
+                            (
+                                Some(*n),
+                                format!("{repo}#{n} changes {}", overlap::shown(&shared)),
+                            )
+                        })
                     }
-                    _ => Some(format!(
-                        "{repo}#{n} may change the same files, as not all were read,"
+                    _ => Some((
+                        Some(*n),
+                        format!("{repo}#{n} may change the same files, as not all were read,"),
                     )),
                 });
         Ok(found.or_else(|| {
             (!whole).then(|| {
-                format!("an entry past the first {QUEUE_READS} read may change the same files,")
+                (
+                    None,
+                    format!(
+                        "an entry past the first {QUEUE_READS} read may change the same files,"
+                    ),
+                )
             })
         }))
     }
@@ -10335,7 +10365,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         number: u64,
         (merge_only, priority): (bool, Option<PriorityTurn>),
         required: &mut BTreeMap<String, (Vec<Value>, bool)>,
-        stalled_head: &mut Option<Value>,
+        observations: &mut PullObservations,
     ) -> Result<(String, bool, Option<Wait>, Option<Stepped>)> {
         let (owner, name) = repo.split_once('/').context("repository")?;
         let red_only = priority == Some(PriorityTurn::RedCheck);
@@ -10866,16 +10896,20 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 || ((self.config.policy.agent_recovery
                     || self.config.policy.open_pr_cap.is_some())
                     && decision.action == "merge"))
-            && let Some(ahead) = self.ahead(repo, &pull)?
+            && let Some((blocker, ahead)) = self.ahead(repo, &pull)?
         {
-            decision = step(
-                "wait",
-                format!(
-                    "{ahead}{AHEAD_IN_QUEUE}{} after it",
-                    if rebase { "rebased" } else { "queued" }
-                ),
-            )
-            .followed(None);
+            decision = Decision {
+                waiting: blocker.map_or(WaitReason::Followed { since: None }, |blocker| {
+                    WaitReason::Queue { blocker }
+                }),
+                ..step(
+                    "wait",
+                    format!(
+                        "{ahead}{AHEAD_IN_QUEUE}{} after it",
+                        if rebase { "rebased" } else { "queued" }
+                    ),
+                )
+            };
         }
         // GitHub refuses to merge it directly (#273), and the branch is its
         // author's to update; the bot's own is updated where it is taken,
@@ -11726,7 +11760,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 at: (0, None),
             });
         }
-        *stalled_head = receipt;
+        observations.stalled_head = receipt;
+        observations.queue = match (action, decision.waiting) {
+            ("wait", WaitReason::Queue { blocker }) => Some(QueueObservation::Waiting(blocker)),
+            ("merge", _) if !ran => Some(QueueObservation::HeldMerge),
+            _ => None,
+        };
         Ok((
             line,
             text(&pull, "/author/login") == self.config.bot
@@ -12031,7 +12070,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             } else {
                 LABEL
             };
-            let mut stalled_head = None;
+            let mut observations = PullObservations::default();
             let read = match (left.get(&number), quiet) {
                 (Some(listed), _) => {
                     Ok(self.labelled_skip(repo, number, merge_only, (listed, label)))
@@ -12057,7 +12096,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         number,
                         (merge_only, priority.map(|(turn, _)| turn)),
                         &mut required,
-                        &mut stalled_head,
+                        &mut observations,
                     );
                     self.turn_floor = None;
                     // A run started here, or a branch update (a preview's
@@ -12099,8 +12138,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         review.at = (outcome.lines.len(), step);
                         self.deferred.push(review);
                     }
-                    if let Some(receipt) = stalled_head {
+                    if let Some(receipt) = observations.stalled_head {
                         outcome.stalled_heads.insert(outcome.lines.len(), receipt);
+                    }
+                    if let Some(queue) = observations.queue {
+                        outcome
+                            .queue_observations
+                            .insert((repo.to_ascii_lowercase(), number), queue);
                     }
                     outcome.lines.push(line);
                     outcome.in_flight += usize::from(flying);
@@ -23466,6 +23510,9 @@ mod tests {
             .unwrap();
             let got = outcome.lines.last().unwrap();
             assert!(got.ends_with(line), "{name}: {got}");
+            if line.contains(AHEAD_IN_QUEUE) {
+                assert_eq!(outcome.steps[0].waiting, WaitReason::Queue { blocker: 471 });
+            }
             assert_eq!(written(&fake.writes), writes, "{name}");
             // Left to the operator, it is not the poll's in flight, but a
             // wait on the operator, with its reason.
@@ -28974,7 +29021,7 @@ mod tests {
                         470,
                         (false, priority),
                         &mut BTreeMap::new(),
-                        &mut None,
+                        &mut PullObservations::default(),
                     )
                     .unwrap();
                 let step = step.unwrap();

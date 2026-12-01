@@ -13,11 +13,15 @@ only those in our own space, the ones its walk decides) since the watermarks
 in the store, one repository at a time, and says what it found: `changes: N
 item(s) changed in R repositories since their watermarks, Q request(s), V
 revalidated; …`. Stage 2 then visits, in each repository with a committed
-watermark, only the pull requests the diff lists, and counts the rest (`pull
-requests: changeSweepHours left N pull request(s) the changes diff did not
-list unvisited`). A repository without a watermark, one `authored` adds, and
-one whose diff cannot be read are walked whole; the last also loses its
-watermark, so that the next pass reads it from a first window rather than
+watermark, the pull requests the diff lists and those the last decision left
+waiting behind a named merge-queue entry that the diff shows merged or
+closed, including one that closed and reopened between passes. The pass
+keeps up to 1,000 of these waits in trusted `state`; a woken
+PR stays eligible until stage 2 reaches it and no longer holds its step.
+This uses the existing diff and request caps, with no extra change-detection
+reads. Stage 2 counts the rest as unvisited. A repository without a watermark,
+one `authored` adds, and one whose diff cannot be read are walked whole; the
+last also loses its watermark, so that the next pass reads it from a first window rather than
 from an ever older one. Each repository's watermark moves to the diff's start
 only where stage 2 walked it to its end and held no step there (a start or
 write a cap held, or one turned down): a repository the request share cut,
