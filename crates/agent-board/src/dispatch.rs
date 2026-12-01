@@ -1539,7 +1539,7 @@ mod tests {
         }
         let plan = json!({"schema": plan::JOB_PLAN_SCHEMA, "repo": "ostreedev/ostree", "item": 3665,
             "kind": "research", "runner": "hosted", "brief": "Find why the test flakes."});
-        let node = |login: &str| {
+        let node = |login: &str, plan: &Value| {
             json!({"url": "https://github.com/cgwalters-forge/tracker/issues/540#issuecomment-7",
                 "body": format!("```{}\n{plan}\n```", plan::PLAN_FENCE),
                 "createdAt": "2026-10-13T10:00:00Z", "lastEditedAt": null,
@@ -1719,7 +1719,7 @@ mod tests {
                 Err("invalid login"),
             ),
         ] {
-            let transport = Comments(json!([node(author)]), Default::default());
+            let transport = Comments(json!([node(author, &plan)]), Default::default());
             let mut out = Vec::new();
             let result = from_plan(
                 &args,
@@ -1745,6 +1745,47 @@ mod tests {
             }
         }
         std::fs::remove_file(leased_path).unwrap();
+
+        let members = json!({"schema": plan::JOB_PLAN_SCHEMA, "repo": tracker, "item": 540,
+            "kind": "implement", "runner": "hosted", "brief": "Implement both items.",
+            "members": [{"issue": 541}, {"pull": 542}]});
+        for mode in ["--dry-run", "--apply"] {
+            use clap::Parser as _;
+
+            let cli = crate::Cli::try_parse_from([
+                "agent-board",
+                "dispatch",
+                issue,
+                mode,
+                "--caller",
+                tracker,
+                "--workflow",
+                "dispatch.yml",
+                "--operator",
+                "cgwalters",
+            ])
+            .unwrap();
+            let crate::Command::Dispatch(args) = cli.command else {
+                panic!("expected dispatch command");
+            };
+            let transport = Comments(json!([node("cgwalters", &members)]), Default::default());
+            let mut out = Vec::new();
+            let error = from_plan(
+                &args,
+                cli.repo.as_deref(),
+                &cli.hostname,
+                || Ok(&transport),
+                || None,
+                &mut out,
+            )
+            .unwrap_err();
+            assert!(
+                format!("{error:#}").contains(plan::MEMBERS_UNSUPPORTED),
+                "{mode}: {error:#}"
+            );
+            assert_eq!(transport.1.get(), 1, "{mode}");
+            assert!(out.is_empty(), "{mode}");
+        }
     }
 
     #[test]

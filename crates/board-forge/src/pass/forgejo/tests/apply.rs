@@ -380,24 +380,44 @@ fn applying(fake: &Applying, limits: Limits) -> Report {
 }
 
 #[test]
-fn heavy_plan_is_refused_not_run_on_the_default_model() {
-    for effort in [None, Some("heavy")] {
+fn unsupported_plan_inputs_are_not_silently_dropped() {
+    for (field, value, refusal) in [
+        ("", Value::Null, None),
+        (
+            "effort",
+            json!("heavy"),
+            Some("caller does not accept requested input"),
+        ),
+        (
+            "members",
+            json!([{"issue": 8}, {"pull": 9}]),
+            Some(plan::MEMBERS_UNSUPPORTED),
+        ),
+    ] {
         let fake = Applying::new();
         let mut plan = json!({"schema": JOB_PLAN_SCHEMA, "repo":"example/work", "item":7,
             "kind":"implement", "runner":"hosted", "brief":"Implement the task.", "pool":"claude"});
-        if let Some(effort) = effort {
-            plan["effort"] = effort.into();
+        if refusal.is_some() {
+            plan[field] = value;
         }
-        fake.comments.borrow_mut().get_mut(&7).unwrap()[0]["body"] =
-            format!("```agent-board-plan\n{plan}\n```").into();
+        // An older runnable plan must not be used instead of the newest one.
+        fake.add(
+            7,
+            401,
+            OPERATOR,
+            &format!("```agent-board-plan\n{plan}\n```"),
+        );
         let report = applying(&fake, Limits::default());
-        if effort.is_some() {
+        if let Some(refusal) = refusal {
             assert_eq!(fake.posts("/dispatches"), 0, "{:#?}", report.lines);
             assert!(
-                format!("{:?}", report.lines).contains("caller does not accept requested input"),
+                report.lines.iter().any(|line| line.contains(refusal)),
                 "{:#?}",
                 report.lines
             );
+            if field == "members" {
+                assert!(fake.writes.borrow().is_empty(), "{:?}", fake.writes);
+            }
             continue;
         }
         assert_eq!(report.failures, 0, "{:#?}", report.lines);

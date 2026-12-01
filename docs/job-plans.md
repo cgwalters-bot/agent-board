@@ -133,7 +133,8 @@ waiving the overlap with the pull requests it supersedes and closing them
 once its work merges are left to later slices and
 [agent-board#1081](https://github.com/cgwalters-forge/agent-board/issues/1081).
 They depend on a caller that preserves the run's ordered commits or publishes
-a series ([agentic-job#3438](https://github.com/cgwalters-forge/agentic-job/issues/3438)).
+a series. [agentic-job#3438](https://github.com/cgwalters-forge/agentic-job/issues/3438)
+proved offline checking and receipt replay, not caller integration or publication.
 
 ### Issues staged outside the work repository
 
