@@ -14,6 +14,15 @@ pub const RESULT_JOB: &str = "agent-board-review-result-v1";
 pub const MAX_REVIEW_JOBS: usize = 100;
 pub(super) const REVIEW_TASK: &str = "Review the pinned draft head using the base-owned review task and bounds. Never mark ready, promote, merge, enqueue or fix it. Include exactly one agent-board-draft-review JSON fence in the submitted review using agent-board/draft-review/v1 (docs/poll.md): repository, pr, reviewed_head, title, description, semantic_diff, description_assessment, change_category, risk, evidence, reason, and architecture_findings (a list of strings) when the architecture pass ran. Assess semantics and description, not just paths/size; missing or uncertain evidence is deep.";
 
+fn is_result_job(name: &str) -> bool {
+    // GitHub prefixes called jobs with the caller's display name. Match one
+    // level exactly so a similarly named or nested job doesn't count as a writer.
+    name == RESULT_JOB
+        || name
+            .split_once(" / ")
+            .is_some_and(|(caller, job)| !caller.trim().is_empty() && job == RESULT_JOB)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Bucket {
@@ -366,7 +375,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         );
         let writers: Vec<_> = jobs_read
             .iter()
-            .filter(|j| j["name"] == RESULT_JOB)
+            .filter(|j| j["name"].as_str().is_some_and(is_result_job))
             .collect();
         ensure!(
             writers.len() == 1
