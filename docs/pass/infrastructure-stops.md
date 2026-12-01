@@ -9,7 +9,14 @@ infrastructure stops to `needs-infra-fix` (not the dependency hold's
 `needs-supervisor`, which keeps its own meaning); it is off by default. The standalone
 poll reads `supervisorHolds` at top level. Existing pass write/request caps apply.
 Exhausted conflict-only rebase rounds and completed rounds that leave no new head
-go to the supervisor, while operator review and upstream posting stay human.
+go to the supervisor. So does an automated approval invalidated by a dated base
+change, if the poll cannot take its normal branch-refresh step. Stale operator
+approvals, unreadable base change timestamps and upstream posting stay human.
+The hold does not make an old approval valid again, and a fresh approval does
+not lift it: with no framework fix to merge, the operator removes the label and
+the next poll reads the new approval. An unrecognised removal from the merge
+queue, such as a person's, stays a human stop even where the step would
+otherwise have been a hold.
 Routing uses typed controller outcomes, not infrastructure-looking check names
 or checkpoint prose. Other failures stay human; this initial slice does not route
 dispatch/setup refusals, pin mismatches or non-PR scheduling stops. It is not

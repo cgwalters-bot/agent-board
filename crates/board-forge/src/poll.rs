@@ -4883,6 +4883,16 @@ pub fn queue_step(
             "merge" | "fix" | "rebase" | "continue" | "triage" | "triage-grant",
             Removal::Stop(why),
         ) => stop(format!("{why}, which the poll does not retry"), state),
+        // Nor by a supervisor hold: any unrecognised removal, not only a
+        // person's, would be left seen by its release, and so queued again
+        // without the operator. Only the cause is cleared: the stop keeps what
+        // it records of the round, such as a stalled head's receipt.
+        ("needs-human", Removal::Stop(why)) if decision.infrastructure.is_some() => Decision {
+            reason: format!("{}; {why}, which the poll does not retry", decision.reason),
+            queue: Some(state),
+            infrastructure: None,
+            ..decision
+        },
         ("fix" | "rebase" | "needs-human" | "triage", _) => Decision {
             queue: Some(state),
             ..decision
@@ -5577,13 +5587,24 @@ pub fn decide(
     // With `reruns`, a head behind its new base, as a stacked one is once the
     // one below it merged, is rebased onto it ([`UPDATE`]), and the new head's
     // push asks the review job for a review against it. Otherwise nothing
-    // asks it to run again, so a person reviews it rather than the poll
-    // waiting for good.
+    // asks it to run again. Route a stale job approval separately from an
+    // operator verdict, which the supervisor cannot renew on their behalf.
     if !reviewed_on_base(pull, config, review_run) {
         let why =
             format!("approved before its base became {base}; the head needs a review against it");
         if harness && config.policy.reruns && pull["mergeStateStatus"] == BEHIND {
             return step("update", format!("{why}, so it is rebased onto {base}"));
+        }
+        if harness
+            && config.policy.supervisor_holds
+            && !operator_approved
+            && base_changed(pull).flatten().is_some()
+        {
+            return step(
+                "needs-human",
+                "automated approval is for an earlier base; the head needs a new review",
+            )
+            .infrastructure(crate::stop::Cause::StaleReview);
         }
         return step(if harness { "needs-human" } else { "wait" }, why);
     }
@@ -11232,7 +11253,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // The hold is read again just before the step's first write: one put
         // on since the read above stops it too. A quoted reason is the head's,
         // and so is a stop whose reason could not be read.
-        let revalidate_stop = supervisor_empty_fix || quoted_stop;
+        let stale_review = decision.infrastructure == Some(crate::stop::Cause::StaleReview);
+        let revalidate_stop = supervisor_empty_fix || quoted_stop || stale_review;
         let mut receipt_reread = !writing;
         let hold = if writing && decision.action == "ready" {
             // GitHub has no compare-and-set for readiness. Revalidate the
@@ -11320,6 +11342,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     return Ok(Some(
                         "pull request closed, changed head, acquired a hold or has unread labels"
                             .into(),
+                    ));
+                }
+                if stale_review
+                    && (p["baseRefName"] != base
+                        || base_changed(&p) != base_changed(&pull)
+                        || p["reviews"] != pull["reviews"])
+                {
+                    return Ok(Some(
+                        "base or review evidence changed before the stop".into(),
                     ));
                 }
                 if let Some(hold) = review_hold(self.config, &p) {
@@ -21468,53 +21499,75 @@ mod tests {
         }
         // On the default branch nothing is read of a stack; with that branch
         // unread, it is not merged. Once retargeted, an approval from before
-        // its base changed read it against the branch below, and is for a
-        // person to renew. The review job's run here starts at 00:50 and
-        // approves at 01:00: a run started before the change ran the old
+        // its base changed read it against the branch below. The review
+        // job's run here starts at 00:50 and approves at 01:00: a run
+        // started before the change ran the old
         // base's workflow, even if it approved after. The operator's approval
         // at 01:30 counts by itself.
         let stale =
             "needs-human: approved before its base became main; the head needs a review against it";
+        let infra_label = crate::stop::SUPERVISOR_LABEL;
+        let infra_reason = "automated approval is for an earlier base; the head needs a new review";
+        let supervisor = format!("{infra_label}: {infra_reason}");
         let merge = "merge: review approved and checks green";
         let operator_merge = format!("approved by the operator at {HEAD}");
         let operator = json!({"nodes": [review("APPROVED", user("cgwalters"), HEAD, "")]});
-        for (default, changed, reviews, line) in [
-            (json!({"name": "main"}), None, None, merge),
+        for (default, changed, reviews, supervisor_holds, line) in [
+            (json!({"name": "main"}), None, None, false, merge),
             (
                 Value::Null,
                 None,
                 None,
+                false,
                 "wait: the default branch is not known; merged only into it",
             ),
             (
                 json!({"name": "main"}),
                 Some("2026-10-12T00:00:00Z"),
                 None,
+                true,
                 merge,
             ),
             (
                 json!({"name": "main"}),
                 Some("2026-10-12T00:55:00Z"),
                 None,
+                false,
                 stale,
             ),
             (
                 json!({"name": "main"}),
                 Some("2026-10-12T02:00:00Z"),
                 None,
+                false,
                 stale,
             ),
-            (json!({"name": "main"}), Some("not a time"), None, stale),
+            (
+                json!({"name": "main"}),
+                Some("not a time"),
+                None,
+                true,
+                stale,
+            ),
+            (
+                json!({"name": "main"}),
+                Some("2026-10-12T00:55:00Z"),
+                None,
+                true,
+                supervisor.as_str(),
+            ),
             (
                 json!({"name": "main"}),
                 Some("2026-10-12T00:55:00Z"),
                 Some(operator.clone()),
+                true,
                 operator_merge.as_str(),
             ),
             (
                 json!({"name": "main"}),
                 Some("2026-10-12T02:00:00Z"),
-                Some(operator),
+                Some(operator.clone()),
+                true,
                 stale,
             ),
         ] {
@@ -21545,6 +21598,7 @@ mod tests {
                 fake.pulls.insert(470, p);
                 let mut cfg = config();
                 cfg.policy.stack_recovery = automatic;
+                cfg.policy.supervisor_holds = supervisor_holds;
                 let outcome = run(
                     &fake,
                     &fake,
@@ -21564,37 +21618,67 @@ mod tests {
         // Retargeted onto main, which moved on with the merge below it: with
         // `reruns`, the head is rebased onto main, and its push asks the
         // review job for a review against it, which the table above merges
-        // on once it is newer than the change. Without, a person reviews it.
+        // on once it is newer than the change. Without reruns, it stops.
         let stale = "approved before its base became main; the head needs a review against it";
         let labelled = [
             format!("POST repos/{REPO}/labels"),
             format!("POST repos/{REPO}/issues/470/labels"),
             format!("POST repos/{REPO}/issues/470/comments"),
         ];
-        for (reruns, line, writes) in [
+        for (reruns, supervisor_holds, late_approval, line, writes, hold) in [
             (
                 true,
+                true,
+                false,
                 format!(
                     "update: {stale}, so it is rebased onto main -> brought up to date with main; waits for the review of the new head"
                 ),
                 vec!["updatePullRequestBranch".to_owned()],
+                None,
             ),
             (
                 false,
+                false,
+                false,
                 format!("needs-human: {stale} -> labelled {LABEL}"),
                 labelled.to_vec(),
+                Some(LABEL),
+            ),
+            (
+                false,
+                true,
+                false,
+                format!("{supervisor} -> labelled {infra_label}"),
+                labelled.to_vec(),
+                Some(infra_label),
+            ),
+            (
+                false,
+                true,
+                true,
+                format!(
+                    "{supervisor} -> not taken: base or review evidence changed before the stop"
+                ),
+                vec![],
+                None,
             ),
         ] {
             let mut fake = github();
             let mut p = pull("pull-470", json!({"mergeStateStatus": BEHIND}));
             p["baseChange"] = json!({"nodes": [{"createdAt": "2026-10-12T00:55:00Z"}]});
             fake.pulls.insert(470, p);
+            if late_approval {
+                let mut renewed = operator.clone();
+                renewed["nodes"][0]["submittedAt"] = "2026-10-12T01:30:00Z".into();
+                fake.late_pull_fields = Some(json!({"reviews": renewed}));
+            }
             fake.answers.borrow_mut().insert(
                 format!("{API_ROOT}repos/{REPO}/labels"),
                 vec![(422, json!({}))],
             );
             let mut cfg = config();
             cfg.policy.reruns = reruns;
+            cfg.policy.supervisor_holds = supervisor_holds;
             cfg.policy.check_reruns = true;
             let dispatcher = Fake::default();
             let follow = [REPO.to_owned()];
@@ -21612,6 +21696,55 @@ mod tests {
             let got = outcome.lines.last().unwrap();
             assert!(got.ends_with(&line), "{got}");
             assert_eq!(written(&fake.writes), writes);
+            if let Some(label) = hold {
+                let writes = fake.writes.borrow();
+                assert_eq!(writes[1].1["labels"], json!([label]));
+                assert_eq!(outcome.waits[0].kind, label);
+                if supervisor_holds {
+                    assert!(writes[2].1["body"].as_str().unwrap().contains(&format!(
+                        "Held for the supervisor: [stale-review] {infra_reason}; tracking pending."
+                    )));
+                }
+            }
+            if hold == Some(infra_label) {
+                // A fresh approval after the hold does not lift it: the
+                // operator takes the label off for the next poll to read it.
+                fake.writes.borrow_mut().clear();
+                let p = fake.pulls.get_mut(&470).unwrap();
+                p["labels"]["nodes"] = json!([{"name": infra_label}]);
+                let mut renewed = operator["nodes"].clone();
+                renewed[0]["submittedAt"] = "2026-10-12T01:30:00Z".into();
+                p["reviews"]["nodes"] = renewed;
+                let outcome = run_capped(
+                    &fake,
+                    &fake,
+                    &cfg,
+                    State::default(),
+                    (&[], &follow),
+                    applying(&dispatcher),
+                    None,
+                    now(),
+                )
+                .unwrap();
+                let got = outcome.lines.last().unwrap();
+                assert!(got.ends_with(&format!("labelled {infra_label}")), "{got}");
+                assert!(got.contains("skip"), "{got}");
+                assert!(fake.writes.borrow().is_empty());
+                fake.pulls.get_mut(&470).unwrap()["labels"]["nodes"] = json!([]);
+                let outcome = run_capped(
+                    &fake,
+                    &fake,
+                    &cfg,
+                    State::default(),
+                    (&[], &follow),
+                    applying(&dispatcher),
+                    None,
+                    now(),
+                )
+                .unwrap();
+                let got = outcome.lines.last().unwrap();
+                assert!(got.contains(&operator_merge), "{got}");
+            }
         }
     }
 
@@ -21962,6 +22095,39 @@ mod tests {
             outcome.lines
         );
         assert!(!outcome.lines.iter().any(|l| l.starts_with("check rerun")));
+        // A supervisor hold does not absorb a person's removal either; a
+        // human stop keeps its own.
+        let human = step("needs-human", "operator review requested");
+        for (decision, reason) in [
+            (
+                step("needs-human", "stale").infrastructure(crate::stop::Cause::StaleReview),
+                "stale; dequeued, which the poll does not retry",
+            ),
+            (
+                Decision {
+                    fix_limit: true,
+                    ..step("needs-human", "empty")
+                        .infrastructure(crate::stop::Cause::EmptyFix)
+                        .empty_run()
+                },
+                "empty; dequeued, which the poll does not retry",
+            ),
+            (human, "operator review requested"),
+        ] {
+            let kept = (decision.empty_run, decision.fix_limit);
+            let got = queue_step(
+                decision,
+                Removal::Stop("dequeued".into()),
+                QueueState::default(),
+                QUEUE_TRIES,
+            );
+            assert_eq!(
+                (got.action, got.reason.as_str(), got.infrastructure),
+                ("needs-human", reason, None)
+            );
+            assert_eq!(got.queue, Some(QueueState::default()));
+            assert_eq!((got.empty_run, got.fix_limit), kept, "{reason}");
+        }
     }
 
     #[test]
@@ -27619,6 +27785,14 @@ mod tests {
                 unmoved(FIX_ROUNDS),
                 Some(FIX_ROUNDS),
             ),
+            // An unrecognised queue removal of an empty-fix stop keeps its receipt.
+            (
+                "last round pushed nothing, then dequeued",
+                json!(false),
+                None,
+                unmoved(FIX_ROUNDS),
+                Some(FIX_ROUNDS),
+            ),
         ] {
             let mut fake = github();
             fake.late_pull_fields = late;
@@ -27650,18 +27824,32 @@ mod tests {
                     );
                 }
             }
-            let (outcome, fake, dispatcher) = applied_policy(
-                fake,
-                policy,
-                json!({
-                    "baseRepository": {"nameWithOwner": REPO, "isPrivate": visibility,
-                        "defaultBranchRef": {"name": "main"}},
-                    "title": if partial { "[partial: runtime] Example" } else { "Example" },
-                    "contexts": {"ci": {"name": check, "conclusion": "FAILURE",
-                        "detailsUrl": "https://example.org/reported"}},
-                }),
-                state,
-            );
+            let dequeued = case == "last round pushed nothing, then dequeued";
+            let mut fields = json!({
+                "baseRepository": {"nameWithOwner": REPO, "isPrivate": visibility,
+                    "defaultBranchRef": {"name": "main"}},
+                "title": if partial { "[partial: runtime] Example" } else { "Example" },
+                "contexts": {"ci": {"name": check, "conclusion": "FAILURE",
+                    "detailsUrl": "https://example.org/reported"}},
+            });
+            if dequeued {
+                policy.merge_queue = Some(QUEUE_TRIES);
+                fields["timelineItems"] = json!({"nodes": [{
+                    "id": "R1", "createdAt": "2026-10-12T01:30:00Z", "reason": "manually_removed",
+                    "beforeCommit": {"oid": HEAD}
+                }]});
+            }
+            let (outcome, fake, dispatcher) = applied_policy(fake, policy, fields, state);
+            if dequeued {
+                assert!(
+                    outcome
+                        .lines
+                        .iter()
+                        .any(|line| line.contains("which the poll does not retry")),
+                    "{case}: {:?}",
+                    outcome.lines
+                );
+            }
             assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
             assert_eq!(
                 outcome

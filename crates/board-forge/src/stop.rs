@@ -12,6 +12,7 @@ pub(crate) const RUN_REPORTED: &str = "; run reported (unverified): ";
 pub enum Cause {
     StaleBase,
     EmptyFix,
+    StaleReview,
 }
 
 impl Cause {
@@ -19,13 +20,14 @@ impl Cause {
         match self {
             Self::StaleBase => "stale-base",
             Self::EmptyFix => "empty-fix",
+            Self::StaleReview => "stale-review",
         }
     }
 
     /// Read only the fixed cause tag written by the controller, not check
     /// names, checkpoint prose, logs or other repository-controlled text.
     pub fn from_tag(reason: &str) -> Option<Self> {
-        [Self::StaleBase, Self::EmptyFix]
+        [Self::StaleBase, Self::EmptyFix, Self::StaleReview]
             .into_iter()
             .find(|cause| reason.starts_with(&format!("[{}] ", cause.name())))
     }
@@ -45,6 +47,10 @@ mod tests {
             (
                 "[empty-fix] fix round pushed nothing",
                 Some(Cause::EmptyFix),
+            ),
+            (
+                "[stale-review] approved before its base became main",
+                Some(Cause::StaleReview),
             ),
             ("operator review requested", None),
             ("upstream posting", None),
