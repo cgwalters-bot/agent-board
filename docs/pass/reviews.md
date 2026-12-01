@@ -63,6 +63,19 @@ base-repository, workflow, default-branch and exact head-title checks. A caller
 workflow already inventoried by pass is not counted a second time as an external
 review workflow. Superseded heads' active runs still occupy capacity.
 
+To avoid spending a head reservation on a run the wrapper would reject, the
+pass reads `workflow/review-dispatch` on the destination repository's default
+branch before taking a start or failed-jobs rerun. The file is one line:
+`enabled` or `disabled`. A disabled or unreadable file reports a wait without a
+claim, reservation, dispatch or fallback to the legacy workflow. A missing file
+holds nothing: a destination that has not adopted it keeps its wrapper's
+existing gate, so upgrading the pass does not stop its reviews. A later pass
+can take the same head or `/review` request. The pass uses its existing token
+and request budget, with one fresh Contents read per destination per pass that
+has eligible work. There is no additional Variables permission. A change to the
+file does not invalidate a result an in-flight pass already read; a failed-jobs
+rerun need not repeat the wrapper's activation job.
+
 Review intake does **not** widen merge authority. The verdict reader retains
 its immutable Actions bot ID, current head, public bot-fork scope, cited run,
 dedicated `pr.reviewWorkflow`, base repository and submission-time checks. A
@@ -91,7 +104,15 @@ actions wrapper slice (actions#174) and caller changes must land before enabling
 this option. No live review workflow has exercised this route. Tracker's future
 pilot setting is `.github/pass.json`: `pr.reviewDispatchRepositories =
 ["cgwalters-forge/review"]`, together with a nonempty `pr.reviewPools` drawn from
-its configured pools. Do not turn it on before the coordinated caller cutover.
+its configured pools. Before the coordinated cutover, migrate the destination
+`dispatch.yml` gate from `REVIEW_DISPATCH` to the same default-branch
+`workflow/review-dispatch` file. Create it `disabled` before migrating the gate
+and keep it so until cutover, then
+set it to `enabled` only after verifying that both the wrapper and the existing
+pass credential can read it. Wait until runs using the old gate are outside the
+automatic rerun window; reruns use the original workflow revision. To roll back,
+disable the file and let in-flight passes finish before restoring legacy
+triggers. This check does not turn either route on. Legacy routes do not use it.
 
 ## Midstream draft buckets (opt-in, producer slice of #648)
 

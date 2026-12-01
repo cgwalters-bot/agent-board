@@ -5,7 +5,7 @@
 The concrete failure this check catches is a dispatch target whose review wrapper
 cannot start or post because its required Actions variables were never provisioned.
 `agent-board test review-setup --config .github/pass.json` is an explicit, read-only
-config test; normal passes do not run it or need Variables access. Run it from a
+config test; normal passes do not run it. Run it from a
 trusted checkout with a separate token that can read Actions workflows and Variables
 in every `workRepositories` target (`GH_TOKEN`, falling back to `GITHUB_TOKEN`).
 It uses `pr.reviewWorkflow` to identify the wrapper (`dispatch.yml` for targets in
@@ -19,6 +19,12 @@ Repository variables override organization variables shared with that repository
 Values and raw API errors are never printed, and no inference address is compiled
 in or contacted. This checks provisioning, not reachability, runner availability,
 environment-level variables, wrapper contents or permission to post reviews.
+
+This provisioning diagnostic does not verify activation of the ordinary
+dispatched review route. The pass checks the destination repository's
+default-branch `workflow/review-dispatch` file separately, before a
+[start or rerun](reviews.md#ordinary-dispatched-reviews-opt-in), using Contents
+read rather than Variables read.
 
 The command refuses more than 50 distinct targets before token lookup. It reads
 one workflow page (100 entries) and at most two variable pages (30 entries each)

@@ -3858,6 +3858,25 @@ pub(crate) fn preview_reads<C, R>(
     })
 }
 
+/// The pull request stage of a pass with `limit` requests, for the poll's
+/// tests of its floors.
+#[cfg(test)]
+pub(crate) fn pull_request_stage<C, R>(
+    client: &C,
+    limit: usize,
+    run: impl FnOnce(&Budget<'_, C>) -> R,
+) -> R {
+    let bounds = Bounds::new(
+        limit,
+        Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT),
+    );
+    bounds.enter(Stage::PullRequests);
+    run(&Budget {
+        inner: client,
+        bounds: &bounds,
+    })
+}
+
 /// Standalone promotion uses the configured pass share and keeps completed
 /// diagnostics when admission stops. Only typed budget exhaustion is deferred;
 /// transport, decoding and publication failures remain errors.
@@ -4266,6 +4285,18 @@ impl<C: Rest> Rest for Budget<'_, C> {
         let kept = bounds.kept.get();
         (kept > 0 || bounds.stage.get() == Stage::PullRequests)
             .then(|| bounds.left.get().saturating_sub(WRITE_RESERVE + kept))
+    }
+
+    /// Above the read floor [`Self::spend`] keeps, and outside a start the
+    /// reserve ([`Bounds::reserved`]).
+    fn reads_left(&self) -> Option<usize> {
+        let bounds = self.bounds;
+        let reserve = if bounds.starting.get() {
+            0
+        } else {
+            bounds.reserve.get()
+        };
+        Some(bounds.left.get().saturating_sub(WRITE_RESERVE + reserve))
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {

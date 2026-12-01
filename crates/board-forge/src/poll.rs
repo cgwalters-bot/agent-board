@@ -271,6 +271,10 @@ const REVIEW_START_SECONDS: i64 = 10 * 60;
 const REVIEW_RESERVATION_READS: u64 = 100;
 /// What a review start's claim is a claim of, as its comment says.
 const REVIEW_START: &str = "Review start";
+/// A review start's writes: its claim, the marker over it and the dispatch.
+const REVIEW_START_WRITES: usize = 3;
+/// The comments a claim's read-back reads a page ([`Pass::claim`]).
+const CLAIM_PAGE: usize = 100;
 const REVIEW_RESERVED: &str =
     "the review job's start for the head is reserved, its run not listed yet";
 const REVIEW_CLAIMED: &str = "review start claim is awaiting its reservation";
@@ -1974,6 +1978,11 @@ pub trait Rest {
     /// keeps for its later stages ([`crate::pass::AFTER_PULL_REQUESTS`]);
     /// none where nothing is kept.
     fn share_left(&self) -> Option<usize> {
+        None
+    }
+    /// The requests left above the floor the pass keeps for writes, which
+    /// no read passes, not even one under way; none where there is no floor.
+    fn reads_left(&self) -> Option<usize> {
         None
     }
     /// A step is under way from here (`true`) until it is done: its reads
@@ -8600,6 +8609,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 return Ok((Some(format!("not started: {why}")), false));
             }
         }
+        if let Some(why) = self.review_route_hold(repo)? {
+            return Ok((Some(format!("wait: {why}")), false));
+        }
         let done = match &self.apply {
             None => {
                 self.planned += 1;
@@ -8669,6 +8681,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             "the default branch of {repo} was not read"
         );
         let head = text(pull, "/headRefOid");
+        // A posted claim reserves the head even where its read-back or start
+        // is refused, so no later pass starts it: where the route's activation
+        // read came first, post one only where the budget admits every request
+        // through the dispatch, with a page more for comments posted since
+        // `read`.
+        let pages = (read.len() + 1).div_ceil(CLAIM_PAGE) + 1;
+        if ordinary_reviews(self.config, repo)
+            && (self.remaining < pages + REVIEW_START_WRITES
+                || self.rest.reads_left().is_some_and(|left| left <= pages))
+        {
+            return Ok("not started: too few requests are left to claim and start it".into());
+        }
         let state = json!({"from": format!("{REVIEW}:{}", review_key(pull))});
         let claim = match self.claim(repo, number, marker, read, (state, REVIEW_START))? {
             Ok(claim) => claim,
@@ -16482,6 +16506,8 @@ mod tests {
         read_answers: RefCell<BTreeMap<String, Vec<Value>>>,
         /// URLs GitHub answers 404 for.
         missing: Vec<String>,
+        /// URLs GitHub answers 403 for.
+        denied: Vec<String>,
         /// URLs GitHub answers 500 for.
         failing: Vec<String>,
         downloads: BTreeMap<String, Vec<u8>>,
@@ -16584,6 +16610,9 @@ mod tests {
             if self.missing.iter().any(|m| m == url) {
                 return Err(anyhow::Error::from(crate::github::NotFound)
                     .context(format!("GET {url}: GitHub HTTP status 404")));
+            }
+            if self.denied.iter().any(|m| m == url) {
+                bail!("GET {url}: GitHub HTTP status 403");
             }
             if self.failing.iter().any(|m| m == url) {
                 bail!("GET {url}: GitHub HTTP status 500: boom");

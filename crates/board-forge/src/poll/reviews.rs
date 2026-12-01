@@ -1,7 +1,10 @@
 //! Ordinary review intake is deliberately independent of merge/fix authority.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 const WORKFLOW: &str = "dispatch.yml";
+pub(super) const ACTIVATION_FILE: &str = "workflow/review-dispatch";
+const ACTIVATION_ENCODED_MAX: usize = 32;
 const POLICY_MAX: usize = 64 * 1024;
 const AUTO_POLICY: &str = "workflow/review.toml";
 const COMMAND_POLICY: &str = "workflow/review-command.toml";
@@ -13,6 +16,7 @@ pub(super) const INTAKE_ACTORS: usize = 10;
 pub(super) struct Intake {
     policies: BTreeMap<String, Option<Policy>>,
     permissions: BTreeMap<String, String>,
+    route_holds: BTreeMap<String, Option<&'static str>>,
     pub(super) extra_pulls: usize,
     pub(super) pulls: usize,
 }
@@ -145,6 +149,50 @@ impl Policy {
 }
 
 impl<R: Rest, G: Transport> Pass<'_, R, G> {
+    /// Avoid spending a head's reservation on a dispatch the destination would
+    /// reject. Read at most once per configured destination per pass, including
+    /// refusals, with the normal poll credential and request budget.
+    pub(super) fn review_route_hold(&mut self, repo: &str) -> Result<Option<&'static str>> {
+        if !ordinary_reviews(self.config, repo) {
+            return Ok(None);
+        }
+        let key = repo.to_ascii_lowercase();
+        if let Some(hold) = self.review_intake.route_holds.get(&key) {
+            return Ok(*hold);
+        }
+        self.spend()?;
+        // The Contents endpoint uses the destination's default branch when no
+        // ref is given. The caller uses this same file, not another switch.
+        let url = format!("{API_ROOT}repos/{repo}/contents/{ACTIVATION_FILE}");
+        let hold = match self.rest.get_fresh(&url) {
+            Ok(response)
+                if response.status == 200
+                    && response.body["type"] == "file"
+                    && response.body["encoding"] == "base64" =>
+            {
+                let bytes = response.body["content"]
+                    .as_str()
+                    .filter(|s| s.len() <= ACTIVATION_ENCODED_MAX)
+                    .and_then(|s| STANDARD.decode(s.strip_suffix('\n').unwrap_or(s)).ok());
+                match bytes.as_deref() {
+                    Some(b"enabled" | b"enabled\n") => None,
+                    Some(b"disabled" | b"disabled\n") => {
+                        Some("the destination review route is disabled")
+                    }
+                    _ => Some("the destination review route activation is unreadable"),
+                }
+            }
+            // A destination that has not adopted the file keeps its wrapper's
+            // existing gate, so upgrading the pass does not stop its reviews.
+            Ok(response) if response.status == 404 => None,
+            Err(error) if error.is::<crate::github::NotFound>() => None,
+            Err(error) if crate::pass::budget_spent(&error) => return Err(error),
+            _ => Some("the destination review route activation is unreadable"),
+        };
+        self.review_intake.route_holds.insert(key, hold);
+        Ok(hold)
+    }
+
     /// At most one REST page, and never an incomplete history. Bot-owned PRs
     /// retain their existing complete reads for merge/fix claim recovery.
     pub(super) fn review_comments(

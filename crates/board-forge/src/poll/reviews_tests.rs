@@ -1,5 +1,15 @@
 // These scenarios use the same transport and claim protocol as legacy review
 // tests, with an empty local cache to model resuming after a pass outage.
+fn activation_path() -> String {
+    format!("repos/{REPO}/contents/{}", reviews::ACTIVATION_FILE)
+}
+
+fn review_activation(fake: &mut Fake, contents: &str) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    fake.page(&activation_path(), None, None,
+        json!({"type": "file", "encoding": "base64", "content": format!("{}\n", STANDARD.encode(contents))}));
+}
+
 fn ordinary_fixture(author: &str, association: &str, bot: bool) -> (Fake, Config) {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut fake = github();
@@ -40,6 +50,7 @@ fn ordinary_fixture(author: &str, association: &str, bot: bool) -> (Fake, Config
         None,
         json!({"value": "[49699333]"}),
     );
+    review_activation(&mut fake, "enabled\n");
     ordinary_comments(&mut fake, vec![]);
     ordinary_runs(&mut fake, vec![]);
     let mut cfg = config();
@@ -92,6 +103,161 @@ fn ordinary_receipts(fake: &Fake) -> Vec<Value> {
     fake.writes.borrow().iter().filter(|(url, _)| url.contains("/issues/comments/")).map(|(_, body)| {
         json!({"id": 99, "user": {"login": BOT}, "body": body["body"], "created_at": "2026-10-12T02:00:00Z"})
     }).collect()
+}
+
+#[test]
+fn ordinary_review_checks_destination_before_start_or_rerun() {
+    let path = activation_path();
+    let url = format!("{API_ROOT}{path}");
+    for intake in ["automatic", "command", "rerun"] {
+        for (state, reason) in [
+            ("enabled", None),
+            ("disabled", Some("route is disabled")),
+            // A destination without the file keeps its existing wrapper gate.
+            ("missing", None),
+            ("denied", Some("activation is unreadable")),
+            ("malformed", Some("activation is unreadable")),
+            ("invalid encoding", Some("activation is unreadable")),
+        ] {
+            let (mut fake, cfg) = if intake == "command" {
+                ordinary_fixture("visitor", "NONE", false)
+            } else {
+                ordinary_fixture("collaborator", "COLLABORATOR", false)
+            };
+            if intake == "command" {
+                ordinary_comments(
+                    &mut fake,
+                    vec![json!({"id": 7, "user": {"login": "reviewer", "type": "User"},
+                        "body": "/review", "created_at": "2026-10-01T00:00:00Z"})],
+                );
+                fake.page(
+                    &format!("repos/{REPO}/collaborators/reviewer/permission"),
+                    None,
+                    None,
+                    json!({"permission": "write"}),
+                );
+            } else if intake == "rerun" {
+                ordinary_runs(&mut fake, vec![ordinary_run()]);
+            }
+            match state {
+                "enabled" => (),
+                "disabled" => review_activation(&mut fake, "disabled\n"),
+                "missing" => fake.missing.push(url.clone()),
+                "denied" => fake.denied.push(url.clone()),
+                "malformed" => review_activation(&mut fake, "Enabled"),
+                "invalid encoding" => fake.page(
+                    &path,
+                    None,
+                    None,
+                    json!({"type": "file", "encoding": "base64", "content": "ZW5hYmxlZA==!"}),
+                ),
+                _ => unreachable!(),
+            }
+            let at = now() + time::Duration::minutes(5);
+            let out = ordinary_pass(&fake, &cfg, true, at);
+            assert_eq!(out.errors, 0, "{intake}/{state}: {:?}", out.lines);
+            assert_eq!(
+                out.dispatched,
+                usize::from(reason.is_none()),
+                "{intake}/{state}: {:?}",
+                out.lines
+            );
+            assert_eq!(
+                fake.sent.borrow().iter().filter(|(read, _)| read == &url).count(),
+                1
+            );
+            if let Some(reason) = reason {
+                assert!(
+                    out.lines.iter().any(|l| l.contains("wait: the destination review route") && l.contains(reason)),
+                    "{:?}",
+                    out.lines
+                );
+                assert!(fake.writes.borrow().is_empty(), "{intake}/{state}");
+                // The same head (and, for commands, the same request) is still eligible.
+                fake.missing.clear();
+                fake.denied.clear();
+                review_activation(&mut fake, "enabled");
+                let next = ordinary_pass(&fake, &cfg, true, at + time::Duration::minutes(1));
+                assert_eq!(next.dispatched, 1, "{intake}/{state}: {:?}", next.lines);
+            }
+            let endpoint = if intake == "rerun" {
+                "/rerun-failed-jobs"
+            } else {
+                "/workflows/dispatch.yml/dispatches"
+            };
+            assert!(fake.writes.borrow().last().unwrap().0.ends_with(endpoint));
+        }
+    }
+}
+
+#[test]
+fn ordinary_review_shares_one_destination_hold_in_preview_and_apply() {
+    let (mut fake, cfg) = ordinary_fixture("collaborator", "COLLABORATOR", false);
+    let mut second = fake.pulls[&470].clone();
+    second["number"] = 471.into();
+    second["id"] = "second-pull".into();
+    fake.pulls.insert(471, second);
+    fake.page(
+        &format!("repos/{REPO}/pulls?state=open&per_page=100"),
+        None,
+        None,
+        json!([470, 471].map(|number| json!({"number": number, "user": {"login": "collaborator"}, "labels": []}))),
+    );
+    fake.page(&format!("repos/{REPO}/issues/471/comments?per_page=100"), None, None, json!([]));
+    let mut raw = fake.rest[&format!("{API_ROOT}repos/{REPO}/pulls/470")].3.clone();
+    raw["number"] = 471.into();
+    fake.page(&format!("repos/{REPO}/pulls/471"), None, None, raw);
+    let url = format!("{API_ROOT}{}", activation_path());
+    fake.denied.push(url.clone());
+
+    for apply in [false, true] {
+        fake.sent.borrow_mut().clear();
+        let out = ordinary_pass(&fake, &cfg, apply, now());
+        assert_eq!(out.errors, 0, "{:?}", out.lines);
+        assert_eq!(out.dispatched, 0);
+        assert!(fake.writes.borrow().is_empty());
+        assert_eq!(out.lines.iter().filter(|l| l.contains("wait: the destination review route activation is unreadable")).count(), 2, "{:?}", out.lines);
+        assert_eq!(fake.sent.borrow().iter().filter(|(read, _)| read == &url).count(), 1);
+    }
+}
+
+#[test]
+fn ordinary_review_claims_only_within_the_pass_read_floor() {
+    // Near the hosted read floor the activation read must not leave a claim
+    // that cannot be read back: each budget starts the review or writes nothing.
+    // A legacy start reads no activation and keeps its former headroom, so
+    // only a routed start is refused for it.
+    for routed in [true, false] {
+        let (mut refused, mut started) = (false, false);
+        for limit in 1..=16 {
+            let (fake, mut cfg) = ordinary_fixture("collaborator", "COLLABORATOR", false);
+            if !routed {
+                cfg.policy.review_dispatch_repositories.clear();
+                cfg.review_workflow = Some("review.yml".into());
+            }
+            let (owner, name) = REPO.split_once('/').unwrap();
+            let pull = Pass::new(&fake, &fake, &cfg, now()).read_pull(owner, name, 470).unwrap();
+            let review = Deferred {
+                rank: 0, repo: REPO.into(), number: 470, pull,
+                marker: Marker::default(), comments: vec![], action: REVIEW,
+                run: None, line: String::new(), at: (0, None),
+            };
+            let (done, dispatched) = crate::pass::pull_request_stage(&fake, limit, |client| {
+                let mut pass = Pass::new(client, client, &cfg, now());
+                pass.apply = applying(client);
+                client.under_way(true);
+                (pass.take_review(&review), pass.dispatched)
+            });
+            if routed {
+                let writes = fake.writes.borrow().len();
+                assert_eq!(writes, 3 * dispatched, "limit {limit}: {done:?}");
+            }
+            refused |=
+                matches!(&done, Ok((Some(d), false)) if d.contains("too few requests are left"));
+            started |= dispatched == 1;
+        }
+        assert_eq!((refused, started), (routed, true), "routed {routed}");
+    }
 }
 
 #[test]
@@ -185,6 +351,12 @@ fn ordinary_review_author_admission_is_not_merge_authority() {
 fn ordinary_review_duplicate_push_retry_and_lost_response() {
     for lost in [false, true] {
         let (mut fake, cfg) = ordinary_fixture("collaborator", "COLLABORATOR", false);
+        review_activation(&mut fake, "disabled");
+        let held = ordinary_pass(&fake, &cfg, true, now() - time::Duration::minutes(1));
+        assert_eq!(held.errors, 0, "{:?}", held.lines);
+        assert_eq!(held.dispatched, 0);
+        assert!(fake.writes.borrow().is_empty());
+        review_activation(&mut fake, "enabled");
         if lost {
             fake.answers.borrow_mut().insert(
                 format!("{API_ROOT}repos/{REPO}/actions/workflows/dispatch.yml/dispatches"),
