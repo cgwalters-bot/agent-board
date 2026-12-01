@@ -193,6 +193,8 @@ class ReviewContracts(unittest.TestCase):
             "the script that ran, and only the changed rows; if none changed, follow that line with just "
             "`Decision diff: no change`. Never paste the full output, and always report a failed build or "
             "replay on either side.",
+            "If the script reports `no Rust toolchain`, write `Decision diff not run: no Rust toolchain` "
+            "under `Decision diff`, not as a finding.",
             "If the recording exercises the symptom of a claimed live fix, compare the targeted decision "
             "even if other rows changed and report if the symptom persists. Treat these findings as important "
             "unless the evidence meets a blocker rule above.",
