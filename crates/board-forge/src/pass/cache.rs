@@ -16,7 +16,7 @@ const MAX_OBSERVATIONS: usize = BOARD_PAGES * 100;
 /// listing version to prove nothing changed since: `updatedAt` has whole
 /// seconds, so an edit in the read's own second keeps it, and the pass clock
 /// may run up to this far ahead of the forge's.
-const READ_SKEW: time::Duration = time::Duration::minutes(5);
+pub(super) const READ_SKEW: time::Duration = time::Duration::minutes(5);
 
 pub(super) fn shared_key(key: &str) -> bool {
     key.ends_with(REPRESENTATION)
@@ -601,7 +601,7 @@ impl Responses {
         self.index.bound(&mut self.entries, limit, entry_limit);
     }
 
-    fn keep_entry(&mut self, key: String, mut entry: Value) {
+    pub(super) fn keep_entry(&mut self, key: String, mut entry: Value) {
         let old = self.entries.remove(&key);
         if let Some(old) = &old {
             self.index.remove(&key, old);

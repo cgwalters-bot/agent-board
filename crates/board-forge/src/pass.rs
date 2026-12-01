@@ -1313,7 +1313,7 @@ pub struct Usage {
 /// Where an applying pass publishes its holds ([`holds::HOLDS_SCHEMA`]) for
 /// the control app: the bot's own comment on `issue`, in a private
 /// repository, as the usage snapshot is.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HoldsAt {
     pub repository: String,
@@ -1351,10 +1351,49 @@ pub struct HoldsAt {
     /// ([`focus::SCHEMA`]) to the snapshot; needs `epics` and a GitHub board.
     #[serde(default, rename = "epicFocus")]
     pub epic_focus: bool,
+    /// Off unless set: memoize comment evidence for needs-you epic activity.
+    #[serde(default, rename = "memoEpicActivity")]
+    pub memo_epic_activity: bool,
     /// The percentage of the pass's request limit publication may spend,
     /// [`HOLDS_SHARE`] unless set, at most [`HOLDS_SHARE_LIMIT`].
     #[serde(rename = "requestShare")]
     pub request_share: Option<usize>,
+}
+
+// holds/v1 hashes Config's Debug representation. Freeze the original fields
+// here so new publication-only fields do not invalidate scheduling state.
+impl std::fmt::Debug for HoldsAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            repository,
+            issue,
+            needs_you,
+            pat_expiry,
+            proposals,
+            drafts,
+            approval_evidence,
+            act_now,
+            pass_view,
+            today,
+            epic_focus,
+            memo_epic_activity: _,
+            request_share,
+        } = self;
+        f.debug_struct("HoldsAt")
+            .field("repository", repository)
+            .field("issue", issue)
+            .field("needs_you", needs_you)
+            .field("pat_expiry", pat_expiry)
+            .field("proposals", proposals)
+            .field("drafts", drafts)
+            .field("approval_evidence", approval_evidence)
+            .field("act_now", act_now)
+            .field("pass_view", pass_view)
+            .field("today", today)
+            .field("epic_focus", epic_focus)
+            .field("request_share", request_share)
+            .finish()
+    }
 }
 
 /// The issue whose body is the operator's direction: in a private
@@ -2027,6 +2066,21 @@ impl Config {
                 ensure!(
                     self.github_board().is_some(),
                     "holds epicFocus supports only a GitHub board"
+                );
+            }
+            if holds.memo_epic_activity {
+                ensure!(
+                    holds.needs_you,
+                    "holds memoEpicActivity needs holds needsYou"
+                );
+                ensure!(self.epics.is_some(), "holds memoEpicActivity needs epics");
+                ensure!(
+                    self.forgejo_board().is_none(),
+                    "holds memoEpicActivity supports only GitHub"
+                );
+                ensure!(
+                    self.state.is_some() && !self.public_state,
+                    "holds memoEpicActivity needs private pass state"
                 );
             }
         }
@@ -5024,6 +5078,18 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
     .await
 }
 
+/// The scope of held decisions, which may change even when remote facts do not.
+fn hold_scope(config: &Config, response_scope: &str) -> String {
+    // The v1 format predates the separation of publication-only settings and
+    // diagnostics; HoldsAt and features::Off preserve their legacy inputs.
+    format!(
+        "{:x}",
+        Sha256::digest(format!(
+            "agent-board/holds/v1\0{response_scope}\0{config:?}"
+        ))
+    )
+}
+
 /// [`run`] within `bounds` rather than [`PASS_REQUEST_LIMIT`] and
 /// [`PASS_SECONDS_LIMIT`].
 async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
@@ -5077,14 +5143,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
             ))
         )
     });
-    // A saved hold is a decision, not a fetched representation. A policy
-    // change can make work eligible without changing any remote item facts.
-    let hold_scope = scope.as_ref().map(|scope| {
-        format!(
-            "{:x}",
-            Sha256::digest(format!("agent-board/holds/v1\0{scope}\0{config:?}"))
-        )
-    });
+    let hold_scope = scope.as_deref().map(|scope| hold_scope(config, scope));
     if let Some(scope) = &scope {
         state.bind_responses(scope);
         if state.hold_scope != hold_scope {
