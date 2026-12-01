@@ -4709,6 +4709,7 @@ pub struct Report {
     /// Complete repository PR counts, or a failed read; absent when disabled.
     pub open_pr_counts: RefCell<BTreeMap<String, Option<usize>>>,
     pub open_pr_cap: Option<usize>,
+    open_pr_cap_exempt: BTreeSet<String>,
     /// This pass's bounded upstream issue reads, keyed by the fork issue.
     pub upstreams: RefCell<crate::upstream::Observations>,
     pub issue_intake: BTreeMap<String, String>,
@@ -4843,8 +4844,14 @@ impl Report {
         let pressure = self
             .open_pr_cap
             .map(|cap| {
+                let exempt = &self.open_pr_cap_exempt;
+                let scope = if exempt.is_empty() {
+                    String::new()
+                } else {
+                    format!(", open-pr-cap exempt {}", json!(exempt))
+                };
                 format!(
-                    ", open bot PRs {}/cap {cap}",
+                    ", open bot PRs {}/cap {cap}{scope}",
                     json!(*self.open_pr_counts.borrow())
                 )
             })
@@ -5331,7 +5338,10 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         free: None,
         top: None,
         follows: config.follow.clone(),
-        midstreams: config.midstream.is_none().then(Vec::new),
+        midstreams: config
+            .midstream
+            .is_none()
+            .then(midstream::Discovery::default),
         released: Cell::new(0),
         followed: None,
         overlap: None,
@@ -6103,7 +6113,7 @@ struct Scheduler<'a, C> {
     /// The midstream forks stage 2 read, none without `midstream`; `None`
     /// where they were not read, when no repository is harness
     /// ([`Self::harness_repository`]).
-    midstreams: Option<Vec<String>>,
+    midstreams: Option<midstream::Discovery>,
     /// The waits released from harness work this pass ([`RELEASES_PER_PASS`]).
     released: Cell<usize>,
     /// Stage 2's review waits and the repositories it left undecided
@@ -6446,7 +6456,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         config.works_in(repository)
             && named(&policy.repositories)
             && !named(&config.pr.poll.no_merge)
-            && !named(midstreams)
+            && !named(&midstreams.repositories)
     }
 
     /// Whether `facts` is harness work: in a [`Self::harness_repository`],
@@ -6621,14 +6631,12 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             let (owner, topic) = (&midstream.owner, &midstream.topic);
             // Unread, a midstream also in `follow` would be merged in.
             // Stage 0 may have read them.
-            match (config.resolved_midstreams.clone())
-                .or_else(|| self.midstreams.clone())
-                .map(Ok)
-                .unwrap_or_else(|| midstream.read(&self.client))
-            {
+            match self.midstreams.clone().map(Ok).unwrap_or_else(|| {
+                midstream.discover(&self.client, config.resolved_midstreams.as_deref())
+            }) {
                 Ok(read) => {
-                    self.midstreams = Some(read.clone());
-                    midstreams = read;
+                    midstreams.clone_from(&read.repositories);
+                    self.midstreams = Some(read);
                 }
                 Err(error) => {
                     self.report.error_line(
@@ -6659,6 +6667,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     "follow error: follow and midstream name more than {POLL_REPOSITORY_LIMIT} repositories"
                 ));
                 return 0;
+            }
+            if config.open_pr_cap.is_some()
+                && let Some(read) = &self.midstreams
+            {
+                self.report.open_pr_cap_exempt.clone_from(&read.forks);
             }
             // [`Config::check`]'s, for the work repositories it left to here.
             let unfollowed = (config.work_repositories.iter())
@@ -6722,6 +6735,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             fresh = Some(json!({"schema": USAGE_SCHEMA, "updated_at": at, "pools": pools}));
         }
         let mut poll = config.poll(fresh.as_ref());
+        poll.policy
+            .open_pr_cap_exempt
+            .clone_from(&self.report.open_pr_cap_exempt);
         if let Some(line) = poll.policy.handover_line() {
             self.line(line);
         }
@@ -9515,7 +9531,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             waiver,
             // A plan written by hand carries no direction.
             direction: None,
-            midstreams: self.midstreams.as_deref(),
+            midstreams: self
+                .midstreams
+                .as_ref()
+                .map(|read| read.repositories.as_slice()),
             stack: stacked,
         };
         // Without the bot, dispatch checks no overlap; it batches implement
@@ -10051,10 +10070,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         brief.push_str(plan::VALIDATE_PLAN_JSON);
         if config.midstream.is_some() {
             brief.push_str(" For work staged here for an issues-off midstream fork, keep repo and item as this tracking issue. Take the work target from its target: staging label or its Target: line and resolve it to the topic-admitted midstream fork, not its upstream. Set target_repo to that fork's OWNER/NAME in the implement plan, and require a draft PR there; do not guess an ambiguous target. Omit target_repo for work in this issue's repository.");
-            if let Some(repositories) = &self.midstreams {
+            if let Some(read) = &self.midstreams {
                 brief.push_str(&format!(
                     " Topic-admitted midstreams this pass: {}.",
-                    repositories.join(", ")
+                    read.repositories.join(", ")
                 ));
             }
         }
@@ -11175,12 +11194,12 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     ) -> Result<Step> {
         let routing = self
             .midstreams
-            .as_deref()
+            .as_ref()
             .context("midstream discovery is incomplete")
-            .and_then(|repositories| {
+            .and_then(|read| {
                 midstream::planning(
                     &self.client,
-                    repositories,
+                    &read.repositories,
                     &self.config.work_repositories,
                     self.config.tracking_repo(),
                 )

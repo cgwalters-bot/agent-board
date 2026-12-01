@@ -8,7 +8,11 @@ their PRs land, wasting fix and rebase runs as shared paths repeatedly conflict.
 omitting the key leaves it off. Values must be 1–100. At or above the cap, a new
 `implement` plan (including a retry) waits with `open-pr-cap`. Triage and landing
 work remain eligible under their existing pools, bounds and dispatch limits.
-The summary shows the cap and observed open bot PR counts by repository.
+The pass exempts repositories that its `midstream` discovery verifies have
+both the configured topic and GitHub fork status. Drafts there wait for
+promotion, not for landing in the fork. A topic alone or `pr.noMerge` alone
+does not exempt a repository. The summary shows the cap and observed open bot
+PR counts for repositories subject to it, and lists exempt forks separately.
 
 The cap is advice to the coordinator, not a stop it cannot get past
 ([#1020](https://github.com/cgwalters-forge/agent-board/issues/1020)). An
@@ -26,8 +30,8 @@ waits on cannot land (tracker#1973). The supervisor's
 [pass-failure bugs](../supervisor-requests.md#opt-in-pass-failure-recovery)
 carry it. Anyone who can label issues can apply it, as they can set Priority.
 
-Counts include drafts and all open PRs authored by the configured bot, not other
-authors or only board-linked PRs. Followed repositories reuse their complete
+Where the cap applies, counts include all open PRs authored by the configured
+bot, including drafts, whether board-linked or not. Followed repositories reuse their complete
 stage-2 census; other destinations read at most ten pages of 100 PRs once per
 pass. Failed or incomplete counts hold implementations, never assume zero.
 Counts are a per-pass snapshot, not a cross-pass reservation or a forecast of
@@ -41,8 +45,10 @@ disjoint PRs can proceed. A merge step does not wait: a ready head lands, and
 the older PR rebases onto it, which is cheaper than the reverse when the older
 one cannot land yet. The existing merge-queue overlap check also applies.
 The approved-first phase uses the same policy. Repository censuses and older-PR
-paths are read once and shared across these phases. Unread path coverage is
-conservative. The older-PR scan considers at most 100
+paths are read once and shared across these phases. Exempt midstream forks
+also skip this cap-driven overlap wait; standalone poll has no midstream
+discovery and keeps applying its configured cap to the repositories it walks.
+Unread path coverage is conservative. The older-PR scan considers at most 100
 older PRs, within the poll's shared request/time budget; further older work holds
 the step. An older PR parked on a person does not hold younger work: one labelled
 `hold` or `needs-human`, or whose newest poll marker is a stop still held by an

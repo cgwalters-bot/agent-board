@@ -273,15 +273,12 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         let midstreams = match &config.midstream {
             None => Vec::new(),
             Some(midstream) => {
-                let read = match config.resolved_midstreams.clone() {
-                    Some(read) => Ok(read),
-                    None => midstream.read(&self.client),
-                };
-                match read {
+                match midstream.discover(&self.client, config.resolved_midstreams.as_deref()) {
                     Ok(read) => {
                         // Stage 2 follows the same, read once.
-                        self.midstreams = Some(read.clone());
-                        read
+                        let repositories = read.repositories.clone();
+                        self.midstreams = Some(read);
+                        repositories
                     }
                     Err(error) => {
                         scope_read = false;

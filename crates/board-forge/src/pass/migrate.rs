@@ -437,11 +437,9 @@ fn discover_forks(client: &impl Rest, config: &Config) -> Result<Vec<Fork>> {
         .midstream
         .as_ref()
         .context("midstream is not configured")?;
-    let repositories = config
-        .resolved_midstreams
-        .clone()
-        .map(Ok)
-        .unwrap_or_else(|| midstream.read(client))?;
+    let repositories = midstream
+        .discover(client, config.resolved_midstreams.as_deref())?
+        .repositories;
     ensure!(
         repositories.len() <= POLL_REPOSITORY_LIMIT,
         "too many midstreams"

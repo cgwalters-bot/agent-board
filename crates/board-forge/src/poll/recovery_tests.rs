@@ -340,7 +340,7 @@ fn overlap_recovery_replay_leaves_existing_steps_and_writes_alone() {
 #[test]
 fn open_pr_cap_keeps_landing_work_and_serializes_oldest_paths() {
     // The pass's policy and a standalone poll's `openPrCap` decide alike.
-    for (cap, standalone) in [None, Some(1), Some(2), Some(3)].into_iter().flat_map(|cap| [(cap, false), (cap, true)]) {
+    for (cap, standalone, exempt) in [None, Some(1), Some(2), Some(3)].into_iter().flat_map(|cap| [(cap, false, false), (cap, true, false), (cap, false, true)]) {
         for shared in [false, true] {
             for (change, action) in [(json!({}), "merge"), (json!({"contexts":{"ci":{"conclusion":"FAILURE"}}}), "fix"), (json!({"mergeable":CONFLICTING}), "rebase")] {
                 let mut fake = github();
@@ -358,7 +358,7 @@ fn open_pr_cap_keeps_landing_work_and_serializes_oldest_paths() {
                     if let Some(cap) = cap { value["openPrCap"] = cap.into(); }
                     PollPolicy::from_json(&value).unwrap()
                 } else {
-                    PollPolicy { open_pr_cap:cap, rebase_rounds:2, ..PollPolicy::default() }
+                     PollPolicy { open_pr_cap:cap, open_pr_cap_exempt: exempt.then(|| REPO.to_ascii_lowercase()).into_iter().collect(), rebase_rounds:2, ..PollPolicy::default() }
                 };
                 let mut first = change;
                 first["files"] = files("src/a.rs");
@@ -367,7 +367,7 @@ fn open_pr_cap_keeps_landing_work_and_serializes_oldest_paths() {
                 assert_eq!(out.steps[0].number, 470);
                 assert_eq!(out.steps[0].action, action, "{cap:?}/{shared}: {:?}", out.lines);
                 // A ready head merges past older overlapping work (#1035).
-                let held = shared && action != "merge" && cap.is_some_and(|cap| cap <= 2);
+                 let held = !exempt && shared && action != "merge" && cap.is_some_and(|cap| cap <= 2);
                 assert_eq!(out.steps[1].action, if held { "wait" } else { action }, "{cap:?}/{shared}/{action}: {:?}", out.lines);
                 if held { assert!(out.steps[1].reason.contains("open-pr-cap: land")); }
             }

@@ -94,6 +94,13 @@ pub struct Midstream {
     pub topic: String,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Discovery {
+    pub repositories: Vec<String>,
+    /// Lowercase names with both the topic and GitHub fork status.
+    pub forks: BTreeSet<String>,
+}
+
 impl Midstream {
     pub(super) fn check(&self, config: &Config) -> Result<()> {
         ensure!(
@@ -119,9 +126,34 @@ impl Midstream {
         Ok(())
     }
 
-    /// The owner's repositories with the topic, sorted by lower-case name.
-    pub(super) fn read(&self, client: &impl Rest) -> Result<Vec<String>> {
-        self.list(client, false, |_, topic| topic)
+    /// Keep topic membership for existing routing, but retain fork evidence
+    /// separately so a topic alone cannot exempt a repository from pressure.
+    pub(super) fn discover(
+        &self,
+        client: &impl Rest,
+        resolved: Option<&[String]>,
+    ) -> Result<Discovery> {
+        if let Some(repositories) = resolved {
+            // Repository-source resolution has already verified both facts.
+            return Ok(Discovery {
+                repositories: repositories.to_vec(),
+                forks: repositories
+                    .iter()
+                    .map(|r| r.to_ascii_lowercase())
+                    .collect(),
+            });
+        }
+        let mut forks = BTreeSet::new();
+        let repositories = self.list(client, false, |repo, topic| {
+            if topic && repo["fork"] == true {
+                forks.insert(text(repo, "/full_name").to_ascii_lowercase());
+            }
+            topic
+        })?;
+        Ok(Discovery {
+            repositories,
+            forks,
+        })
     }
 
     /// The owner's repositories `keep` chooses, given each as the listing
@@ -131,7 +163,7 @@ impl Midstream {
         &self,
         client: &impl Rest,
         public_only: bool,
-        keep: impl Fn(&Value, bool) -> bool,
+        mut keep: impl FnMut(&Value, bool) -> bool,
     ) -> Result<Vec<String>> {
         let owner = &self.owner;
         let kind = if public_only { "type=public&" } else { "" };
