@@ -100,10 +100,15 @@ disable the option and remove that map from the saved state (or drop the state
 cache). Disabling the option alone does not remove a previously saved map.
 
 An aged group prints `overlap recovery for #N, #M held: caller must preserve
-ordered commits when opening one checked replacement PR`. Tracker's dispatch
-wrapper pins agentic-job v0.6.14, whose [new-PR handback makes one patch from
-one commit](https://github.com/cgwalters-forge/agentic-job/blob/489c69d53cc23b989131952c9e3ca4d5add4e2b5/docs/safe-outputs.md#what-the-agent-does).
-Its replacement-series output updates an existing PR branch, not a new PR.
+ordered commits when opening one checked replacement PR`. The same line gives
+the observed default-branch commit and each source as `#N@HEAD` in ascending PR
+number order. For a manual rebuild, recheck the base and each source head before
+using the list; if any changed, the observation no longer describes the group.
+The line is neither a dispatch plan nor authority to close PRs.
+
+Tracker's [checked new-PR handback](https://github.com/cgwalters-forge/agentic-job/blob/cc95cd66706489618c19568a12f7e991520efe02/docs/safe-outputs.md#what-the-agent-does)
+makes one patch for one commit. Its replacement-series output updates an
+existing PR branch, not a new PR.
 The manually coordinated [#4312 rebuild](https://github.com/cgwalters-forge/agentic-job/issues/4312)
 already landed as [#4313](https://github.com/cgwalters-forge/agentic-job/pull/4313/commits),
 but grouped five source PRs into one commit. It is not evidence of a
