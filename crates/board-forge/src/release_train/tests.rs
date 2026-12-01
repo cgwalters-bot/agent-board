@@ -601,6 +601,92 @@ fn edited(name: &str, edits: &[(&str, Value)]) -> Value {
     fixture
 }
 
+const BUMP_REPO: &str = "/repos/cgwalters-forge/agentic-job";
+const BUMP_HEAD: &str = "d32f1ecea1a1fcc925f71a19d6eab7ab85e096c1";
+const FUZZ_LOCK: &str = "version = 4\n\n[[package]]\nname = \"fuzz-support\"\nversion = \"0.6.3\"\n\n[[package]]\nname = \"secure-host\"\nversion = \"0.6.3\"\n\n[[package]]\nname = \"secure-host-fuzz\"\nversion = \"0.0.0\"\n";
+const SECURE_HOST_MANIFEST: &str = "[package]\nname = \"secure-host\"\nversion = \"0.6.3\"\n";
+
+/// The recording before a bump, configured with the nested Cargo files it
+/// lacks: secure-host declares the workspace's version itself and has a
+/// fuzz crate, whose own workspace has a crate at the same version.
+fn bump_fixture() -> Value {
+    let mut f = fixture("duplicate-882");
+    f["config"]["release"]["files"] = json!([
+        "crates/secure-host/Cargo.toml",
+        "crates/secure-host/fuzz/Cargo.lock"
+    ]);
+    let r = &mut f["responses"];
+    let content = |text: &str| json!({"encoding": "base64", "content": base64(text)});
+    let path = |file: &str| format!("{BUMP_REPO}/contents/{file}?ref={BUMP_HEAD}");
+    r[path("crates/secure-host/Cargo.toml")] = content(SECURE_HOST_MANIFEST);
+    r[path("crates/secure-host/fuzz/Cargo.lock")] = content(FUZZ_LOCK);
+    r[bump_tree()] = json!({"truncated": false, "tree": [
+        {"path": "crates/secure-host/Cargo.toml", "type": "blob", "mode": "100644"},
+        {"path": "crates/secure-host/fuzz/Cargo.lock", "type": "blob", "mode": "100644"},
+    ]});
+    f
+}
+
+fn bump_tree() -> String {
+    format!("{BUMP_REPO}/git/trees/{BUMP_HEAD}?recursive=1")
+}
+
+/// What the bump's PR carries, not only which files: the inheriting crate
+/// and the one declaring the version move together in both lockfiles,
+/// while the fuzz workspace's own crate keeps its version.
+#[test]
+fn the_version_bump_pr_carries_consistent_cargo_files() {
+    let mut f = bump_fixture();
+    f["responses"]["/repos/cgwalters-forge/tracker/issues?state=open&labels=release-train&per_page=100"] =
+        json!([]);
+    let config = Config::from_json(&f["config"]).unwrap();
+    let fake = Fake {
+        responses: RefCell::new(f["responses"].as_object().unwrap().clone()),
+        apply: true,
+        writes: RefCell::default(),
+        trees: RefCell::default(),
+        bot: config.bot.clone(),
+        now: f["now"].as_str().unwrap().into(),
+    };
+    let now = parse_time(&fake.now).unwrap();
+    let mut out = vec![];
+    pass(&fake, &config, true, now, &mut out).unwrap();
+    let trees = fake.trees.borrow();
+    let [(path, tree)] = trees.as_slice() else {
+        panic!("{trees:?}");
+    };
+    assert_eq!(path, "/repos/cgwalters-bot/agentic-job/git/trees");
+    let files: Vec<(&str, &str)> = tree["tree"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["path"].as_str().unwrap(), e["content"].as_str().unwrap()))
+        .collect();
+    let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+    assert_eq!(
+        paths,
+        [
+            "Cargo.toml",
+            "Cargo.lock",
+            "crates/secure-host/Cargo.toml",
+            "crates/secure-host/fuzz/Cargo.lock"
+        ]
+    );
+    assert_eq!(workspace_version(files[0].1), Some("0.6.4"));
+    for name in ["agentic-job", "secure-host"] {
+        let entry = format!("name = \"{name}\"\nversion = \"0.6.4\"\n");
+        assert!(files[1].1.contains(&entry), "{name}");
+    }
+    assert_eq!(files[2].1, SECURE_HOST_MANIFEST.replace("0.6.3", "0.6.4"));
+    assert_eq!(
+        files[3].1,
+        FUZZ_LOCK.replace(
+            "secure-host\"\nversion = \"0.6.3\"",
+            "secure-host\"\nversion = \"0.6.4\""
+        )
+    );
+}
+
 #[test]
 fn boundaries_hold_on_recorded_state() {
     let open = "/repos/cgwalters-forge/tracker/issues?state=open&labels=release-train&creator=cgwalters-bot&per_page=100";
@@ -630,6 +716,16 @@ fn boundaries_hold_on_recorded_state() {
             .collect();
         json!({"total_count": total, "incomplete_results": incomplete, "items": items})
     };
+    let fuzz_lock =
+        format!("{BUMP_REPO}/contents/crates/secure-host/fuzz/Cargo.lock?ref={BUMP_HEAD}");
+    let bumping = |edits: &[(&str, Value)]| {
+        let mut f = bump_fixture();
+        for (path, value) in edits {
+            f["responses"][*path] = value.clone();
+        }
+        f
+    };
+    let bump = "would: open a PR on cgwalters-forge/agentic-job from cgwalters-bot/agentic-job:release-train/v0.6.4 changing Cargo.toml, Cargo.lock, crates/secure-host/Cargo.toml, crates/secure-host/fuzz/Cargo.lock: release: Prepare 0.6.4";
     // The recorded state edited, then a line the pass must print or its error.
     for (fixture, expected) in [
         // Anyone may open an issue with the train's title; only the bot's count.
@@ -649,13 +745,50 @@ fn boundaries_hold_on_recorded_state() {
         ),
         // A train is opened only when the listing without creator agrees
         // that none of the bot's is open.
+        (bumping(&[(all, json!([]))]), Ok(opens.to_owned())),
         (
-            edited("duplicate-882", &[(all, json!([]))]),
+            bumping(&[(all, json!([train("someone")]))]),
             Ok(opens.to_owned()),
         ),
+        (bumping(&[(all, json!([]))]), Ok(bump.to_owned())),
+        // Without configured files the bump edits the root ones only.
         (
-            edited("duplicate-882", &[(all, json!([train("someone")]))]),
-            Ok(opens.to_owned()),
+            edited("duplicate-882", &[(all, json!([]))]),
+            Ok("would: open a PR on cgwalters-forge/agentic-job from cgwalters-bot/agentic-job:release-train/v0.6.4 changing Cargo.toml, Cargo.lock: release: Prepare 0.6.4".to_owned()),
+        ),
+        // A configured file with nothing to raise is a stale list.
+        (
+            bumping(&[
+                (all, json!([])),
+                (
+                    &fuzz_lock,
+                    json!({"encoding": "base64", "content": base64(&FUZZ_LOCK.replace("0.6.3", "0.6.2"))}),
+                ),
+            ]),
+            Ok(halted(
+                "(new tracking issue)",
+                "crates/secure-host/fuzz/Cargo.lock, a configured release file, has no path package of Cargo.lock at 0.6.3 to raise",
+            )),
+        ),
+        // A configured file the contents API read through a symbolic link
+        // would be replaced by its target's content.
+        (
+            bumping(&[
+                (all, json!([])),
+                (
+                    &bump_tree(),
+                    json!({"truncated": false, "tree": [
+                        {"path": "crates/secure-host/Cargo.toml", "type": "blob", "mode": "100644"},
+                        {"path": "crates/secure-host/fuzz/Cargo.lock", "type": "blob", "mode": "120000"},
+                    ]}),
+                ),
+            ]),
+            Ok(halted(
+                "(new tracking issue)",
+                &format!(
+                    "cgwalters-forge/agentic-job:crates/secure-host/fuzz/Cargo.lock is not a regular file at {BUMP_HEAD}"
+                ),
+            )),
         ),
         // A fork of another repository could take the branch but never be its PR.
         (
@@ -703,16 +836,13 @@ fn boundaries_hold_on_recorded_state() {
         ),
         // A dropped train's PR still open on the branch is not force-pushed.
         (
-            edited(
-                "duplicate-882",
-                &[
-                    (all, json!([])),
-                    (
-                        "/repos/cgwalters-forge/agentic-job/pulls?state=open&head=cgwalters-bot:release-train/v0.6.4&per_page=100",
-                        json!([{"html_url": "https://example/old"}]),
-                    ),
-                ],
-            ),
+            bumping(&[
+                (all, json!([])),
+                (
+                    "/repos/cgwalters-forge/agentic-job/pulls?state=open&head=cgwalters-bot:release-train/v0.6.4&per_page=100",
+                    json!([{"html_url": "https://example/old"}]),
+                ),
+            ]),
             Ok(halted(
                 "(new tracking issue)",
                 "https://example/old from a dropped train is still open on release-train/v0.6.4; close it",
@@ -1092,6 +1222,13 @@ fn config_refuses_what_it_cannot_use() {
     let mut omitted = valid();
     omitted.as_object_mut().unwrap().remove("callers");
     assert!(Config::from_json(&omitted).unwrap().callers.is_empty());
+    assert!(
+        Config::from_json(&omitted)
+            .unwrap()
+            .release
+            .files
+            .is_empty()
+    );
     assert_eq!(
         Config::from_json(&omitted).unwrap().request_limit,
         REQUEST_LIMIT
@@ -1139,6 +1276,26 @@ fn config_refuses_what_it_cannot_use() {
         ),
         ("/wrappers/files", json!(["../../x"]), "invalid file"),
         ("/wrappers/files", json!([]), "wrappers needs files"),
+        (
+            "/release/files",
+            json!("a/Cargo.toml"),
+            "release needs files",
+        ),
+        (
+            "/release/files",
+            json!(["Cargo.lock"]),
+            "invalid release file",
+        ),
+        (
+            "/release/files",
+            json!(["crates/a/build.rs"]),
+            "invalid release file",
+        ),
+        (
+            "/release/files",
+            json!(["a/Cargo.lock", "a/Cargo.lock"]),
+            "release lists a/Cargo.lock twice",
+        ),
         ("/labels/stalled", json!(""), "labels needs stalled"),
         ("/labels/extra", json!("x"), "unknown labels key extra"),
         ("/intervalHours", json!(-1), "intervalHours"),
@@ -3009,23 +3166,218 @@ fn the_version_bump_raises_the_workspace_and_its_path_packages_only() {
         workspace_version("[workspace.package]\nedition = \"2024\"\n[x]\nversion = \"1.0.0\"\n"),
         None
     );
-    let (toml, lock) = bump_cargo(TOML, LOCK, "0.5.2", "0.5.3").unwrap();
+    let root = |toml: &str, lock: &str| {
+        vec![
+            ("Cargo.toml".to_owned(), toml.to_owned()),
+            ("Cargo.lock".to_owned(), lock.to_owned()),
+        ]
+    };
     assert_eq!(
-        toml,
-        TOML.replace(
-            "version = \"0.5.2\"\nedition",
-            "version = \"0.5.3\"\nedition"
+        bump_cargo(&root(TOML, LOCK), "0.5.2", "0.5.3").unwrap(),
+        root(
+            &TOML.replace(
+                "version = \"0.5.2\"\nedition",
+                "version = \"0.5.3\"\nedition"
+            ),
+            &LOCK.replace("tool\"\nversion = \"0.5.2\"", "tool\"\nversion = \"0.5.3\"")
         )
     );
+    // A configured file the bump cannot raise would leave it behind.
+    let tool = |manifest: &str| {
+        let file = ("crates/tool/Cargo.toml".to_owned(), manifest.to_owned());
+        [root(TOML, LOCK), vec![file]].concat()
+    };
+    for (files, from, why) in [
+        (root(TOML, LOCK), "0.5.1", "no workspace version 0.5.1"),
+        (
+            tool("[package]\nname = \"tool\"\nversion.workspace = true\n"),
+            "0.5.2",
+            "crates/tool/Cargo.toml, a configured release file, has no path package",
+        ),
+        (
+            tool("[package]\nname = \"tool\"\nversion = \"0.5.2\" # pinned\n"),
+            "0.5.2",
+            "crates/tool/Cargo.toml declares its version in a form",
+        ),
+    ] {
+        let error = bump_cargo(&files, from, "0.5.3").unwrap_err();
+        assert!(
+            error.is::<Stall>() && error.to_string().contains(why),
+            "{error}"
+        );
+    }
+}
+
+/// agentic-job's layout at v0.6.20, whose bumps needed hand fixes:
+/// secure-host declares the workspace's version itself and its fuzz crate
+/// has a lockfile of its own, while safe-outputs is at an older version.
+#[test]
+fn the_version_bump_raises_crates_that_declare_the_workspace_version() {
+    let manifest = |name: &str, version: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\n{version}\nedition = \"2024\"\n\n[dependencies]\nanyhow = {{ version = \"0.6.20\" }}\n"
+        )
+    };
+    let lock = |name: &str, version: &str, dependency: &str| {
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\ndependencies = [\n \"{dependency}\",\n]"
+        )
+    };
+    const REGISTRY: &str = "source = \"registry+https://github.com/rust-lang/crates.io-index\"";
+    // fuzz-support is a member of the fuzz crate's own workspace, whose
+    // version happens to match the release's but does not move with it,
+    // and neither does a registry package's.
+    let fuzz_lock = |v: &str| {
+        format!(
+            "version = 4\n\n[[package]]\nname = \"anyhow\"\nversion = \"0.6.20\"\n{REGISTRY}\n\n{}\n\n{}\n\n{}\n",
+            lock("fuzz-support", "0.6.20", "anyhow 0.6.20"),
+            lock("secure-host", v, "anyhow"),
+            lock("secure-host-fuzz", "0.0.0", &format!("secure-host {v}"))
+        )
+    };
+    // With a registry package of the same name, Cargo names secure-host
+    // with its version wherever it is a dependency.
+    let root_lock = |v: &str| {
+        format!(
+            "version = 4\n\n{}\n\n{}\n\n{}\n\n[[package]]\nname = \"secure-host\"\nversion = \"0.1.0\"\n{REGISTRY}\n",
+            lock("agentic-job", v, &format!("secure-host {v}")),
+            lock("safe-outputs", "0.6.16", "secure-host 0.1.0"),
+            lock("secure-host", v, "anyhow")
+        )
+    };
+    let file = |path: &str, text: String| (path.to_owned(), text);
+    let toml =
+        "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"0.6.20\"\n";
+    let files = [
+        file("Cargo.toml", toml.into()),
+        file("Cargo.lock", root_lock("0.6.20")),
+        file(
+            "crates/secure-host/Cargo.toml",
+            manifest("secure-host", "version = \"0.6.20\""),
+        ),
+        file("crates/secure-host/fuzz/Cargo.lock", fuzz_lock("0.6.20")),
+    ];
     assert_eq!(
-        lock,
-        LOCK.replace("tool\"\nversion = \"0.5.2\"", "tool\"\nversion = \"0.5.3\"")
+        bump_cargo(&files, "0.6.20", "0.6.21").unwrap(),
+        vec![
+            file("Cargo.toml", toml.replace("0.6.20", "0.6.21")),
+            file("Cargo.lock", root_lock("0.6.21")),
+            file(
+                "crates/secure-host/Cargo.toml",
+                manifest("secure-host", "version = \"0.6.21\""),
+            ),
+            file("crates/secure-host/fuzz/Cargo.lock", fuzz_lock("0.6.21")),
+        ]
     );
+}
+
+/// Cargo itself accepts the bump's files with `--locked`, in the root
+/// workspace and in the fuzz crate's own, and refuses the bump without the
+/// configured files, which the hand fixes added.
+#[test]
+fn cargo_resolves_the_bumped_workspaces_locked() {
+    const HEADER: &str = "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n";
+    // `secure_host` is the path to secure-host, which the crate depends on.
+    let package = |name: &str, version: &str, secure_host: Option<&str>| {
+        let dependencies = secure_host.map_or(String::new(), |path| {
+            format!("\n\n[dependencies]\nsecure-host = {{ path = \"{path}\" }}")
+        });
+        format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"{dependencies}\n")
+    };
+    let entry = |name: &str, version: &str, dependency: Option<&str>| {
+        let dependencies = dependency.map_or(String::new(), |d| {
+            format!("\ndependencies = [\n \"{d}\",\n]")
+        });
+        format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"{dependencies}\n")
+    };
+    let v = "0.6.20";
+    let files = vec![
+        (
+            "Cargo.toml".to_owned(),
+            format!(
+                "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"{v}\"\n"
+            ),
+        ),
+        (
+            "Cargo.lock".to_owned(),
+            format!(
+                "{HEADER}{}\n{}",
+                entry("secure-host", v, None),
+                entry("tool", v, Some("secure-host"))
+            ),
+        ),
+        (
+            "crates/secure-host/Cargo.toml".to_owned(),
+            package("secure-host", &format!("version = \"{v}\""), None),
+        ),
+        (
+            "crates/secure-host/fuzz/Cargo.lock".to_owned(),
+            format!(
+                "{HEADER}{}\n{}",
+                entry("secure-host", v, None),
+                entry("secure-host-fuzz", "0.0.0", Some("secure-host"))
+            ),
+        ),
+    ];
+    let fixed = [
+        (
+            "crates/tool/Cargo.toml".to_owned(),
+            package("tool", "version.workspace = true", Some("../secure-host")),
+        ),
+        (
+            "crates/secure-host/fuzz/Cargo.toml".to_owned(),
+            package("secure-host-fuzz", "version = \"0.0.0\"", Some("..")) + "\n[workspace]\n",
+        ),
+    ];
+    let dir = std::env::temp_dir().join(format!("board-forge-bump-{}", std::process::id()));
+    let write = |files: &[(String, String)]| {
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    };
+    let locked = |workspace: &str| {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = std::process::Command::new(cargo)
+            .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+            .arg("--manifest-path")
+            .arg(dir.join(workspace).join("Cargo.toml"))
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let workspaces = ["", "crates/secure-host/fuzz"];
+    let _ = std::fs::remove_dir_all(&dir);
+    write(&fixed);
+    for crate_dir in [
+        "crates/tool",
+        "crates/secure-host",
+        "crates/secure-host/fuzz",
+    ] {
+        write(&[(format!("{crate_dir}/src/lib.rs"), String::new())]);
+    }
+    write(&files);
+    for workspace in workspaces {
+        let (ok, stderr) = locked(workspace);
+        assert!(ok, "before the bump, {workspace:?}: {stderr}");
+    }
+    write(&bump_cargo(&files[..2], v, "0.6.21").unwrap());
+    let (ok, _) = locked("");
     assert!(
-        bump_cargo(TOML, LOCK, "0.5.1", "0.5.2")
-            .unwrap_err()
-            .is::<Stall>()
+        !ok,
+        "the root bump alone leaves secure-host's manifest behind"
     );
+    write(&files);
+    write(&bump_cargo(&files, v, "0.6.21").unwrap());
+    for workspace in workspaces {
+        let (ok, stderr) = locked(workspace);
+        assert!(ok, "after the bump, {workspace:?}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

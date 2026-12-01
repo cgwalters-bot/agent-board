@@ -43,6 +43,8 @@ const NOTES_LIMIT: usize = 30_000;
 /// Holds quoted in a stall comment, in bytes, below GitHub's 65,536-character
 /// comment limit; the pass output lists them all.
 const HOLDS_LIMIT: usize = 60_000;
+const CARGO_MANIFEST: &str = "Cargo.toml";
+const CARGO_LOCK: &str = "Cargo.lock";
 const SECURE_HOST_PIN: &str = "secure-host/Containerfile.pin";
 const SECURE_HOST_IMAGE: &str = "ghcr.io/cgwalters-forge/secure-host";
 // Repeated reference strings could otherwise multiply full YAML parses during
@@ -514,7 +516,8 @@ pub struct Target {
     /// Configured, as forks need not share their parent's name, and checked
     /// before a push: a fork of another repository could never be its PR.
     pub fork: String,
-    /// The files whose pin the train moves (none for the release itself).
+    /// The files whose pin the train moves; for the release itself, the
+    /// nested Cargo files its version bump raises besides the root ones.
     pub files: Vec<String>,
 }
 
@@ -624,10 +627,12 @@ fn target(value: &Value, what: &str, keys: &[&str]) -> Result<Target> {
     validate_repository(&repository)?;
     validate_repository(&fork)?;
     let mut files = vec![];
-    if keys.contains(&"files") {
+    // The release's are optional: its root Cargo files are always edited.
+    let optional = what == "release" && value.get("files").is_none();
+    if keys.contains(&"files") && !optional {
         for file in value["files"]
             .as_array()
-            .filter(|f| what == "caller" || !f.is_empty())
+            .filter(|f| what != "wrappers" || !f.is_empty())
             .with_context(|| format!("{what} needs files, a list of paths"))?
         {
             let file = file.as_str().context("a file is not a string")?;
@@ -651,8 +656,18 @@ impl Config {
         let release = target(
             &value["release"],
             "release",
-            &["repository", "fork", "workflow"],
+            &["repository", "fork", "workflow", "files"],
         )?;
+        for (i, file) in release.files.iter().enumerate() {
+            ensure!(
+                !release.files[..i].contains(file),
+                "release lists {file} twice"
+            );
+            ensure!(
+                file.contains('/') && [CARGO_MANIFEST, CARGO_LOCK].contains(&file_name(file)),
+                "invalid release file {file:?}: expected a nested {CARGO_MANIFEST} or {CARGO_LOCK}"
+            );
+        }
         let workflow = text(&value["release"], "workflow", "release")?;
         validate_workflow(&workflow)?;
         let tracking = text(value, "tracking", what)?;
@@ -1027,11 +1042,16 @@ fn joined_holds(holds: &[String]) -> String {
 /// The start of each line in `toml`'s `[workspace.package]` table, the
 /// header excluded, until the next table.
 fn workspace_lines(toml: &str) -> Vec<usize> {
-    const HEADER: &str = "[workspace.package]\n";
+    table_lines(toml, "[workspace.package]\n")
+}
+
+/// The start of each line in `toml`'s table opened by the `header` line,
+/// the header excluded, until the next table.
+fn table_lines(toml: &str, header: &str) -> Vec<usize> {
     let mut lines = vec![];
     let starts = std::iter::once(0).chain(toml.match_indices('\n').map(|(i, _)| i + 1));
-    for start in starts.filter(|&s| toml[s..].starts_with(HEADER)) {
-        let mut at = start + HEADER.len();
+    for start in starts.filter(|&s| toml[s..].starts_with(header)) {
+        let mut at = start + header.len();
         while at <= toml.len() {
             lines.push(at);
             let rest = &toml[at..];
@@ -1056,43 +1076,138 @@ pub fn workspace_version(toml: &str) -> Option<&str> {
     })
 }
 
-/// Raises the workspace version in Cargo.toml and every path package (no
-/// `source`) in Cargo.lock from `from` to `to`, as the release
-/// repository's own version bumps change them.
-pub fn bump_cargo(toml: &str, lock: &str, from: &str, to: &str) -> Result<(String, String)> {
+/// Raises the workspace version in the root Cargo.toml and every path
+/// package (no `source`) in the root Cargo.lock from `from` to `to`, as the
+/// release repository's own version bumps change them. `files` are those
+/// two, then the release's configured `files`, which `--locked` needs to
+/// move with them: a crate manifest declaring `from` itself rather than
+/// inheriting it, and a nested lockfile, such as a fuzz crate's, in which
+/// those path packages are raised too. Each configured file must change,
+/// so a stale list stalls rather than leaving a file behind.
+pub fn bump_cargo(
+    files: &[(String, String)],
+    from: &str,
+    to: &str,
+) -> Result<Vec<(String, String)>> {
+    let [(toml_path, toml), (lock_path, lock), configured @ ..] = files else {
+        anyhow::bail!("the version bump needs {CARGO_MANIFEST} and {CARGO_LOCK}");
+    };
     let old = format!("version = \"{from}\"");
     let new = format!("version = \"{to}\"");
     let raised = workspace_lines(toml)
         .into_iter()
         .find(|&at| toml[at..].starts_with(&old))
         .map(|at| format!("{}{new}{}", &toml[..at], &toml[at + old.len()..]));
-    let lock_raised = lock
-        .split("\n\n")
+    let packages = path_packages(lock, from);
+    let (Some(raised), false) = (raised, packages.is_empty()) else {
+        return stall(format!("no workspace version {from} to raise"));
+    };
+    let mut out = vec![
+        (toml_path.clone(), raised),
+        (lock_path.clone(), raise_lock(lock, &packages, from, to)),
+    ];
+    for (path, text) in configured {
+        let edited = match file_name(path) {
+            CARGO_LOCK => raise_lock(text, &packages, from, to),
+            CARGO_MANIFEST => raise_package(path, text, &packages, &old, &new)?,
+            _ => anyhow::bail!("{path} is neither a Cargo manifest nor a lockfile"),
+        };
+        if edited == *text {
+            return stall(format!(
+                "{path}, a configured release file, has no path package of {CARGO_LOCK} at {from} to raise"
+            ));
+        }
+        out.push((path.clone(), edited));
+    }
+    Ok(out)
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// `manifest` at `path` with its `[package]` table's `old` version line
+/// replaced by `new`, if it declares one of `packages` at `from` itself;
+/// otherwise unchanged.
+fn raise_package(
+    path: &str,
+    manifest: &str,
+    packages: &BTreeSet<&str>,
+    old: &str,
+    new: &str,
+) -> Result<String> {
+    let table: toml::Table = toml::from_str(manifest).with_context(|| format!("parsing {path}"))?;
+    let package = table.get("package");
+    let field = |key| {
+        package
+            .and_then(|p| p.get(key))
+            .and_then(toml::Value::as_str)
+    };
+    let moves = field("name").is_some_and(|name| packages.contains(name))
+        && field("version").is_some_and(|version| old == format!("version = \"{version}\""));
+    if !moves {
+        return Ok(manifest.to_owned());
+    }
+    let line = |at: usize| manifest[at..].lines().next().unwrap_or_default();
+    match table_lines(manifest, "[package]\n")
+        .into_iter()
+        .find(|&at| line(at) == old)
+    {
+        Some(at) => Ok(format!(
+            "{}{new}{}",
+            &manifest[..at],
+            &manifest[at + old.len()..]
+        )),
+        None => stall(format!(
+            "{path} declares its version in a form the bump cannot raise"
+        )),
+    }
+}
+
+/// `lock` with each of its path packages (no `source`) at `from` among
+/// `packages` raised to `to`, in its entry and in the dependency lists that
+/// name it with its version, as Cargo does when packages share a name.
+fn raise_lock(lock: &str, packages: &BTreeSet<&str>, from: &str, to: &str) -> String {
+    let packages: BTreeSet<&str> = path_packages(lock, from)
+        .intersection(packages)
+        .copied()
+        .collect();
+    let old = format!("version = \"{from}\"");
+    let new = format!("version = \"{to}\"");
+    lock.split("\n\n")
         .map(|block| {
             let lines: Vec<&str> = block.split('\n').collect();
-            if !block.starts_with("[[package]]") || lines.iter().any(|l| l.starts_with("source = "))
-            {
-                return block.to_owned();
-            }
+            let named = lines
+                .iter()
+                .find_map(|l| l.strip_prefix("name = \"")?.strip_suffix('"'));
+            let raised = block.starts_with("[[package]]")
+                && !lines.iter().any(|l| l.starts_with("source = "))
+                && named.is_some_and(|name| packages.contains(name));
             let mut done = false;
-            let lines: Vec<&str> = lines
+            let lines: Vec<String> = lines
                 .into_iter()
-                .map(|l| match !done && l == old {
-                    true => {
+                .map(|l| {
+                    if raised && !done && l == old {
                         done = true;
-                        new.as_str()
+                        return new.clone();
                     }
-                    false => l,
+                    // A reference is ` "NAME VERSION",`, with a source
+                    // after the version only for a registry package.
+                    let reference = l
+                        .strip_prefix(" \"")
+                        .and_then(|r| r.strip_suffix("\","))
+                        .and_then(|r| r.strip_suffix(&format!(" {from}")))
+                        .filter(|name| packages.contains(name));
+                    match reference {
+                        Some(name) => format!(" \"{name} {to}\","),
+                        None => l.to_owned(),
+                    }
                 })
                 .collect();
             lines.join("\n")
         })
         .collect::<Vec<_>>()
-        .join("\n\n");
-    match raised {
-        Some(raised) if lock_raised != lock => Ok((raised, lock_raised)),
-        _ => stall(format!("no workspace version {from} to raise")),
-    }
+        .join("\n\n")
 }
 
 /// The names of the path packages (no `source`) in Cargo.lock at `version`.
@@ -2134,6 +2249,29 @@ impl Pass<'_> {
         Ok(None)
     }
 
+    /// Stalls unless each of `paths` is a regular file in `repo`'s tree at
+    /// commit `sha`: the contents API reads through a symbolic link, and
+    /// `open` would replace it with the target's content as a file.
+    fn regular_files(&mut self, repo: &str, sha: &str, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let tree = self.get(&format!("/repos/{repo}/git/trees/{sha}?recursive=1"))?;
+        if tree["truncated"] != false {
+            return stall(format!("the tree of {repo} at {sha} is truncated"));
+        }
+        let entries = list(&tree["tree"])?;
+        for path in paths {
+            let regular = entries.iter().any(|e| {
+                e["path"] == path.as_str() && e["type"] == "blob" && e["mode"] == "100644"
+            });
+            if !regular {
+                return stall(format!("{repo}:{path} is not a regular file at {sha}"));
+            }
+        }
+        Ok(())
+    }
+
     fn default_branch(&mut self, repo: &str) -> Result<String> {
         string(&self.get(&format!("/repos/{repo}"))?, "/default_branch")
     }
@@ -2555,7 +2693,7 @@ impl Pass<'_> {
         branch: &str,
         text: &Text,
         paths: &[String],
-        edit: impl FnOnce(&mut Self, &[(String, String)]) -> Result<Vec<(String, String)>>,
+        edit: impl FnOnce(&mut Self, &str, &[(String, String)]) -> Result<Vec<(String, String)>>,
     ) -> Result<Option<String>> {
         let (repo, fork) = (&target.repository, &target.fork);
         let parent = self.get(&format!("/repos/{fork}"))?;
@@ -2566,7 +2704,7 @@ impl Pass<'_> {
         let head = self.get(&format!("/repos/{repo}/commits/{}", encode(&base)))?;
         let sha = string(&head, "/sha")?;
         let files = self.contents(repo, &sha, paths)?;
-        let changed = edit(self, &files)?;
+        let changed = edit(self, &sha, &files)?;
         if changed.is_empty() {
             self.log(&format!("{repo} is already current"))?;
             return Ok(None);
@@ -2988,10 +3126,14 @@ impl Pass<'_> {
                     why,
                     body,
                 };
-                let paths = ["Cargo.toml".to_owned(), "Cargo.lock".to_owned()];
-                let url = self.open(&c.release, branch, &text, &paths, |_, files| {
-                    let (toml, lock) = bump_cargo(&files[0].1, &files[1].1, &p.current, version)?;
-                    Ok(vec![(paths[0].clone(), toml), (paths[1].clone(), lock)])
+                let paths = [
+                    &[CARGO_MANIFEST.to_owned(), CARGO_LOCK.to_owned()],
+                    &c.release.files[..],
+                ]
+                .concat();
+                let url = self.open(&c.release, branch, &text, &paths, |pass, sha, files| {
+                    pass.regular_files(&c.release.repository, sha, &c.release.files)?;
+                    bump_cargo(files, &p.current, version)
                 })?;
                 let url = url.as_deref().unwrap_or("(dry run)");
                 self.comment(issue, &format!("Opened the version bump: {url}"))
@@ -3089,7 +3231,7 @@ impl Pass<'_> {
                     &format!("{branch}-secure-host"),
                     &text,
                     &target.files,
-                    |_, files| repin_image(files, &pin),
+                    |_, _, files| repin_image(files, &pin),
                 )?;
                 self.comment(
                     issue,
@@ -3149,7 +3291,7 @@ impl Pass<'_> {
                     branch,
                     &text,
                     &c.wrappers.files,
-                    |_, files| match &host {
+                    |_, _, files| match &host {
                         Some(merge) => {
                             let moved = repin_release(files, target, project, &to, false)?;
                             let moved = repin_host(&moved, merge, version)?;
@@ -3198,13 +3340,15 @@ impl Pass<'_> {
                         why,
                     };
                     let mut changed = false;
-                    let url = self.open(&caller, branch, &text, &caller.files, |pass, files| {
-                        let edits = repin_caller(files, &c.wrappers, project, &to, |path, pin| {
-                            pass.caller_pin_moves_forward(&to.pin, repo, path, pin)
+                    let url =
+                        self.open(&caller, branch, &text, &caller.files, |pass, _, files| {
+                            let edits =
+                                repin_caller(files, &c.wrappers, project, &to, |path, pin| {
+                                    pass.caller_pin_moves_forward(&to.pin, repo, path, pin)
+                                })?;
+                            changed = !edits.is_empty();
+                            Ok(edits)
                         })?;
-                        changed = !edits.is_empty();
-                        Ok(edits)
-                    })?;
                     if changed {
                         urls.push(url.unwrap_or_else(|| format!("(dry run on {repo})")));
                     }
