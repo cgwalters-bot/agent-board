@@ -123,7 +123,7 @@ read-only; the pass's stage 0 is off unless `changeSweepHours` is set.
   item on GitHub and so does not surface it; Status changes are listed only
   on items that changed otherwise.
 - A check result on a pull request the diff never saw pushed is not read.
-- Only the pass's pull request walk consumes the diff: epic replans, the
-  activity score of per-repository sessions and the summary's `changes: … →
-  actions` line of agent-board#894 are later steps. The board read stays the
-  detector for a change to a Project field alone.
+- The pass uses the diff for its [pull request walk and idle epic checks](pass/change-walk.md).
+  The board read stays the detector for a change to a Project field alone.
+  The activity score of per-repository sessions and the summary's
+  `changes: … → actions` line of agent-board#894 are later steps.

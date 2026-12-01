@@ -26493,6 +26493,71 @@ fn live_epics_name_the_authored_priority() {
     }
 }
 
+/// A base recording has neither the change diff nor the optional listing
+/// projection. Early discovery should still name the live epics.
+#[test]
+fn cold_authored_discovery_uses_the_plain_listing() {
+    let mut forge = authored_forge();
+    epics_naming(&mut forge, "");
+    let off = json!({"authored": 1, "wip": 0, "pr": {"fixPools": ["claude"]}});
+    let mut on = off.clone();
+    on["changeSweepHours"] = 6.into();
+    on["store"] = "unused.db".into();
+    on["state"] = "unused.json".into();
+    let cfg = config(on);
+    let report = preview(&cfg, &forge.replay);
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|l| l.starts_with("authored: 3 live epics name ")),
+        "{:#?}",
+        report.lines
+    );
+    assert_eq!(
+        report.spent.by_stage[Stage::Epics as usize],
+        preview(&config(off), &forge.replay).spent.by_stage[Stage::Epics as usize]
+    );
+    // Early discovery can list the epics but only check two labels. An
+    // early share refusal must not make liveness unknown in stage 3.
+    let cut = preview_within(&cfg, &forge.replay, 23);
+    assert!(
+        cut.lines
+            .iter()
+            .any(|l| l.starts_with("authored: 2 live epics name ")),
+        "{:#?}",
+        cut.lines
+    );
+    assert!(
+        cut.lines
+            .iter()
+            .any(|l| l.starts_with("epics: 3 live of 3 open")),
+        "{:#?}",
+        cut.lines
+    );
+
+    // With just one early read, even one epic's listing cannot complete.
+    // Stage 3 has two reads: enough for the listing and child census.
+    let listing = answer(&mut forge.replay, r#""label":"epic""#);
+    listing["data"]["repository"]["issues"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    let cut = preview_within(&cfg, &forge.replay, 11);
+    assert!(
+        cut.lines
+            .iter()
+            .any(|l| l.starts_with("authored: the live epics could not be read")),
+        "{:#?}",
+        cut.lines
+    );
+    assert!(
+        cut.lines.iter().any(|l| l.contains(" live of 1 open")),
+        "{:#?}",
+        cut.lines
+    );
+}
+
 /// Pass view scenarios reuse the public promotion observations and explicit
 /// hypothetical edits; `view` has no mutation authority, even with publish set.
 #[test]
@@ -32829,6 +32894,496 @@ fn epic_replans_only_on_change() {
             }
         }
     }
+}
+
+#[test]
+fn change_sweep_reuses_only_unchanged_idle_epics() {
+    use crate::changes::{diff, format_time};
+
+    const SKIPPED: &str =
+        "epic cgwalters-forge/tracker#890: unchanged since last checked; comments not reread";
+    let mut forge = Forge::new(None, false);
+    forge.replay = replay();
+    only(&mut forge.replay, &["cgwalters-forge/tracker#446"]);
+    settled_890(&mut forge.replay);
+    rest_comment_pages(&mut forge.replay);
+    let now = forge.replay.now;
+    let child = subs_mut(&mut forge.replay, 890)["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["state"] == "OPEN")
+        .unwrap()
+        .clone();
+    let child_repo = text(&child, "/repository/nameWithOwner");
+    let child_number = child["number"].as_u64().unwrap();
+    let repositories: BTreeSet<_> = subs_mut(&mut forge.replay, 890)["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| text(node, "/repository/nameWithOwner").to_owned())
+        .chain([TRACKER.to_owned()])
+        .collect();
+    let comments = answer(
+        &mut forge.replay,
+        r#""after":null,"name":"tracker","number":890,"#,
+    )["data"]["repository"]["issue"]["comments"]["nodes"]
+        .as_array()
+        .unwrap()
+        .len();
+    let listing = forge
+        .replay
+        .requests
+        .iter_mut()
+        .find(|e| e["request"]["graphql"] == fnv(epics::EPICS_QUERY))
+        .unwrap();
+    let nodes = listing["answer"]["data"]["repository"]["issues"]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    nodes.retain(|n| n["number"] == 890);
+    let mut listing = listing.clone();
+    let node = &mut listing["answer"]["data"]["repository"]["issues"]["nodes"][0];
+    node["updatedAt"] = json!(format_time(now - time::Duration::minutes(1)).unwrap());
+    node["comments"] = json!({"totalCount": comments});
+    listing["request"]["graphql"] = fnv(&epics::listing_query(false, true)).into();
+    forge.replay.requests.push(listing);
+
+    let repo_get = |repo: &str, path: &str| format!("{API_ROOT}repos/{repo}/{path}");
+    let issues_path = |since: &str| {
+        format!("issues?state=all&sort=updated&direction=asc&since={since}&per_page=100")
+    };
+    let first = format_time(now - diff::FIRST_WINDOW).unwrap();
+    let warm = format_time(now - diff::SKEW).unwrap();
+    let warm_at = now + time::Duration::minutes(1);
+    let cut_at = now + time::Duration::minutes(2);
+    let recovered_at = now + time::Duration::minutes(3);
+    let advanced_at = now + time::Duration::seconds(30);
+    let advanced = format_time(advanced_at - diff::SKEW).unwrap();
+    for repo in &repositories {
+        for path in [
+            issues_path(&first),
+            issues_path(&warm),
+            issues_path(&advanced),
+            issues_path(&format_time(warm_at - diff::SKEW).unwrap()),
+            issues_path(&format_time(cut_at - diff::SKEW).unwrap()),
+            "pulls?state=open&per_page=100".into(),
+            "events?per_page=100".into(),
+        ] {
+            let url = repo_get(repo, &path);
+            forge.replay.requests.retain(|e| e["request"]["get"] != url);
+            forge
+                .replay
+                .requests
+                .push(json!({"request": {"get": url}, "answer": {"status": 200, "body": []}}));
+        }
+    }
+    forge
+        .replay
+        .requests
+        .push(json!({"request": {"get": format!("{API_ROOT}user")},
+        "answer": {"status": 200, "body": {"login": "cgwalters-bot"}}}));
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store.db");
+    let settings = json!({"follow": repositories, "triage": false,
+        "epics": {"repository": TRACKER, "heldPlanHours": 2},
+        "pr": {"noMerge": repositories, "fixPools": ["claude"]},
+        "changeSweepHours": 6, "store": store, "state": dir.path().join("state.json")});
+    let cfg = config(settings.clone());
+    let run_limited = |forge: &Forge, cfg: &Config, state, clock, mode, requests| {
+        let bounds = Bounds::new(
+            requests,
+            Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT),
+        );
+        block(run_within(
+            forge,
+            forge,
+            cfg,
+            (
+                state,
+                mode,
+                Limits {
+                    writes: Some(0),
+                    dispatch: Some(1),
+                    ..Limits::default()
+                },
+                clock,
+            ),
+            &bounds,
+        ))
+        .unwrap()
+    };
+    let run_pass = |forge: &Forge, cfg: &Config, state, clock, mode| {
+        run_limited(forge, cfg, state, clock, mode, PASS_REQUEST_LIMIT)
+    };
+    let own = own();
+    // With nothing to reuse, a pass sends only the plain listing, so a
+    // refused projection cannot cost it a request.
+    let mut refusing = Forge::new(Some(&epics::listing_query(false, true)), false);
+    refusing.replay.requests.clone_from(&forge.replay.requests);
+    let epics_spent = |forge: &Forge| {
+        let report = run_pass(forge, &cfg, State::default(), now, Mode::Preview);
+        assert_eq!(report.failures, 0, "{:#?}", report.lines);
+        report.spent.by_stage[Stage::Epics as usize]
+    };
+    assert_eq!(epics_spent(&refusing), epics_spent(&forge));
+    let cold = run_pass(&forge, &cfg, State::default(), now, Mode::Actions(&own));
+    assert_eq!(cold.failures, 0, "{:#?}", cold.lines);
+    assert!(!cold.lines.iter().any(|line| line == SKIPPED));
+    let persist = |report: &Report, at| {
+        crate::store::save(&store, &report.records.borrow(), at).unwrap();
+        let mut state = State::from_json(&report.state.as_ref().unwrap().to_json()).unwrap();
+        state.changes = crate::store::changes(&store).unwrap();
+        state
+    };
+    let cold_state = persist(&cold, now);
+    let restore = || cold_state.clone();
+    let mut off = settings.clone();
+    off["changeSweepHours"] = 0.into();
+    let off = config(off);
+    let plain = run_pass(&forge, &off, restore(), warm_at, Mode::Preview);
+    let narrowed = run_pass(&forge, &cfg, restore(), warm_at, Mode::Preview);
+    assert_eq!(plain.failures, 0, "{:#?}", plain.lines);
+    assert_eq!(narrowed.failures, 0, "{:#?}", narrowed.lines);
+    assert!(
+        narrowed.lines.iter().any(|l| l == SKIPPED),
+        "{:#?}",
+        narrowed.lines
+    );
+    assert_eq!(
+        plain.spent.by_stage[Stage::Epics as usize],
+        narrowed.spent.by_stage[Stage::Epics as usize] + 2
+    );
+    let decisions = |report: &Report| {
+        report
+            .lines
+            .iter()
+            .filter(|l| {
+                l.starts_with("start ")
+                    || l.starts_with("hold epic")
+                    || l.starts_with("apply epic")
+                    || l.starts_with("close epic")
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(decisions(&plain), decisions(&narrowed));
+    // At any budget, a refused projection must not defer the epic where
+    // the plain listing would leave room to consider it.
+    let mut unobserved = cold_state.to_json();
+    unobserved["changes_sweep"]
+        .as_object_mut()
+        .unwrap()
+        .remove("idle_epics")
+        .unwrap();
+    let unobserved = State::from_json(&unobserved).unwrap();
+    let deferred = |report: &Report| report.lines.iter().any(|l| l.contains("epic(s) deferred"));
+    let mut both = BTreeSet::new();
+    for requests in 180..=220 {
+        // The refusal is one-shot.
+        *refusing.fail.borrow_mut() = Some(epics::listing_query(false, true));
+        let probed = run_limited(&refusing, &cfg, restore(), warm_at, Mode::Preview, requests);
+        let base = run_limited(
+            &forge,
+            &cfg,
+            unobserved.clone(),
+            warm_at,
+            Mode::Preview,
+            requests,
+        );
+        assert!(
+            !deferred(&probed) || deferred(&base),
+            "{requests}: {:#?}",
+            probed.lines
+        );
+        both.insert(deferred(&base));
+    }
+    assert_eq!(both.len(), 2, "the scan must cross the epic's budget edge");
+    eprintln!(
+        "fixture requests: opt-out {}; warm opt-in {}; stage 3 {} -> {}",
+        plain.spent.requests,
+        narrowed.spent.requests,
+        plain.spent.by_stage[Stage::Epics as usize],
+        narrowed.spent.by_stage[Stage::Epics as usize]
+    );
+
+    // Carry an actual applying pass's reused observation to the original
+    // held-plan deadline. With dispatch capacity, the decision must match
+    // an ordinary comment reread, not merely log that a reread happened.
+    let applied = run_pass(&forge, &cfg, restore(), warm_at, Mode::Actions(&own));
+    assert_eq!(applied.failures, 0, "{:#?}", applied.lines);
+    assert!(
+        applied.lines.iter().any(|l| l == SKIPPED),
+        "{:#?}",
+        applied.lines
+    );
+    let warm_state = persist(&applied, warm_at);
+    let deadline = crate::changes::parse_time("2026-10-23T15:34:49Z").unwrap();
+    let at_deadline = run_pass(&forge, &cfg, warm_state.clone(), deadline, Mode::Preview);
+    let plain = run_pass(&forge, &off, warm_state.clone(), deadline, Mode::Preview);
+    assert_eq!(at_deadline.failures, 0, "{:#?}", at_deadline.lines);
+    assert_eq!(plain.failures, 0, "{:#?}", plain.lines);
+    assert!(
+        decisions(&plain)
+            .iter()
+            .any(|l| l.starts_with("start planning cgwalters-forge/tracker#890 ")),
+        "{:#?}",
+        plain.lines
+    );
+    assert_eq!(decisions(&plain), decisions(&at_deadline));
+
+    // Without the held-plan timer, a reused observation still expires at
+    // the periodic deadline its comment read set, not one pass later.
+    let quiet_dir = tempfile::tempdir().unwrap();
+    let quiet_store = quiet_dir.path().join("store.db");
+    let mut quiet = settings.clone();
+    quiet["epics"]["heldPlanHours"] = 0.into();
+    quiet["store"] = json!(quiet_store);
+    quiet["state"] = json!(quiet_dir.path().join("state.json"));
+    let quiet_off = {
+        let mut off = quiet.clone();
+        off["changeSweepHours"] = 0.into();
+        config(off)
+    };
+    let quiet = config(quiet);
+    let quiet_persist = |report: &Report, at| {
+        crate::store::save(&quiet_store, &report.records.borrow(), at).unwrap();
+        let mut state = State::from_json(&report.state.as_ref().unwrap().to_json()).unwrap();
+        state.changes = crate::store::changes(&quiet_store).unwrap();
+        state
+    };
+    let quiet_cold = run_pass(&forge, &quiet, State::default(), now, Mode::Actions(&own));
+    let quiet_warm = run_pass(
+        &forge,
+        &quiet,
+        quiet_persist(&quiet_cold, now),
+        warm_at,
+        Mode::Actions(&own),
+    );
+    assert!(
+        quiet_warm.lines.iter().any(|l| l == SKIPPED),
+        "{:#?}",
+        quiet_warm.lines
+    );
+    let quiet_state = quiet_persist(&quiet_warm, warm_at);
+    let periodic = now + time::Duration::hours(6);
+    for (at, skipped) in [
+        (periodic - time::Duration::seconds(1), true),
+        (periodic, false),
+    ] {
+        let report = run_pass(&forge, &quiet, quiet_state.clone(), at, Mode::Preview);
+        assert_eq!(report.failures, 0, "{:#?}", report.lines);
+        assert_eq!(
+            report.lines.iter().any(|l| l == SKIPPED),
+            skipped,
+            "{at}: {:#?}",
+            report.lines
+        );
+        let plain = run_pass(&forge, &quiet_off, quiet_state.clone(), at, Mode::Preview);
+        assert_eq!(decisions(&plain), decisions(&report), "{at}");
+    }
+
+    // A pass cut before this epic must drop its observation even though
+    // stage 2 can move the watermark. A subsequent applying pass rereads it.
+    let cut = run_limited(&forge, &cfg, warm_state, cut_at, Mode::Actions(&own), 180);
+    assert!(
+        cut.lines
+            .iter()
+            .any(|l| l.starts_with("budget: epics stopped at its share")),
+        "{:#?}",
+        cut.lines
+    );
+    assert!(!cut.lines.iter().any(|l| l == SKIPPED));
+    let recovered = run_pass(
+        &forge,
+        &cfg,
+        persist(&cut, cut_at),
+        recovered_at,
+        Mode::Actions(&own),
+    );
+    assert_eq!(recovered.failures, 0, "{:#?}", recovered.lines);
+    assert!(!recovered.lines.iter().any(|l| l == SKIPPED));
+    assert!(
+        recovered
+            .lines
+            .iter()
+            .any(|l| l.contains("applied; nothing changed since")),
+        "{:#?}",
+        recovered.lines
+    );
+
+    // A long PR sweep can outlast a fresh stage-3 read. Do not reread the
+    // refreshed prefix just because the PR round is still due, or cut its
+    // later epics off at the same place on every pass.
+    let mut continuing_sweep = restore();
+    continuing_sweep.changes_swept = Some(format_time(now - time::Duration::hours(6)).unwrap());
+    let continuing = run_pass(&forge, &cfg, continuing_sweep, warm_at, Mode::Preview);
+    assert!(
+        continuing
+            .lines
+            .iter()
+            .any(|l| l.contains("a full walk, the last at"))
+    );
+    assert!(
+        continuing.lines.iter().any(|l| l == SKIPPED),
+        "{:#?}",
+        continuing.lines
+    );
+
+    for case in [
+        "lost store",
+        "lost state",
+        "advanced watermark",
+        "scope",
+        "listing projection failed",
+        "failed diff",
+        "changed child",
+        "closed child",
+        "Project-only",
+        "partial census",
+        "edited comment",
+    ] {
+        let mut state = restore();
+        let mut cfg = config(settings.clone());
+        let clock = warm_at;
+        let mut candidate = Forge::new(None, false);
+        candidate.replay.requests = forge.replay.requests.clone();
+        match case {
+            "lost store" => state.changes = None,
+            "advanced watermark" => {
+                state
+                    .changes
+                    .as_mut()
+                    .unwrap()
+                    .repositories
+                    .get_mut(child_repo)
+                    .unwrap()
+                    .since = Some(format_time(advanced_at).unwrap());
+            }
+            "lost state" => {
+                state = State {
+                    changes: state.changes,
+                    ..Default::default()
+                }
+            }
+            "scope" => cfg.follow.retain(|r| r != child_repo),
+            "listing projection failed" => {
+                *candidate.fail.borrow_mut() = Some(epics::listing_query(false, true));
+            }
+            "failed diff" | "changed child" | "closed child" => {
+                let list = candidate
+                    .replay
+                    .requests
+                    .iter_mut()
+                    .find(|e| e["request"]["get"] == repo_get(child_repo, &issues_path(&warm)))
+                    .unwrap();
+                if case == "failed diff" {
+                    list["answer"]["status"] = 500.into();
+                } else {
+                    list["answer"]["body"] = json!([{"number": child_number}]);
+                    if case == "closed child" {
+                        subs_mut(&mut candidate.replay, 890)["nodes"]
+                            .as_array_mut()
+                            .unwrap()
+                            .iter_mut()
+                            .find(|node| {
+                                node["number"] == child_number
+                                    && text(node, "/repository/nameWithOwner") == child_repo
+                            })
+                            .unwrap()["state"] = "CLOSED".into();
+                    }
+                    let (owner, name) = child_repo.split_once('/').unwrap();
+                    let url = format!("https://github.com/{child_repo}/issues/{child_number}");
+                    candidate.replay.requests.push(json!({
+                        "request": graphql_key(&diff::detail_query(&[child_number]), &json!({"owner":owner,"name":name,"since":warm})),
+                        "answer": {"data":{"repository":{"i0":{
+                            "__typename":"Issue","number":child_number,"url":url,"title":"Tracked child",
+                            "state":if case == "closed child" { "CLOSED" } else { "OPEN" },"updatedAt":format_time(clock).unwrap(),
+                            "timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false}}
+                        }}}}
+                    }));
+                }
+            }
+            "Project-only" => {
+                let node = &mut subs_mut(&mut candidate.replay, 890)["nodes"][0]["projectItems"];
+                let priority = if node["nodes"][0]["priority"]["name"] == "P0" {
+                    "P1"
+                } else {
+                    "P0"
+                };
+                *node = json!({
+                    "nodes":[{"project":{"number":1,"owner":{"login":"cgwalters-forge"}},"priority":{"name":priority}}],
+                    "totalCount":1
+                })
+            }
+            "partial census" => subs_mut(&mut candidate.replay, 890)["totalCount"] = 999.into(),
+            "edited comment" => edit_890_comment(&mut candidate.replay, clock),
+            _ => unreachable!(),
+        }
+        let report = run_pass(&candidate, &cfg, state, clock, Mode::Preview);
+        assert_eq!(report.failures, 0, "{case}: {:#?}", report.lines);
+        assert!(
+            !report.lines.iter().any(|l| l == SKIPPED),
+            "{case}: {:#?}",
+            report.lines
+        );
+        let evidence = match case {
+            "partial census" => "changed while they were read",
+            "closed child" => "its sub-issues changed",
+            "edited comment" => "was last edited by an unidentified account",
+            _ => "applied; nothing changed since",
+        };
+        assert!(
+            report.lines.iter().any(|l| l.contains(evidence)),
+            "{case}: {:#?}",
+            report.lines
+        );
+        if case == "changed child" {
+            assert!(
+                report
+                    .lines
+                    .iter()
+                    .any(|l| l.starts_with("changes: 1 item(s) changed")),
+                "{:#?}",
+                report.lines
+            );
+        }
+        if matches!(case, "closed child" | "Project-only" | "edited comment") {
+            let plain = run_pass(&candidate, &off, restore(), clock, Mode::Preview);
+            assert_eq!(plain.failures, 0, "{case}: {:#?}", plain.lines);
+            assert_eq!(decisions(&plain), decisions(&report), "{case}");
+        }
+    }
+}
+
+/// tracker#890's newest comment edited at `at`, as GraphQL, REST and the
+/// listing's projection read it: the count stays, its `updatedAt` moves.
+fn edit_890_comment(replay: &mut Replay, at: OffsetDateTime) {
+    const EDIT: &str = "\n\nEdited.";
+    let at = crate::changes::format_time(at).unwrap();
+    let listing = replay
+        .requests
+        .iter_mut()
+        .find(|e| e["request"]["graphql"] == fnv(&epics::listing_query(false, true)))
+        .unwrap();
+    listing["answer"]["data"]["repository"]["issues"]["nodes"][0]["updatedAt"] = at.clone().into();
+    let nodes = &mut answer(replay, r#""after":null,"name":"tracker","number":890,"#)["data"]["repository"]
+        ["issue"]["comments"]["nodes"];
+    let newest = nodes.as_array_mut().unwrap().last_mut().unwrap();
+    newest["body"] = format!("{}{EDIT}", text(newest, "/body")).into();
+    newest["lastEditedAt"] = at.clone().into();
+    let url = format!("{API_ROOT}repos/{TRACKER}/issues/890/comments?per_page=100&page=1");
+    let page = replay
+        .requests
+        .iter_mut()
+        .find(|e| e["request"]["get"] == url)
+        .unwrap();
+    let newest = page["answer"]["body"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    newest["body"] = format!("{}{EDIT}", text(newest, "/body")).into();
+    newest["updated_at"] = at.into();
 }
 
 /// tracker#890's recorded sub-issues as its receipt's fingerprint left them.
