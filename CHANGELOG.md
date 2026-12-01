@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `pr.agentRecovery`, a draft still checkpointed at its continuation cap
+  goes to re-planning triage rather than getting a fresh continuation budget.
+  Prior rounds still count toward the checkpoint cap after a recovery grant
+  (agent-board#1105).
+
 - `agent-board pass --passes-out FILE` writes the outcome of a live GitHub
   pass that failed to a new local file as an `agent-board/passes/v1`
   document: its run, mode, result and confirmed starts. Nothing is written

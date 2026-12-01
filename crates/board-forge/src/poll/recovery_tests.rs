@@ -470,9 +470,11 @@ fn assert_no_operator_park(fake: &Fake, dispatcher: &Fake) {
 
 #[test]
 fn recovery_exhausted_rounds_dispatch_triage_without_operator_parking() {
+    let draft = json!({"isDraft": true, "body": checkpointed("cap")});
     for (name, change, state) in [
         ("fix", json!({"contexts": {"ci": {"conclusion": "FAILURE"}}}), json!({"rounds": FIX_ROUNDS, "sha": "older"})),
-        ("continuation", json!({"isDraft": true, "body": "```checkpoint\n{\"reason\":\"cap\",\"done\":\"half\",\"left\":\"rest\",\"next\":\"finish\"}\n```"}), json!({"rounds": 0, "continued": 3, "sha": "older"})),
+        ("continuation", draft.clone(), json!({"rounds": 0, "continued": CONTINUATION_ROUNDS, "sha": "older"})),
+        ("continuation unchanged", draft, json!({"rounds": 0, "continued": CONTINUATION_ROUNDS, "continuing": true, "sha": HEAD, "at": "2026-10-10T00:00:00Z"})),
         ("rebase", json!({"mergeable": CONFLICTING}), json!({"rounds": 0, "rebased": 2, "sha": "older"})),
         ("unfinished", json!({"isDraft": true, "title": "[partial: incomplete] Work", "body": "**Partial work.**"}), json!({"rounds": 0, "continued": 3, "sha": "older"})),
     ] {
@@ -487,11 +489,137 @@ fn recovery_exhausted_rounds_dispatch_triage_without_operator_parking() {
         let writes = dispatcher.writes.borrow();
         assert_eq!(writes.len(), 1, "{name}");
         assert_eq!(writes[0].1["inputs"]["kind"], "triage");
-        assert!(writes[0].1["inputs"]["task"].as_str().unwrap().contains("independently checked"));
+        let task = writes[0].1["inputs"]["task"].as_str().unwrap();
+        assert!(task.contains("independently checked"));
+        if name.starts_with("continuation") {
+            assert!(task.contains("hit its continuation cap"), "{name}: {task}");
+            assert!(task.contains("\"decision\":\"replan\""), "{name}: {task}");
+            assert!(!task.contains("more-rounds"), "{name}: {task}");
+        }
         let saved = fake.writes.borrow().iter().rev().find_map(|(_, b)| parse_marker(MARKER, text(b, "/body"))).unwrap();
         assert_eq!(saved["recovery"]["run"], 1234);
         let read = find_marker(&[json!({"id": 99, "user": {"login": BOT}, "body": marker_body(&saved, "Triage")})], BOT);
         assert!(read.recovery.is_some());
+    }
+}
+
+#[test]
+fn recovery_capped_checkpoint_cannot_grant_more_rounds() {
+    for (continued, attempts, expected) in [
+        (1, 1, "triage-grant"),
+        (CONTINUATION_ROUNDS, 1, "triage"),
+        (CONTINUATION_ROUNDS, 2, "wait"),
+    ] {
+        let mut fake = github();
+        fake.pulls.insert(470, pull("pull-470", json!({"isDraft": true, "body": checkpointed("cap")})));
+        let state = json!({"rounds": 0, "continued": continued, "sha": "older", "recovery": {"head": HEAD, "run": 1234, "at": "2026-10-12T01:00:00Z", "granted": false, "pending": true, "attempts": attempts}});
+        let disposition = json!({"head": HEAD, "run": 1234, "decision": "more-rounds", "reason": "try again", "question": null});
+        let result = json!({"id": 6, "user": {"login": BOT}, "body": format!("```agent-board-pr-triage\n{disposition}\n```")});
+        let (out, fake, dispatcher) = recovery_result_pass(fake, result, state, json!({}));
+        assert_eq!(out.errors, 0, "{:?}", out.lines);
+        assert_eq!(out.steps[0].action, expected, "{:?}", out.lines);
+        assert_no_operator_park(&fake, &dispatcher);
+        let dispatches = dispatcher.writes.borrow();
+        assert_eq!(dispatches.len(), usize::from(expected == "triage"));
+        let saved = fake.writes.borrow().iter().rev().find_map(|(_, b)| parse_marker(MARKER, text(b, "/body")));
+        match expected {
+            "wait" => {
+                assert!(out.lines.iter().any(|line| line.contains("continuation cap reached")));
+                assert!(fake.writes.borrow().is_empty());
+            }
+            "triage" => {
+                assert_eq!(dispatches[0].1["inputs"]["kind"], "triage");
+                let saved = saved.unwrap();
+                assert_eq!(saved["continued"], continued);
+                assert_eq!(saved["recovery"]["granted"], false);
+                assert_eq!(saved["recovery"]["attempts"], 2);
+            }
+            _ => {
+                let saved = saved.unwrap();
+                assert!(saved.get("continued").is_none());
+                assert_eq!(saved["continued_before_grant"], continued);
+                assert_eq!(saved["recovery"]["granted"], true);
+            }
+        }
+    }
+}
+
+#[test]
+fn recovery_renews_untested_rounds_without_extending_the_checkpoint_cap() {
+    let mut cfg = config();
+    cfg.policy = recovery_policy();
+    cfg.policy.no_merge = vec![REPO.into()];
+    cfg.policy.continuation.untested = Some("devspace-rhel10-64".into());
+    let mut draft = pull("pull-470", json!({"isDraft": true, "body": "Decode.\n\nThe build could not run here."}));
+    draft["commits"]["nodes"][0]["commit"]["message"] = "Decode\n\nThe build could not run here.".into();
+    let checkpoint = json!({"body": checkpointed("cap")});
+    let reservation = json!({"rounds": 0, "continued": CONTINUATION_ROUNDS, "sha": "older", "recovery": {"head": HEAD, "run": 1234, "at": "2026-10-12T01:00:00Z", "granted": false, "pending": true, "attempts": 1}});
+    let disposition = json!({"head": HEAD, "run": 1234, "decision": "more-rounds", "reason": "try again"});
+    let result = json!({"id": 6, "user": {"login": BOT}, "body": format!("```agent-board-pr-triage\n{disposition}\n```")});
+    for late_checkpoint in [false, true] {
+        let mut fake = github();
+        fake.pulls.insert(470, draft.clone());
+        if late_checkpoint {
+            fake.late_pull_fields = Some(checkpoint.clone());
+        }
+        let (first, fake, dispatcher) = recovery_result_pass_with(&cfg, State::default(), fake, result.clone(), reservation.clone(), json!({}));
+        assert_eq!(first.errors, 0, "{:?}", first.lines);
+        assert_eq!(first.steps[0].action, "triage-grant", "{:?}", first.lines);
+        assert!(dispatcher.writes.borrow().is_empty());
+        let (saved, result) = if late_checkpoint {
+            assert!(first.lines.iter().any(|line| line.contains("not granted: draft is at its continuation cap")), "{:?}", first.lines);
+            assert!(fake.writes.borrow().is_empty());
+            (reservation.clone(), result.clone())
+        } else {
+            let saved = fake.writes.borrow().iter().rev().find_map(|(_, b)| parse_marker(MARKER, text(b, "/body"))).unwrap();
+            assert!(saved.get("continued").is_none());
+            assert_eq!(saved["continued_before_grant"], CONTINUATION_ROUNDS);
+            assert_eq!(saved["recovery"]["granted"], true);
+            (saved, Value::Null)
+        };
+        let state = State::from_json(&first.state.to_json()).unwrap();
+        // A checkpoint on the next pass must re-plan, whether the grant was
+        // already written or the final reread rejected it on the same head.
+        for (checkpointed_next, checkpoint_on_reread) in [(false, false), (true, false), (true, true)] {
+            if late_checkpoint && (!checkpointed_next || checkpoint_on_reread) { continue; }
+            let poll = |poll_state, checkpointed, reread| {
+                let mut fake = github();
+                let mut next = draft.clone();
+                if checkpointed { next["body"] = checkpoint["body"].clone(); }
+                if reread { fake.late_pull_fields = Some(checkpoint.clone()); }
+                fake.pulls.insert(470, next);
+                recovery_result_pass_with(&cfg, poll_state, fake, result.clone(), saved.clone(), json!({}))
+            };
+            let (out, fake, dispatcher) = if checkpoint_on_reread {
+                let (out, fake, dispatcher) = poll(state.clone(), false, true);
+                assert_eq!(out.errors, 0, "{:?}", out.lines);
+                assert!(out.lines.iter().any(|line| line.contains("draft is at its checkpoint continuation cap")), "{:?}", out.lines);
+                assert!(fake.writes.borrow().is_empty());
+                assert!(dispatcher.writes.borrow().is_empty());
+                poll(State::from_json(&out.state.to_json()).unwrap(), true, false)
+            } else {
+                poll(state.clone(), checkpointed_next, false)
+            };
+            assert_eq!(out.errors, 0, "{:?}", out.lines);
+            assert_no_operator_park(&fake, &dispatcher);
+            let writes = dispatcher.writes.borrow();
+            assert_eq!(writes.len(), 1, "{:?}", out.lines);
+            let saved = fake.writes.borrow().iter().rev().find_map(|(_, b)| parse_marker(MARKER, text(b, "/body"))).unwrap();
+            if checkpointed_next {
+                assert_eq!(out.steps[0].action, "triage", "{:?}", out.lines);
+                assert_eq!(writes[0].1["inputs"]["kind"], "triage");
+                assert_eq!(saved["recovery"]["attempts"], 2);
+                assert_eq!(saved["recovery"]["granted"], !late_checkpoint);
+            } else {
+                assert_eq!(out.steps[0].action, "continue", "{:?}", out.lines);
+                let inputs = &writes[0].1["inputs"];
+                assert_eq!(inputs["kind"], "fix");
+                assert_eq!(inputs["runner"], "devspace-rhel10-64");
+                assert!(text(inputs, "/task").contains("reason: untested"));
+                assert_eq!(saved["continued"], 1);
+                assert_eq!(saved["continued_before_grant"], CONTINUATION_ROUNDS);
+            }
+        }
     }
 }
 
@@ -559,9 +687,13 @@ fn recovery_serializes_overlapping_queue_paths_but_not_disjoint_entries() {
     }
 }
 
-fn recovery_result_pass(mut fake: Fake, result: Value, state: Value, run_change: Value) -> (Outcome, Fake, Fake) {
+fn recovery_result_pass(fake: Fake, result: Value, state: Value, run_change: Value) -> (Outcome, Fake, Fake) {
     let mut cfg = config();
     cfg.policy = recovery_policy();
+    recovery_result_pass_with(&cfg, State::default(), fake, result, state, run_change)
+}
+
+fn recovery_result_pass_with(cfg: &Config, poll_state: State, mut fake: Fake, result: Value, state: Value, run_change: Value) -> (Outcome, Fake, Fake) {
     let mut run_value = json!({"id": 1234, "repository": {"full_name": cfg.dispatch_repo}, "path": ".github/workflows/dispatch.yml", "event": DISPATCH_EVENT, "head_branch": DISPATCH_REF, "status": "completed", "conclusion": "success"});
     for (key, value) in run_change.as_object().unwrap() { run_value[key] = value.clone(); }
     fake.page(&format!("repos/{}/actions/runs/1234", cfg.dispatch_repo), None, None, run_value);
@@ -569,7 +701,7 @@ fn recovery_result_pass(mut fake: Fake, result: Value, state: Value, run_change:
     if !result.is_null() { comments.push(result); }
     fake.rest.get_mut(&format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100")).unwrap().3 = json!(comments);
     let dispatcher = Fake::default();
-    let out = run(&fake, &fake, &cfg, State::default(), &[], &[REPO.into()], applying(&dispatcher), now()).unwrap();
+    let out = run(&fake, &fake, cfg, poll_state, &[], &[REPO.into()], applying(&dispatcher), now()).unwrap();
     (out, fake, dispatcher)
 }
 

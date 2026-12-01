@@ -1849,6 +1849,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             pool: pool.clone(),
             queue: superseded.queue.clone(),
             continued: carried.continued,
+            continued_before_grant: carried.continued_before_grant,
             continued_before: carried.continued_before,
             raised: carried.raised,
             rebased: carried.rebased,
