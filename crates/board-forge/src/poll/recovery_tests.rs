@@ -473,6 +473,7 @@ fn recovery_exhausted_rounds_dispatch_triage_without_operator_parking() {
         assert!(writes[0].1["inputs"]["task"].as_str().unwrap().contains("independently checked"));
         let saved = fake.writes.borrow().iter().rev().find_map(|(_, b)| parse_marker(MARKER, text(b, "/body"))).unwrap();
         assert_eq!(saved["recovery"]["run"], 1234);
+        assert_eq!(saved["triage_run_repo"], config().dispatch_repo);
         let read = find_marker(&[json!({"id": 99, "user": {"login": BOT}, "body": marker_body(&saved, "Triage")})], BOT);
         assert!(read.recovery.is_some());
     }
@@ -542,18 +543,94 @@ fn recovery_serializes_overlapping_queue_paths_but_not_disjoint_entries() {
     }
 }
 
-fn recovery_result_pass(mut fake: Fake, result: Value, state: Value, run_change: Value) -> (Outcome, Fake, Fake) {
+fn recovery_result_pass(fake: Fake, result: Value, state: Value, run_change: Value) -> (Outcome, Fake, Fake) {
+    let caller = config().dispatch_repo;
+    replay_recovery_result(fake, (&caller, &caller, "Triage reserved"), result, state, run_change)
+}
+
+fn replay_recovery_result(mut fake: Fake, (caller, run_repo, receipt): (&str, &str, &str), result: Value, state: Value, run_change: Value) -> (Outcome, Fake, Fake) {
     let mut cfg = config();
     cfg.policy = recovery_policy();
-    let mut run_value = json!({"id": 1234, "repository": {"full_name": cfg.dispatch_repo}, "path": ".github/workflows/dispatch.yml", "event": DISPATCH_EVENT, "head_branch": DISPATCH_REF, "status": "completed", "conclusion": "success"});
+    cfg.dispatch_repo = caller.into();
+    let mut run_value = json!({"id": 1234, "repository": {"full_name": run_repo}, "path": ".github/workflows/dispatch.yml", "event": DISPATCH_EVENT, "head_branch": DISPATCH_REF, "status": "completed", "conclusion": "success"});
     for (key, value) in run_change.as_object().unwrap() { run_value[key] = value.clone(); }
-    fake.page(&format!("repos/{}/actions/runs/1234", cfg.dispatch_repo), None, None, run_value);
-    let mut comments = vec![json!({"id": 5, "user": {"login": BOT}, "body": marker_body(&state, "Triage reserved")})];
+    fake.page(&format!("repos/{run_repo}/actions/runs/1234"), None, None, run_value);
+    let mut comments = vec![json!({"id": 5, "user": {"login": BOT}, "body": marker_body(&state, receipt)})];
     if !result.is_null() { comments.push(result); }
     fake.rest.get_mut(&format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100")).unwrap().3 = json!(comments);
     let dispatcher = Fake::default();
     let out = run(&fake, &fake, &cfg, State::default(), &[], &[REPO.into()], applying(&dispatcher), now()).unwrap();
     (out, fake, dispatcher)
+}
+
+#[test]
+fn recovery_reads_the_reserved_repository_across_caller_changes() {
+    let old = config().dispatch_repo;
+    let new = "example/new-caller";
+    for (caller, recorded, format, error) in [
+        (new, None, "bare", None),
+        (new, Some(new), "stored", None),
+        (new, Some(old.as_str()), "stored", None),
+        (old.as_str(), Some(new), "stored", None),
+        (new, Some(old.as_str()), "link", None),
+        (old.as_str(), Some(new), "link", None),
+        (new, Some(old.as_str()), "link", Some("404")),
+        (new, Some(old.as_str()), "stored", Some("500")),
+        (new, Some("https://other.example/org/repo"), "stored", Some("invalid repository")),
+        (new, Some(old.as_str()), "wrong link id", None),
+        (new, Some(old.as_str()), "other forge", None),
+    ] {
+        let repo = recorded.unwrap_or(caller);
+        let url = format!("{API_ROOT}repos/{repo}/actions/runs/1234");
+        let mut state = json!({"rounds": FIX_ROUNDS, "sha": "older", "recovery": {"head": HEAD, "run": 1234, "at": "2026-10-12T01:00:00Z", "granted": false, "pending": true, "attempts": 1}});
+        let receipt = match format {
+            "link" => format!("Agent triage: [run](https://github.com/{repo}/actions/runs/1234). Exhausted rounds"),
+            "wrong link id" => format!("Agent triage: [run](https://github.com/{repo}/actions/runs/5678). Exhausted rounds"),
+            "other forge" => format!("Agent triage: [run](https://other.example/{repo}/actions/runs/1234). Exhausted rounds"),
+            _ => "Triage reserved".into(),
+        };
+        if format == "stored" { state["triage_run_repo"] = json!(recorded.unwrap()); }
+        let mut fake = github();
+        match error {
+            Some("404") => fake.missing.push(url.clone()),
+            Some("500") => fake.failing.push(url.clone()),
+            _ => (),
+        }
+        let checked = format == "link" && error.is_none();
+        let result = if checked {
+            json!({"id": 6, "user": {"login": BOT}, "body": format!("```agent-board-pr-triage\n{}\n```", json!({"head": HEAD, "run": 1234, "decision": "more-rounds", "reason": "A fresh base fixes the cause", "question": null}))})
+        } else { Value::Null };
+        let (out, fake, dispatcher) = replay_recovery_result(fake, (caller, repo, &receipt), result.clone(), state, json!({}));
+        let reads = fake.sent.borrow();
+        let run_reads: Vec<_> = reads.iter().filter(|(url, _)| url.ends_with("/actions/runs/1234")).map(|(url, _)| url.as_str()).collect();
+        let bad_link = matches!(format, "wrong link id" | "other forge");
+        if let Some(error) = error {
+            assert_eq!(out.errors, 1, "{caller} {recorded:?}: {:?}", out.lines);
+            assert!(out.lines.iter().any(|line| line.contains(error)), "{:?}", out.lines);
+            assert!(fake.writes.borrow().is_empty());
+        } else if checked {
+            assert_eq!(out.errors, 0, "{:?}", out.lines);
+            assert_eq!(out.steps[0].action, "triage-grant");
+            let saved = fake.writes.borrow().iter().rev().find_map(|(_, b)| parse_marker(MARKER, text(b, "/body"))).unwrap();
+            assert_eq!(saved["triage_run_repo"], repo);
+            assert_eq!(saved["recovery"]["granted"], true);
+            let (again, fake, dispatcher) = replay_recovery_result(github(), (caller, repo, "Grant recorded"), result, saved, json!({}));
+            assert_eq!(again.errors, 0, "{:?}", again.lines);
+            assert_ne!(again.steps[0].action, "triage-grant");
+            assert!(dispatcher.writes.borrow().is_empty());
+            assert!(!fake.sent.borrow().iter().any(|(read, _)| read.ends_with("/actions/runs/1234")));
+        } else {
+            assert_eq!(out.errors, 0, "{caller} {recorded:?}: {:?}", out.lines);
+            assert_eq!(out.steps[0].action, "wait");
+            assert!(out.steps[0].reason.contains(if bad_link { "dispatch outcome unknown" } else { "waiting for its checked disposition" }));
+        }
+        if bad_link || error == Some("invalid repository") {
+            assert!(run_reads.is_empty(), "{run_reads:?}");
+        } else {
+            assert_eq!(run_reads, [url.as_str()]);
+        }
+        assert!(dispatcher.writes.borrow().is_empty());
+    }
 }
 
 #[test]

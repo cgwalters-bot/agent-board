@@ -3665,6 +3665,9 @@ impl Marker {
         }
         if let Some(recovery) = &self.recovery {
             state["recovery"] = json!(recovery);
+            if let Some(repo) = &recovery.run_repo {
+                state["triage_run_repo"] = repo.as_str().into();
+            }
         }
         if let Some(sha) = &self.sha {
             state["sha"] = sha.as_str().into();
@@ -3859,7 +3862,7 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
             continue;
         }
         let marker = Marker {
-            recovery: state.get("recovery").map(recovery::read),
+            recovery: recovery::read(&state, text(comment, "/body")),
             id: comment["id"].as_u64(),
             rounds,
             diagnosed: state["diagnosed"]

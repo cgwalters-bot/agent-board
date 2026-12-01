@@ -7,6 +7,7 @@ pub(super) const QUEUE_CONFLICT: &str = "merge queue conflict: rebase onto the b
 const RESULT_FENCE: &str = "```agent-board-pr-triage\n";
 const RESULT_LIMIT: usize = 4096;
 const TRIAGE_LIMIT: u64 = 2;
+const RUN_LINK: &str = "Agent triage: [run](";
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +15,9 @@ pub struct Recovery {
     head: String,
     at: String,
     run: Option<u64>,
+    // A top-level marker key, so old readers still accept the recovery object.
+    #[serde(skip)]
+    pub(super) run_repo: Option<String>,
     granted: bool,
     pending: bool,
     attempts: u64,
@@ -72,17 +76,51 @@ pub(super) fn granted(marker: &Marker) -> Marker {
     next
 }
 
-pub(super) fn read(value: &Value) -> Recovery {
+pub(super) fn read(state: &Value, body: &str) -> Option<Recovery> {
+    let value = state.get("recovery")?;
+    let parse = || -> Result<Recovery> {
+        let mut recovery: Recovery = serde_json::from_value(value.clone())?;
+        recovery.run_repo = match state.get("triage_run_repo") {
+            Some(repo) => Some(repo.as_str().context("invalid triage run repository")?),
+            None => legacy_run_repo(body, recovery.run)?,
+        }
+        .map(str::to_owned);
+        Ok(recovery)
+    };
     // Corrupt or future reservations must not read as permission to dispatch
     // again. A person can explicitly release the record, as other stops are.
-    serde_json::from_value(value.clone()).unwrap_or(Recovery {
+    Some(parse().unwrap_or(Recovery {
         head: String::new(),
         at: String::new(),
         run: None,
+        run_repo: None,
         granted: true,
         pending: true,
         attempts: TRIAGE_LIMIT,
-    })
+    }))
+}
+
+/// Older dispatch receipts put the URL immediately below the marker, not in
+/// its JSON. If such a link is present it must name the same GitHub run.
+fn legacy_run_repo(body: &str, run: Option<u64>) -> Result<Option<&str>> {
+    let Some(link) = body
+        .lines()
+        .nth(1)
+        .and_then(|line| line.strip_prefix(RUN_LINK))
+    else {
+        return Ok(None);
+    };
+    let (repo, id) = link
+        .split_once(')')
+        .and_then(|(url, _)| url.strip_prefix("https://github.com/"))
+        .and_then(|path| path.split_once("/actions/runs/"))
+        .context("invalid triage run link")?;
+    validate_repository(repo)?;
+    ensure!(
+        run.is_some_and(|run| run.to_string() == id),
+        "triage run link does not match reservation"
+    );
+    Ok(Some(repo))
 }
 
 pub(super) fn pending(marker: &Marker) -> bool {
@@ -171,10 +209,14 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 "agent triage reserved; dispatch outcome unknown, not dispatched twice",
             ));
         };
-        let run = self.get(&format!(
-            "repos/{}/actions/runs/{id}",
-            self.config.dispatch_repo
-        ))?;
+        let run_repo = recovery
+            .run_repo
+            .as_deref()
+            .unwrap_or(&self.config.dispatch_repo);
+        validate_repository(run_repo).context("invalid agent triage run repository")?;
+        let run = self
+            .get(&format!("repos/{run_repo}/actions/runs/{id}"))
+            .context("reading the reserved agent triage run")?;
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
             .policy
@@ -183,7 +225,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         if run["id"].as_u64() != Some(id)
             || run["event"] != DISPATCH_EVENT
             || run["head_branch"] != DISPATCH_REF
-            || run["repository"]["full_name"] != self.config.dispatch_repo
+            || !text(&run, "/repository/full_name").eq_ignore_ascii_case(run_repo)
             || !workflow.is_some_and(|w| run["path"] == format!("{WORKFLOWS_DIR}{w}"))
         {
             return Ok(wait(
@@ -312,6 +354,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 head: head.into(),
                 at: self.now.format(&Rfc3339)?,
                 run: None,
+                run_repo: None,
                 granted: marker.recovery.as_ref().is_some_and(|r| r.granted),
                 pending: true,
                 attempts: marker
@@ -365,12 +408,11 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         if let Some(run) = self.dispatch(dispatcher, &workflow, &start)? {
             if let Some(recovery) = &mut next.recovery {
                 recovery.run = Some(run_number(&run)?);
+                // `dispatch` targets this GitHub repository. Keep it with the
+                // receipt so a later caller change cannot redirect the read.
+                recovery.run_repo = Some(self.config.dispatch_repo.clone());
             }
-            self.record_run(
-                repo,
-                &next,
-                &format!("Agent triage: [run]({}). {reason}", run.url),
-            )?;
+            self.record_run(repo, &next, &format!("{RUN_LINK}{}). {reason}", run.url))?;
             return Ok(run.url);
         }
         Ok("agent triage dispatched; waiting for run receipt".into())

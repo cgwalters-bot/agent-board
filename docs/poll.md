@@ -61,7 +61,13 @@ The comment must be bot-authored and newer than the reservation; only the newest
 result counts. It is at most 4 KiB; reason/question are at most 1,024 bytes each.
 PR bodies and visitor comments cannot grant rounds. The exact recorded caller run
 must have succeeded on the configured default-branch dispatch workflow, and the
-PR must still have the reserved head. A grant is claimed once, resets only bounded
+PR must still have the reserved head. Triage receipts record the GitHub caller
+repository alongside the run ID so a caller change does not redirect the lookup.
+Older receipts use the GitHub run link when present and `dispatchRepo` only for
+bare IDs. Keep the same dispatch workflow filename across a caller change so
+the old run can still pass workflow validation. An unreadable run does not
+release the reservation or trigger a replacement triage. A grant is claimed once,
+resets only bounded
 round/retry counters, preserves the seen-removal receipt, and rechecks the head and
 holds before writing. Only `architecture` creates an operator hold, naming the
 question. Other outcomes wait for the caller's checked closure/replanning outputs.
