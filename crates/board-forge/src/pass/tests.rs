@@ -19812,7 +19812,7 @@ fn capped_forge(
     prioritize_446(fixture, "P1");
     edit(fixture, &mut settings);
     let mut pulls: Vec<Value> = (0..count.unwrap_or(0))
-        .map(|n| json!({"number":1000+n,"user":{"login":"cgwalters-bot"}}))
+        .map(|n| json!({"number":1000+n,"draft":true,"user":{"login":"cgwalters-bot"}}))
         .collect();
     pulls.push(json!({"number":2000,"user":{"login":"visitor"}}));
     let status = if count.is_some() { 200 } else { 502 };
@@ -20009,6 +20009,88 @@ fn open_pr_cap_candidate_matrix() {
         let mut cfg = config(json!({}));
         cfg.open_pr_cap = Some(cap);
         assert!(cfg.check().is_err());
+    }
+}
+
+#[test]
+fn open_pr_cap_exempts_only_discovered_midstream_forks() {
+    const REPO: &str = "cgwalters-forge/tracker";
+    let listing = format!("{API_ROOT}repos/{REPO}/pulls?state=open&per_page=100");
+    for (cap, fork, tagged, exempt) in [
+        (Some(1), json!(true), true, true),
+        (Some(1), json!(false), true, false),
+        (Some(1), Value::Null, true, false),
+        (Some(1), json!(true), false, false),
+        (None, json!(true), true, false),
+    ] {
+        let report = capped_pass(
+            (cap, Some(1), "implement"),
+            (false, |replay: &mut Replay, settings: &mut Value| {
+                settings["midstream"] = json!({"owner":"cgwalters-forge","topic":"bot-midstream"});
+                settings["follow"] = json!([REPO]);
+                settings["pr"] = json!({"fixPools":["claude"]});
+                followed(replay, (REPO, 1000), json!({"isDraft":true}), json!([]));
+                // capped_forge supplies the listing with a bot draft and a visitor.
+                replay.requests.retain(|e| e["request"]["get"] != listing);
+                replay.requests.push(json!({
+                    "request":{"get":format!("{API_ROOT}orgs/cgwalters-forge/repos?per_page=100")},
+                    "answer":{"status":200,"body":[{"full_name":"Cgwalters-Forge/Tracker",
+                        "fork":fork,"topics":if tagged { json!(["bot-midstream"]) } else { json!([]) }}]}
+                }));
+                if tagged {
+                    for (suffix, body) in [
+                        (
+                            "",
+                            json!({"number":446,"repository_url":format!("{API_ROOT}repos/{REPO}"),"body":"No link"}),
+                        ),
+                        ("/timeline?per_page=100&page=1", json!([])),
+                    ] {
+                        replay.requests.push(json!({
+                            "request":{"get":format!("{API_ROOT}repos/{REPO}/issues/446{suffix}")},
+                            "answer":{"status":200,"body":body}
+                        }));
+                    }
+                }
+            }),
+        );
+        let held = cap.is_some() && !exempt;
+        assert_eq!(report.failures, 0, "{:?}", report.lines);
+        if tagged {
+            assert!(
+                report
+                    .lines
+                    .iter()
+                    .any(|line| line.ends_with("a midstream draft, waiting for promotion"))
+            );
+        }
+        assert_eq!(
+            report.open_pr_counts.borrow().get(REPO),
+            held.then_some(&Some(1))
+        );
+        assert_eq!(
+            report
+                .holds
+                .iter()
+                .any(|e| e.hold.kind == HoldKind::OpenPrCap),
+            held,
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(
+            report
+                .lines
+                .iter()
+                .any(|l| l.starts_with(&format!("start implement {REPO}#446"))),
+            !held,
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(
+            report
+                .summary_line()
+                .contains(&format!(", open-pr-cap exempt [\"{REPO}\"]")),
+            exempt
+        );
     }
 }
 

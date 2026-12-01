@@ -10,10 +10,11 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             .promote
             .as_ref()
             .is_some_and(|p| p.forks.keys().any(|r| r.eq_ignore_ascii_case(repository)))
-            || self
-                .midstreams
-                .as_ref()
-                .is_some_and(|repos| repos.iter().any(|r| r.eq_ignore_ascii_case(repository)))
+            || self.midstreams.as_ref().is_some_and(|read| {
+                read.repositories
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(repository))
+            })
     }
 
     fn read_upstream(&self, facts: &Facts) {

@@ -772,6 +772,8 @@ pub struct PollPolicy {
     /// `openPrCap`: opt-in repository backpressure on PR follow-up, the
     /// pass's setting or the standalone poll's; no new fix authority.
     pub open_pr_cap: Option<usize>,
+    /// Pass-only: verified midstream forks, keyed by lowercase repository.
+    pub open_pr_cap_exempt: BTreeSet<String>,
     pub overlap_recovery_hours: Option<u16>,
     /// Avoid parking mechanical queue failures and exhausted work on the operator.
     /// Off by default; two triages and one bounded round grant per PR.
@@ -1604,6 +1606,10 @@ impl PrOptions {
 }
 
 impl PollPolicy {
+    fn cap_for(&self, repository: &str) -> Option<usize> {
+        crate::pass::pressure::cap_for(self.open_pr_cap, &self.open_pr_cap_exempt, repository)
+    }
+
     pub(crate) fn handed_over(&self, repo: &str) -> bool {
         !self.maintainers.is_empty() && self.maintainers.contains(&repo.to_ascii_lowercase())
     }
@@ -1682,6 +1688,7 @@ impl PollPolicy {
                     anyhow::Ok(cap)
                 })
                 .transpose()?,
+            open_pr_cap_exempt: BTreeSet::new(),
             overlap_recovery_hours: None,
             queue_only_repository: None,
             maintainer_report: report::Destination::from_json(get("maintainerReport")?)?,
@@ -10915,7 +10922,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if tries.is_some()
             && (rebase
                 || ((self.config.policy.agent_recovery
-                    || self.config.policy.open_pr_cap.is_some())
+                    || self.config.policy.cap_for(repo).is_some())
                     && decision.action == "merge"))
             && let Some((blocker, ahead)) = self.ahead(repo, &pull)?
         {
@@ -11825,7 +11832,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if !self.share_allows(repo, first) {
             return Ok(());
         }
-        let open = if self.config.policy.open_pr_cap.is_some() {
+        let capped = self.config.policy.cap_for(repo).is_some();
+        let open = if capped {
             self.pressure_open(repo)?
         } else {
             self.paged(
@@ -11833,7 +11841,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 false,
             )?
         };
-        if self.config.policy.open_pr_cap.is_some() {
+        if capped {
             let count = crate::pass::pressure::census(&open, &self.config.bot)?;
             outcome
                 .open_pr_counts
@@ -11855,7 +11863,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// Number order is creation order within a GitHub repository. Reading all
     /// older heads also preserves this order across the poll's resume cursor.
     fn pressure_ahead(&mut self, repo: &str, pull: &Value) -> Result<Option<u64>> {
-        let Some(cap) = self.config.policy.open_pr_cap else {
+        let Some(cap) = self.config.policy.cap_for(repo) else {
             return Ok(None);
         };
         let open = self.pressure_open(repo)?;
