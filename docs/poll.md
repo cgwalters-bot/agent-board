@@ -1274,7 +1274,9 @@ the branch below, with that branch's review workflow. Nothing asks the review
 job to run again, so the bot's pull request goes to `needs-human` for the
 operator to review the head against the new base; with the pass's
 [`reruns`](pass/reruns.md#reruns), a head behind its new base is rebased onto it
-instead, and its push asks for that review.
+instead, and its push asks for that review. If that refresh is not taken,
+opt-in [supervisor holds](pass/infrastructure-stops.md) route stale automated
+approvals to `needs-infra-fix`, not to the operator.
 
 `pr.stackRecovery: true` (`stackRecovery: true` in standalone poll) detects
 a former or rewritten stack; it does not repair one. An unchanged current
