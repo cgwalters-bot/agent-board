@@ -1,4 +1,7 @@
 name: review
+# The poll checks the dedicated workflow path and this dispatch title together.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && format('review {0}#{1} {2} ({3})', github.repository, inputs.pr, inputs.head, inputs.pool) || github.event.pull_request.title || github.workflow }}
 on:
   # The base's reusable workflow runs; no step here checks out or runs the
   # head (test_review.py enforces that), so this trigger is accepted.
@@ -6,6 +9,20 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
     types: [created]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number in this repository
+        type: string
+        required: true
+      head:
+        description: Exact pull request head SHA to review
+        type: string
+        required: true
+      pool:
+        description: Pool configured in REVIEW_POOLS
+        type: string
+        required: true
 permissions: {}
 jobs:
   review:
@@ -27,3 +44,26 @@ jobs:
       actions: read
       id-token: write
       statuses: write
+
+  dispatch:
+    # Keep native dispatch verdicts off until the poll is configured to count
+    # them. The pinned wrapper checks admission, pool and head before it can
+    # publish a verdict from independently checked output.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      vars.REVIEW_EXACT_HEAD_DISPATCH == 'true' && vars.AGENT_REAL_REVIEWS == 'true'
+    uses: cgwalters-forge/actions/.github/workflows/cgwalters-agentic-job.yml@81c8446f6bf9ea56d64582764a30bd5cce5741ce # agentic-job v0.6.21
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: write
+      id-token: write
+    with:
+      kind: review
+      repo: ${{ github.repository }}
+      item: ${{ inputs.pr }}
+      head: ${{ inputs.head }}
+      pool: ${{ inputs.pool }}
+      task: ''

@@ -272,8 +272,7 @@ once is a person's, as above.
 
 The replay tests (`apply_starts_reviews_by_priority_within_wip` and
 `apply_sends_a_review_start_once` in `crates/board-forge/src/pass/tests.rs`)
-cover these paths on recorded responses only. None of this has run against
-the live review workflows, which do not take the dispatch inputs yet.
+cover these paths on recorded responses only.
 
 The pass starts only the head it has just read. A later push leaves that
 run reviewing a superseded head, whose verdict counts for nothing; the
@@ -287,6 +286,37 @@ names the pull request and the head. The title is the
 workflow's `run-name`, made from the inputs; whoever can dispatch the
 workflow can write to the repository, and is already trusted with the
 verdict ([poll](../poll.md)).
+
+### Dedicated dispatch pilot in agent-board
+
+The concrete threat is a refresh reviewing a replacement head, or a newer
+verdict from an uncounted workflow displacing a verdict the poll could use.
+Agent-board's `review.yml` takes the dedicated dispatch inputs above and
+uses the pinned exact-head review kind from [actions#198][dispatch-wrapper].
+The wrapper checks the open, ready PR against the expected head and
+base-owned bounds, and checks the head again before submitting its checked
+verdict. The repository, review kind and task source are not dispatch inputs.
+The `pull_request_target` and `/review` jobs still use the event wrapper.
+
+`REVIEW_EXACT_HEAD_DISPATCH=true` opts the repository in only after its poll is ready
+to count dispatched verdicts. The job also requires `AGENT_REAL_REVIEWS=true`.
+Each approved pool in `REVIEW_POOLS` needs an explicit agent and model; set
+its `config` to `.github/agentic-job/hosted.toml` to provision Cargo for the
+decision diff. No live settings change here. The dispatch wrapper pin is
+separate from the event wrapper pin.
+
+Before rollout, verify broker and tailnet admission for the dispatch wrapper.
+In an isolated pilot, check that the poll counts a completed native verdict
+on the requested head and that dispatching a superseded head publishes none.
+Do not set Tracker's shared `pr.reviewPools` just for this pilot: the other
+followed repositories and ordinary review admission still need coordinated
+deployment. Stale-review selection, the supervisor's per-pass cap and the
+poll hold during a refresh are follow-up work under
+[#1258](https://github.com/cgwalters-forge/agent-board/issues/1258).
+
+[dispatch-wrapper]: https://github.com/cgwalters-forge/actions/pull/198
+
+### Coordinated rollout
 
 The callers turn it on, together (cgwalters-forge/agentic-job#2163):
 
