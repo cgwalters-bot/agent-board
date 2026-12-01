@@ -162,10 +162,11 @@ whose review runs from the default branch and are not among the head's checks.
 It applies to the bot's pull request from its fork that would wait for its
 review but for failed checks, with no round of its own at that head. Every
 failed check must be attributed to the review workflow's run by the head's
-rollup: the check's suite names a `pull_request_target` run whose workflow ID
-is that of a listed `pull_request_target` run of the configured workflow file
-for this head (the same one read [`reviewWorkflow`](#dispatching-machine-work)
-reruns use). A check's name, link or title is never evidence. A name another
+rollup: the check's suite must name the exact newest `pull_request_target` run
+of the configured workflow file for this head, matching its repository and
+run ID as well as its workflow ID and event. Missing run IDs, failures from
+older runs, and failures split across runs keep the usual decision. A check's
+name, link or title is never evidence. A name another
 check also failed under, a status context, a merge-group entry or a check
 pending past `redChecks`, an operator approval, a conflict, any branch CI
 failure, and any check still pending keep the usual fix or stop decision, so a
@@ -181,12 +182,8 @@ goes to a person without a fix round; a run too old to re-run does too with
 single-use record: a second POST for a run already re-running is refused, and a
 later pass reads attempt 2 as used. A refused POST is said and asked again by
 later passes within that day, as the existing review rerun is. Fix-round caps,
-pacing, scope, holds and approval gates are unchanged. The match is by
-workflow, not by run: the newest listed run is the one re-run. The recorded
-run's head shows the rollup carries this binding (its `review / policy /
-policy` job names workflow 383169988 on `pull_request_target`), but its branch
-CI (`test`, `ci`) failed too, so that head keeps its fix round under this rule
-as well. Typed out-of-scope waits and lost-claim recovery remain open in #1119.
+pacing, scope, holds and approval gates are unchanged. Typed out-of-scope waits
+and lost-claim recovery remain open in #1119.
 
 Deployment requires tracker `.github/pass.json` key `pr.reviewFailureReruns` set
 to `true`; no caller configuration is changed here.
