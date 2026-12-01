@@ -78,8 +78,49 @@ an applying pass would, but writes neither the store nor `state`. Stage 0
 spends at most 10% of the pass's requests (65 of 650), so a busy or forged
 diff leaves stage 2 its share for the full walk; where it stops (`changes:
 the stage's request share is spent at R; …`), R and the repositories after
-it are walked whole. Epic replans are not narrowed yet: the diff does not say which epic a
-changed sub-issue belongs to.
+it are walked whole.
 
-Caller: `cgwalters-forge/tracker`, `.github/pass.json`, set
-`changeSweepHours` (for example `6`) where `store` and `state` are set.
+### Idle epic replans
+
+Stage 3 can spend its share rereading comment threads for epics that have
+nothing to replan. When `changeSweepHours` is on, a previously idle epic may
+skip that read. The pass still reads live epics and their complete child
+censuses, including Project fields. It checks the diff for the epic and all
+its open and closed children, using repository and issue number. A change
+to any of them, a different census, epic Project field or child Priority, or
+an unread or out-of-scope repository sends the epic through the ordinary
+comment read. A child's Status or Why alone does not.
+A failed census holds the epic as before; it is never evidence of no change.
+Discovery uses the ordinary listing, which is enough to record an idle
+observation, unless an earlier observation in the epic repository could be
+reused and a successful diff covers it. Stage 3 projects the comment count
+and last update only when it has room for two epic starts. On rejection it
+falls back to the plain query for that page and the remaining pages.
+Reuse needs the same comment count and an update time safely before the
+comment read, allowing for clock skew. With `epics.focus`, `requestShare`,
+or early discovery for `authored`, discovery stays plain, so no epic skips
+its comment read. This keeps the configured focus check and ordinary reads
+from depending on the optional query. If early discovery runs out of its
+share, stage 3 retries the missing reads within its own share.
+
+Only an idle observation from the last applying pass can be reused. It is
+kept in trusted `state`, not in the store, and requires a diff covering the
+previous observation. A missed epic check drops the observation instead of
+letting the PR walk advance past an unseen change. Cold, lost or changed
+scope reads epics normally. Each epic's comment read expires after
+`changeSweepHours` (or sooner if its held-board timer is due). Reuse does
+not extend this deadline. Epics already reread can skip on the next pass
+even if the PR sweep is still in progress, leaving room for later epics.
+Pending plans, apply
+recovery, in-flight runs, timers and changes to operator direction still get
+their usual checks; the diff never authorizes a write or dispatch. The
+periodic reread also detects comment changes not surfaced by GitHub's diff or
+listing metadata. Caps are unchanged.
+
+Caller: In `cgwalters-forge/tracker`'s `.github/pass.json`, setting
+`changeSweepHours` (for example `6`) with `store` and `state` enables the
+change walk, but the current `requestShare: 60` and `authored: 3` each keep
+epic comment reads on. Epic comment reuse would require leaving
+`requestShare` unset and turning off `authored` (`0`), with no `epics.focus`
+configured. Review those scheduling trade-offs separately before enabling
+epic comment reuse there.

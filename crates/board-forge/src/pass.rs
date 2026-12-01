@@ -5639,7 +5639,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
             scheduler.report.error("direction", &error);
         }
     }
-    // Stage 0: what changed since the last pass, which stage 2 walks,
+    // Stage 0: what changed since the last pass, for stages 2 and 3,
     // within its share.
     let mut state = state;
     let after_changes = (bounds.left.get()).saturating_sub(bounds.share(CHANGES_SHARE));
@@ -5693,6 +5693,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     // starts take their slots before stage 4's.
     bounds.enter_keeping(Stage::Epics, after_epics);
     earlier += scheduler.epics(earlier, &git_ref);
+    scheduler.changes_epics_walked();
     if let Some(line) = bounds.share_line() {
         scheduler.line(line);
     }
@@ -8767,7 +8768,8 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     /// Whether `parent` is a live epic: open, in the epics repository (or,
     /// with [`Epics::in_work_repositories`], a work repository) and labelled
     /// `epic`, last by the operator or the bot, so that no one else with
-    /// triage access can make an issue's children work. Read once a pass each.
+    /// triage access can make an issue's children work. Read once a pass each,
+    /// unless, with `changeSweepHours`, a stage's share cut the read.
     fn live(&mut self, parent: &Parent) -> std::result::Result<bool, String> {
         let config = self.config;
         if config.epics.is_none() {
@@ -8782,6 +8784,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             .iter()
             .any(|l| l.eq_ignore_ascii_case(EPIC_LABEL));
         let refused = self.client.bounds.refused.get();
+        let cut = self.client.bounds.cut.get();
         let covered = config.epic_repository(&parent.issue.repository);
         let live = if !covered || !parent.open {
             Ok(false)
@@ -8808,7 +8811,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 )
             })
         };
-        if self.client.bounds.refused.get() == refused {
+        // With `changeSweepHours`, a later stage may retry what a share cut,
+        // as stage 3 does for stage 2's early discovery.
+        let retried = config.change_sweep_hours > 0 && self.client.bounds.cut.get() != cut;
+        if self.client.bounds.refused.get() == refused && !retried {
             self.epics.insert(at, live.clone());
         }
         live

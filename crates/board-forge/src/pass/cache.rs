@@ -16,7 +16,11 @@ const MAX_OBSERVATIONS: usize = BOARD_PAGES * 100;
 /// listing version to prove nothing changed since: `updatedAt` has whole
 /// seconds, so an edit in the read's own second keeps it, and the pass clock
 /// may run up to this far ahead of the forge's.
-pub(super) const READ_SKEW: time::Duration = time::Duration::minutes(5);
+const READ_SKEW: time::Duration = time::Duration::minutes(5);
+
+pub(super) fn version_predates_read(updated: OffsetDateTime, read: OffsetDateTime) -> bool {
+    read - updated > READ_SKEW
+}
 
 pub(super) fn shared_key(key: &str) -> bool {
     key.ends_with(REPRESENTATION)
@@ -565,7 +569,9 @@ impl Responses {
         let read_at = entry["read_at"]
             .as_str()
             .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())?;
-        if query.version(body).as_ref() != Some(version) || version.updated + READ_SKEW >= read_at {
+        if query.version(body).as_ref() != Some(version)
+            || !version_predates_read(version.updated, read_at)
+        {
             return None;
         }
         let body = body.clone();

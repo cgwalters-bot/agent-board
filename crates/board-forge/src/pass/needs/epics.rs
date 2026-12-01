@@ -116,7 +116,8 @@ impl ActivityComments {
     fn eligible(entry: &Value, now: OffsetDateTime) -> Option<()> {
         let read = OffsetDateTime::parse(entry["read_at"].as_str()?, &Rfc3339).ok()?;
         let updated = OffsetDateTime::parse(entry["version"][1].as_str()?, &Rfc3339).ok()?;
-        (updated + cache::READ_SKEW < read && now >= read && now - read < MEMO_AGE).then_some(())
+        (cache::version_predates_read(updated, read) && now >= read && now - read < MEMO_AGE)
+            .then_some(())
     }
 
     fn hit(entry: &Value, version: &Value, now: OffsetDateTime) -> Option<Self> {

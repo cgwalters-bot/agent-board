@@ -294,7 +294,7 @@ remain open; this inventory is not an implementation claim for proposed behavior
 | `cost.cache` | A directory keeping each read run summary by run id; absent, none |
 | `state` | Optional disposable poll-cache path; absent means fresh reads |
 | `store` | The [state store](state-store.md#the-state-store)'s SQLite path, distinct from `state` and `livingStatus`, which an applying pass records its dispatch records, triage verdicts, plans, holds and changes watermarks in; GitHub only; absent (off) |
-| `changeSweepHours` | Hours, 1–168, between full pull request walks; between them stage 2 visits changed PRs and PRs woken by the changes diff ([change-driven walk](change-walk.md#change-driven-pull-request-walk)); needs `store` and `state`; GitHub only; 0 or absent (off) |
+| `changeSweepHours` | Hours, 1–168, between full pull request walks; between them stage 2 visits changed PRs and PRs woken by the changes diff. Stage 3 also uses the diff to skip unchanged idle epic comment reads ([change-driven walk](change-walk.md#change-driven-pull-request-walk)); needs `store` and `state`; GitHub only; 0 or absent (off) |
 | `publicState` | `true`: persist only the PR walk's position, as a number ([public state](public-state.md#public-state)); needs `state`, does not allow `store`; GitHub only; absent (off) |
 | `pr.reviewWorkflow` | Existing trusted review workflow; absent counts only operator reviews |
 | `pr.reviewPools` | Ordered pools the pass starts the review job on itself, see [reviews](reviews.md#reviews); needs `pr.reviewWorkflow`; `[]` leaves reviews to the job's `pull_request_target` runs |

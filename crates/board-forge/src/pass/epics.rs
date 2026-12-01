@@ -2,13 +2,14 @@
 //! epic's newest accepted plan applied once, an apply cut short recovered
 //! from its receipt, and at most one due epic planned by a triage run.
 //!
-//! What an epic needs is read from the forge every pass, never from a
-//! checkpoint of the pass's own: the newest accepted plan and its receipt
+//! What an epic needs is read from the forge: the newest accepted plan and its receipt
 //! ([`epic_apply::receipts`]), the newest planning request (the dispatch
 //! record of the triage plan this stage posts), the operator's comments and
 //! the epic's sub-issues. An applied plan is recognised by its receipt and
 //! the identities confirmed in it, never by titles, so a sub-issue retitled,
 //! closed or reprioritised since does not read as missing (tracker#851).
+//! With `changeSweepHours`, only an already idle epic can skip rereading
+//! its comments, and only with an unchanged fresh census and a covering diff.
 use super::*;
 use crate::epic::{EPIC_PLAN_FENCE, Epic, IssueRef};
 use crate::epic_apply::{self, Outcome, Preconditions, Receipt};
@@ -22,6 +23,10 @@ use crate::session_apply;
 pub(super) const EPICS_PER_PAGE: usize = 10;
 /// Pages of open epics read; more is an error.
 const EPIC_PAGES: usize = 10;
+pub(super) const OPEN_EPIC_LIMIT: usize = EPIC_PAGES * EPICS_PER_PAGE;
+/// Do not try the optional projection on a tight stage. This is headroom
+/// for the ordinary non-focused path, not a bound on discovery cost.
+const PROJECTION_REQUESTS: usize = 2 * START_REQUESTS;
 /// Sub-issues of one epic read a request, each with its board items: well
 /// under GitHub's resource limits, which one query of every epic's
 /// sub-issues and their fields went over once tracker#333 made 19 epics.
@@ -145,6 +150,19 @@ pub(super) fn focused(query: &str, focus: bool) -> String {
     }
 }
 
+pub(super) fn listing_query(focus: bool, changes: bool) -> String {
+    let query = focused(EPICS_QUERY, focus);
+    if !changes {
+        return query;
+    }
+    let query = if focus {
+        query
+    } else {
+        query.replacen(PLAIN_FIELDS, "number updatedAt state", 1)
+    };
+    query.replacen("updatedAt", "updatedAt comments(last: 1) { totalCount }", 1)
+}
+
 /// The board's node id and its Priority field's, with the options in board
 /// order, which an apply writes by id.
 const PROJECT_QUERY: &str = r#"query($owner: String!, $number: Int!, $field: String!) {
@@ -223,6 +241,10 @@ pub struct EpicFacts {
     /// read only with `holds.epicFocus` ([`focused`]).
     pub detail: Detail,
     pub sub_details: BTreeMap<String, Detail>,
+    /// Fresh listing and census facts for reuse of an idle observation.
+    pub idle_snapshot: Option<String>,
+    /// The comment count, read only by the listing's optional projection.
+    pub listed_comments: Option<u64>,
 }
 
 /// An issue's title and when it last changed, where read.
@@ -312,6 +334,7 @@ impl EpicFacts {
         };
         let mut priorities = BTreeMap::new();
         let mut sub_details = BTreeMap::new();
+        let mut boards_complete = true;
         for sub in nodes {
             let at = issue_ref(sub)?;
             let child = IssueRef {
@@ -322,12 +345,9 @@ impl EpicFacts {
             sub_details.insert(name.clone(), Detail::from_node(sub));
             // A sub-issue whose boards were not all read shows no Priority,
             // as one the board does not show to the bot.
-            if let Ok(BoardFields {
-                priority: Some(priority),
-                ..
-            }) = board_fields(sub, board)
-            {
-                priorities.insert(name, priority);
+            match board_fields(sub, board) {
+                Ok(fields) => priorities.extend(fields.priority.map(|p| (name, p))),
+                Err(_) => boards_complete = false,
             }
             match sub["state"].as_str() {
                 Some("OPEN") => census.sub_issues.push(child),
@@ -335,6 +355,22 @@ impl EpicFacts {
                 _ => bail!("sub-issue {child} has no state"),
             }
         }
+        let detail = Detail::from_node(node);
+        // The plain listing has no activity facts, so a pass can record an
+        // observation without the optional projection; only reuse needs them.
+        let idle_snapshot = (boards_complete && labels_complete).then(|| {
+            let inputs = json!([
+                labels,
+                priority,
+                status,
+                why,
+                node["body"],
+                epic_apply::fingerprint_pairs(&census),
+                priorities
+            ]);
+            format!("{:x}", Sha256::digest(inputs.to_string()))
+        });
+        let listed_comments = node["comments"]["totalCount"].as_u64();
         Ok(Self {
             issue,
             labels,
@@ -345,8 +381,10 @@ impl EpicFacts {
             body: text(node, "/body").to_owned(),
             census,
             priorities,
-            detail: Detail::from_node(node),
+            detail,
             sub_details,
+            idle_snapshot,
+            listed_comments,
         })
     }
 }
@@ -1161,17 +1199,12 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         busy: Option<&String>,
         reuse: Option<&Comment>,
     ) {
-        let hours = (self.config.epics.as_ref()).map_or(0, |e| e.held_plan_hours);
-        if hours == 0 || self.held_epic.is_some() || busy.is_some() {
+        if self.held_epic.is_some() || busy.is_some() {
             return;
         }
-        let writers = self.writers();
-        let request = newest_request(comments, &writers).map(|c| c.changed);
-        let plan = plan::newest_fenced(comments, &writers, EPIC_PLAN_FENCE).ok();
-        let Some(last) = request.max(plan.map(|c| c.changed)) else {
+        let Some((last, hours)) = self.held_plan_timer(comments) else {
             return;
         };
-        let hours = i64::try_from(hours).unwrap_or(i64::MAX);
         if self.now - last < time::Duration::hours(hours) {
             return;
         }
@@ -1189,6 +1222,18 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             changed: false,
             held: true,
         });
+    }
+
+    fn held_plan_timer(&self, comments: &[Comment]) -> Option<(OffsetDateTime, i64)> {
+        let hours = self.config.epics.as_ref()?.held_plan_hours;
+        if hours == 0 {
+            return None;
+        }
+        let writers = self.writers();
+        let request = newest_request(comments, &writers).map(|c| c.changed);
+        let plan = plan::newest_fenced(comments, &writers, EPIC_PLAN_FENCE).ok();
+        let last = request.max(plan.map(|c| c.changed))?;
+        Some((last, i64::try_from(hours).unwrap_or(i64::MAX)))
     }
 
     /// Plans [`Waited`]'s epic now, where stage 4 would leave `free` slots
@@ -1443,10 +1488,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         git_ref: &str,
         turn: &mut Turn,
     ) -> Result<()> {
-        // Stage 2 read it already, for `authored` ([`Self::authored_named`]).
+        // Early discovery can hit stage 2's floor without exhausting stage 3.
+        // Retry it here with the same plain listing.
         let listed = match self.epic_listing.take() {
+            Some(Err(error)) if error.is::<ShareSpent>() && self.config.change_sweep_hours > 0 => {
+                self.open_epics(repository, None, false)?
+            }
             Some(listed) => listed?,
-            None => self.open_epics(repository, None)?,
+            None => self.open_epics(repository, None, self.epic_metadata_useful(repository))?,
         };
         let open = listed.len();
         if self.config.epic_focus() {
@@ -1579,6 +1628,17 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 ));
                 break;
             }
+            if let Some(snapshot) = self.epic_idle_snapshot(facts, slots.as_ref())
+                && let Some(changes) = &mut self.changes
+                && let Some(idle) = changes.reusable_epic(facts, &snapshot, self.now)
+            {
+                changes.remember_idle(&facts.issue, idle);
+                self.line(format!(
+                    "epic {}: unchanged since last checked; comments not reread",
+                    facts.issue.display()
+                ));
+                continue;
+            }
             self.caused(format!("epic {}", facts.issue.display()), |s| {
                 s.epic(facts, project.as_ref(), slots.as_ref(), &target, turn);
             });
@@ -1593,13 +1653,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     /// name, for stage 2 to follow first ([`authored`]): the stage 3 listing
     /// read now, ahead of stage 2, and kept for stage 3, which reads it no
     /// more, so it costs no request more; its requests count to stage 3 all
-    /// the same. Whether an epic is live is kept too ([`Self::live`]). None
-    /// where the listing fails, which stage 3 then reports.
+    /// the same. Whether an epic is live is kept too ([`Self::live`]). Stage 3
+    /// retries if stage 2 ran out of share, and reports other failures.
     pub(super) fn authored_named(&mut self) -> Option<Vec<String>> {
         let repository = &self.config.epics.as_ref()?.repository;
         let bounds = self.client.bounds;
         let (stage, left) = (bounds.stage.replace(Stage::Epics), bounds.left.get());
-        let listed = self.open_epics(repository, None);
+        // The plain listing, so stage 2's share never pays for the projection.
+        let listed = self.open_epics(repository, None, false);
         let mut live = Vec::new();
         if let Ok(listed) = &listed {
             for facts in listed.iter().flatten() {
@@ -1638,21 +1699,51 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         named
     }
 
+    /// Keep discovery plain under a GraphQL point budget (`requestShare`) or
+    /// a configured focus. The latter needs liveness reads as well as the
+    /// listing and census before scheduling can distinguish refused from unread.
+    fn epic_metadata_useful(&self, repository: &str) -> bool {
+        self.config.request_share.is_none()
+            && self.config.focus().is_none()
+            && self
+                .changes
+                .as_ref()
+                .is_some_and(|changes| changes.epic_metadata_useful(repository))
+    }
+
     /// The open epics of `repository`, each read whole or why not; the
     /// sub-issues only of the epic `only` (`OWNER/REPO#N`, lower case) where
     /// it is given, the others' left empty.
-    fn open_epics(&self, repository: &str, only: Option<&str>) -> Result<Listing> {
+    fn open_epics(
+        &self,
+        repository: &str,
+        only: Option<&str>,
+        mut metadata: bool,
+    ) -> Result<Listing> {
         let (owner, name) = repository.split_once('/').context("epics repository")?;
         let board = self.config.github_board();
         let field = board.map_or("Priority", |b| b.priority_field.as_str());
         let mut cursor = Value::Null;
         let mut out = Vec::new();
+        metadata &= self.client.bounds.available() >= PROJECTION_REQUESTS;
         for _ in 0..EPIC_PAGES {
-            let data = self.client.graphql(
-                &focused(EPICS_QUERY, self.config.epic_focus()),
-                json!({"owner": owner, "name": name, "label": EPIC_LABEL, "field": field,
-                    "first": EPICS_PER_PAGE, "cursor": cursor}),
-            )?;
+            let variables = json!({"owner": owner, "name": name, "label": EPIC_LABEL, "field": field,
+                    "first": EPICS_PER_PAGE, "cursor": cursor});
+            let read = |metadata| {
+                self.client.graphql(
+                    &listing_query(self.config.epic_focus(), metadata),
+                    variables.clone(),
+                )
+            };
+            let data = match read(metadata) {
+                Err(error) if metadata && !budget_spent(&error) && !error.is::<RateLimited>() => {
+                    // The optional projection must not stop ordinary epic discovery.
+                    // Try the plain query once, and use it for the remaining pages.
+                    metadata = false;
+                    read(false)?
+                }
+                result => result?,
+            };
             let connection = data
                 .pointer("/repository/issues")
                 .filter(|c| c.is_object())
@@ -1693,10 +1784,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 None => bail!("epics have no pageInfo"),
             }
         }
-        bail!(
-            "{repository} has more than {} open epics",
-            EPIC_PAGES * EPICS_PER_PAGE
-        )
+        bail!("{repository} has more than {OPEN_EPIC_LIMIT} open epics")
     }
 
     /// The sub-issues of the epic `issue`, open and closed, a page of
@@ -1798,6 +1886,27 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             priority: facts.priority.clone(),
             why: facts.why.clone(),
         }
+    }
+
+    fn epic_idle_snapshot(
+        &self,
+        facts: &EpicFacts,
+        slots: Option<&(BTreeSet<u64>, Slots)>,
+    ) -> Option<String> {
+        if self.changes.is_none()
+            || slots?.1.busy.contains_key(&key(&facts.issue))
+            || self.config.direction.is_some() && self.direction_hash().is_none()
+        {
+            return None;
+        }
+        let snapshot = facts.idle_snapshot.as_ref()?;
+        Some(format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "epics/idle/v1\0{snapshot}\0{:?}",
+                self.direction_hash()
+            ))
+        ))
     }
 
     /// The trusted epic-apply configuration: the pass's writers, its work
@@ -1905,6 +2014,33 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             Next::Idle(why) => {
                 self.line(format!("epic {name}: {why}"));
                 self.keep_held(facts, &comments, busy, reuse);
+                let count = comments.len() as u64;
+                if facts.listed_comments.is_none_or(|listed| listed == count)
+                    && facts.detail.updated.is_none_or(|at| at <= self.now)
+                    && comments.iter().all(|c| c.changed <= self.now)
+                    && let Some(snapshot) = self.epic_idle_snapshot(facts, slots)
+                {
+                    // The held-board timer can make an otherwise idle epic
+                    // eligible without any forge change.
+                    let hours = i64::try_from(self.config.change_sweep_hours).unwrap_or_default();
+                    let full = self.now + time::Duration::hours(hours);
+                    let recheck = self
+                        .held_plan_timer(&comments)
+                        .map_or(full, |(last, hours)| {
+                            full.min(last + time::Duration::hours(hours))
+                        });
+                    if let Some(changes) = &mut self.changes {
+                        changes.remember_idle(
+                            &facts.issue,
+                            changed::IdleEpic {
+                                snapshot,
+                                comments: count,
+                                observed: self.now.unix_timestamp(),
+                                recheck_at: recheck.unix_timestamp(),
+                            },
+                        );
+                    }
+                }
             }
             Next::Said(why) => self.line(format!("epic {name}: {why}")),
             Next::Hold(hold) => self.epic_held(facts, hold),
@@ -2558,7 +2694,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     /// hold.
     fn changed_since(&self, facts: &EpicFacts) -> Result<Option<String>> {
         let at = key(&facts.issue);
-        let listed = self.open_epics(&facts.issue.repository, Some(&at))?;
+        let listed = self.open_epics(&facts.issue.repository, Some(&at), false)?;
         let fresh = listed.into_iter().find_map(|f| match f {
             Ok(fresh) if key(&fresh.issue) == at => Some(Ok(fresh)),
             Err((issue, error)) if key(&issue) == at => Some(Err(error)),
