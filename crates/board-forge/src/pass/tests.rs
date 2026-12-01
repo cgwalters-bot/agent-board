@@ -6251,6 +6251,8 @@ pub(super) struct Forge {
     /// The issues updated at [`SESSION_CHANGED`], after a session read
     /// them at [`SESSION_READ`], which a batch's apply skips.
     changed: Vec<u64>,
+    /// The number of children of a session batch's attachment target.
+    session_sub_issue_count: usize,
 }
 
 /// When a session read each issue it acts on, as [`batch_actions`] says.
@@ -6301,6 +6303,7 @@ impl Forge {
             chain_reads: RefCell::new(Vec::new()),
             pulls: vec![],
             changed: vec![],
+            session_sub_issue_count: 0,
         }
     }
 
@@ -6667,6 +6670,12 @@ impl Transport for Forge {
             return Ok(
                 json!({"repository": {"issue": {"id": format!("I_{}", variables["number"])}}}),
             );
+        }
+        if query == crate::session_apply::ATTACH_PARENT_QUERY {
+            return Ok(json!({"repository": {"issue": {
+                "id": format!("I_{}", variables["number"]),
+                "subIssues": {"totalCount": self.session_sub_issue_count}
+            }}}));
         }
         if query == crate::session_apply::IDENTITY_QUERY {
             let number = variables["number"].as_u64().unwrap();
@@ -30911,6 +30920,32 @@ fn sessions_skip_an_action_whose_issue_changed_since_the_session_read_it() {
         "{lines:#?}"
     );
     assert_eq!(session_writes(&forge).len(), written.len());
+}
+
+#[test]
+fn sessions_skip_attachment_to_a_full_epic() {
+    let mut settings = session_settings();
+    settings["sessions"]["apply"] = json!(true);
+    let mut forge = session_forge(None);
+    forge.session_sub_issue_count = crate::epic::SUB_ISSUE_LIMIT;
+    anchor_plan(
+        &mut forge.replay,
+        "session",
+        "cgwalters-bot",
+        Some("2026-10-23T06:00:00Z"),
+    );
+    anchor_batch(&mut forge.replay, "cgwalters-bot", None, batch_actions());
+
+    let report = apply(&forge, &config(settings));
+    assert_eq!(report.failures, 0, "{:#?}", report.lines);
+    let skipped = "Skipped action 4 (attach_to_epic) on cgwalters-forge/agent-board#703: cgwalters-forge/tracker#1356 is at GitHub's 100-sub-issue limit";
+    assert!(report.lines.iter().any(|l| l.contains(skipped)));
+    let written = session_writes(&forge);
+    assert!(!written.iter().any(|w| w == "GRAPHQL addSubIssue"));
+    assert!(written.iter().any(|w| w.ends_with("/issues/830/comments")));
+    let receipts = forge.comments_on("cgwalters-forge/agent-board", 40);
+    assert!(receipts[0].starts_with("Applied [this session batch]"));
+    assert!(receipts[0].contains(&format!("- {skipped}\n")));
 }
 
 /// `repo`'s comments since review starts are reserved for, `comments`, as

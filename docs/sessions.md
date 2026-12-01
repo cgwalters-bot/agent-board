@@ -313,6 +313,12 @@ once:
    write, since the apply's own writes to an issue move its `updatedAt`
    on; an edit landing in the seconds between that read and the write
    is not caught, so the guard narrows the race rather than closing it.
+   An attachment to an epic already at GitHub's 100-sub-issue limit is
+   also skipped on the receipt; later actions still run. The pass reads
+   the total (including closed children) with the epic's node ID and
+   counts links it makes in the same batch against the remaining room.
+   This adds no requests and does not prevent another writer from taking
+   a slot after the read.
    Then it makes each action's writes in the batch's order and
    updates the receipt with what was confirmed. A batch with a receipt is never
    applied again: later passes say `session OWNER/REPO: batch ID was

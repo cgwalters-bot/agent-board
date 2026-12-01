@@ -12,8 +12,8 @@
 //! since the session read it (its `updated_at` is not the action's) is
 //! skipped, with the reason on the receipt, rather than written from the
 //! session's stale view (agent-board#849).
-use crate::epic::IssueRef;
-use crate::epic_apply::{link, node_id, set_option};
+use crate::epic::{IssueRef, SUB_ISSUE_LIMIT};
+use crate::epic_apply::{link, set_option};
 use crate::github::{API_ROOT, Transport};
 use crate::plan::{
     Comment, JOB_PLAN_SCHEMA, JobPlan, PLAN_FENCE, comment_id, fenced_json, has_fence,
@@ -25,7 +25,7 @@ use anyhow::{Context, Result, ensure};
 use board_core::ItemRef;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// The receipt's fence info string. Exact, so it is not a batch's.
@@ -43,6 +43,9 @@ pub const ACTION_REQUESTS: usize = 5;
 /// before writing: `issue` is null for a pull request's number or none;
 /// `updatedAt` is compared with the version each action was decided from.
 pub(crate) const IDENTITY_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { number updatedAt repository { nameWithOwner } } } }";
+
+/// Read the parent's capacity with its node ID, without listing children.
+pub(crate) const ATTACH_PARENT_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { id subIssues(first: 1) { totalCount } } } }";
 /// The requests an apply takes besides its actions and its read-back's
 /// pages: the claim, the receipt's update, the board's ids and one to
 /// spare.
@@ -145,8 +148,7 @@ pub enum Outcome {
 /// One batch action as far as its writes were confirmed. The writes are
 /// named `comment`, `patch` (a close or a new body), `priority` and
 /// `link`; a question's is `receipt`, the receipt itself. An action
-/// skipped because its issue changed since the session read it has
-/// `skipped` saying so and no writes.
+/// skipped has `skipped` saying why and no writes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Confirmed {
     /// Its 1-based position in the batch.
@@ -160,8 +162,7 @@ pub struct Confirmed {
     /// posted or the domain it asked in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Why nothing was written: the issue's `updated_at` now and as the
-    /// session read it.
+    /// Why nothing was written: the issue changed, or the epic is full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
     #[serde(default)]
@@ -360,7 +361,8 @@ pub fn planned(batch: &SessionBatch) -> (Vec<String>, usize) {
 /// batch stops it with nothing written, and updated when the apply ends.
 /// Each issue the actions name is resolved as an issue before the first
 /// write, and an action whose issue changed since the session read it is
-/// skipped, said on the receipt. Stops at the first failed request,
+/// skipped, as is an attach to a full epic. Both are said on the receipt.
+/// Stops at the first failed request,
 /// keeping the claim: a cut-short apply is a person's to inspect, never
 /// replayed. Callers serialize passes, as GitHub comments are not a lock.
 /// Returns the receipt's lines and a `Receipt:` line.
@@ -514,6 +516,28 @@ fn resolve<C: Transport>(
     Ok(versions)
 }
 
+/// The node ID and free slots of an epic. Closed children count as well.
+fn attach_parent<C: Transport>(client: &C, epic: &IssueRef) -> Result<(String, u64)> {
+    let (owner, name) = epic.repo.split_once('/').context("epic repository")?;
+    let data = client
+        .graphql(
+            ATTACH_PARENT_QUERY,
+            json!({"owner": owner, "name": name, "number": epic.number}),
+        )
+        .with_context(|| format!("reading attachment target {epic}"))?;
+    let parent = &data["repository"]["issue"];
+    let id = parent["id"]
+        .as_str()
+        .with_context(|| format!("{epic} is not an issue"))?;
+    let count = parent["subIssues"]["totalCount"]
+        .as_u64()
+        .with_context(|| format!("{epic} has no sub-issue count"))?;
+    Ok((
+        id.to_owned(),
+        (SUB_ISSUE_LIMIT as u64).saturating_sub(count),
+    ))
+}
+
 /// Each action's writes, in the batch's order, recorded as each is
 /// confirmed; the first failed request ends it. An action whose issue's
 /// `updated_at` in `versions` is not the one it was decided from is
@@ -528,6 +552,8 @@ fn execute<C: Transport + Rest>(
     confirmed: &mut Vec<Confirmed>,
 ) -> Result<()> {
     let from = format!("From [this session batch]({batch_url}).");
+    // Keep one capacity per parent and account for links made by this batch.
+    let mut parents = BTreeMap::new();
     for (index, action) in batch.actions.iter().enumerate() {
         let about = match action {
             Action::Close { .. } | Action::Rescope { .. } => None,
@@ -603,8 +629,19 @@ fn execute<C: Transport + Rest>(
                 wrote(confirmed, "priority");
             }
             Action::Attach { issue, epic, .. } => {
-                let parent = node_id(client, epic)?;
-                link(client, &parent, issue)?;
+                let (parent, room) =
+                    match parents.entry((epic.repo.to_ascii_lowercase(), epic.number)) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => entry.insert(attach_parent(client, epic)?),
+                    };
+                if *room == 0 {
+                    confirmed[at].skipped = Some(format!(
+                        "{epic} is at GitHub's {SUB_ISSUE_LIMIT}-sub-issue limit"
+                    ));
+                    continue;
+                }
+                link(client, parent, issue)?;
+                *room -= 1;
                 wrote(confirmed, "link");
             }
             Action::Plan { issue, plan, .. } => {
@@ -742,6 +779,7 @@ mod tests {
         pulls: Vec<u64>,
         /// The issues updated at [`CHANGED`], since the session read them.
         changed: Vec<u64>,
+        sub_issue_count: Option<usize>,
     }
 
     impl Forge {
@@ -758,6 +796,7 @@ mod tests {
                 login: BOT,
                 pulls: Vec::new(),
                 changed: Vec::new(),
+                sub_issue_count: Some(0),
             }
         }
 
@@ -789,6 +828,12 @@ mod tests {
                 return Ok(
                     json!({"repository": {"issue": {"id": format!("I_{}", variables["number"])}}}),
                 );
+            }
+            if query == ATTACH_PARENT_QUERY {
+                return Ok(json!({"repository": {"issue": {
+                    "id": format!("I_{}", variables["number"]),
+                    "subIssues": {"totalCount": self.sub_issue_count}
+                }}}));
             }
             if query == IDENTITY_QUERY {
                 let number = variables["number"].as_u64().unwrap();
@@ -1089,6 +1134,39 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn attachments_share_the_epics_remaining_room() {
+        let body = batch_body(json!([
+            {"type": "attach_to_epic", "issue": "example/work#5", "updated_at": READ, "epic": "example/epics#7"},
+            {"type": "attach_to_epic", "issue": "example/work#6", "updated_at": READ, "epic": "example/EPICS#7"},
+            {"type": "attach_to_epic", "issue": "example/work#8", "updated_at": READ, "epic": "example/epics#9"}
+        ]));
+        let mut forge = Forge::new(vec![node(3, BOT, None, &body)]);
+        forge.sub_issue_count = Some(SUB_ISSUE_LIMIT - 1);
+        let lines = run(&forge).unwrap();
+        assert_eq!(lines[0], "Attached example/work#5 to example/epics#7");
+        assert_eq!(
+            lines[1],
+            "Skipped action 2 (attach_to_epic) on example/work#6: example/EPICS#7 is at GitHub's 100-sub-issue limit"
+        );
+        assert_eq!(lines[2], "Attached example/work#8 to example/epics#9");
+        assert_eq!(
+            forge
+                .written()
+                .iter()
+                .filter(|w| *w == "GRAPHQL addSubIssue")
+                .count(),
+            2
+        );
+
+        // An unknown count is not evidence there is room to link.
+        let mut forge = Forge::new(vec![node(3, BOT, None, &body)]);
+        forge.sub_issue_count = None;
+        let error = run(&forge).unwrap_err();
+        assert!(format!("{error:#}").contains("example/epics#7 has no sub-issue count"));
+        assert!(!forge.written().iter().any(|w| w == "GRAPHQL addSubIssue"));
     }
 
     /// A batch naming a pull request's number, or a number that is no
