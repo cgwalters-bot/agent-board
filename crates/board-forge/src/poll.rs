@@ -18,6 +18,7 @@ use crate::{Footer, overlap};
 use anyhow::{Context, Result, bail, ensure};
 use board_core::{NEEDS_HUMAN_LABEL as LABEL, admission};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry as MapEntry};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -383,6 +384,18 @@ macro_rules! check_fields {
         ... on StatusContext { id context state targetUrl description "#, $status_age, r#"isRequired(pullRequestNumber: $number) }
       } totalCount pageInfo { hasNextPage endCursor }"#)
     };
+}
+
+/// Add the workflow run's canonical path (including its REST run ID) only
+/// for review failure attribution. Keep older recordings usable with it off.
+fn review_failure_query(query: &'static str, enabled: bool) -> Cow<'static, str> {
+    if enabled {
+        query
+            .replace("workflowRun { event", "workflowRun { resourcePath event")
+            .into()
+    } else {
+        query.into()
+    }
 }
 
 macro_rules! pull_query {
@@ -2898,23 +2911,8 @@ fn merge_queued(rules: &Value) -> Result<bool> {
         .any(|r| r["type"] == "merge_queue"))
 }
 
-fn judge_checks(
-    pull: &Value,
-    required: &[Value],
-    every: bool,
-    timeout: Option<(RedChecks, OffsetDateTime)>,
-) -> Checks {
-    // Name, URL, required flag, state, app, and whether it is the review
-    // status (a StatusContext; a check run of that name is an ordinary check).
-    type Check<'a> = (
-        &'a str,
-        Option<&'a str>,
-        bool,
-        &'a str,
-        Option<u64>,
-        bool,
-        bool,
-    );
+/// The same rollup entries are used to judge checks and attribute failures.
+fn current_check_contexts(pull: &Value) -> impl Iterator<Item = &Value> {
     let all_runs = nodes(
         pull,
         "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes",
@@ -2947,10 +2945,29 @@ fn judge_checks(
             *top = (*top).max(id);
         }
     }
-    let superseded = |c: &Value| matches!((run_key(c).and_then(|k| newest.get(&k)), id(c)), (Some(top), Some(this)) if *top > this);
-    let checks: Vec<Check<'_>> = all_runs
-        .iter()
-        .filter(|c| !superseded(c))
+    all_runs.iter().filter(move |c| {
+        !matches!((run_key(c).and_then(|k| newest.get(&k)), id(c)), (Some(top), Some(this)) if *top > this)
+    })
+}
+
+fn judge_checks(
+    pull: &Value,
+    required: &[Value],
+    every: bool,
+    timeout: Option<(RedChecks, OffsetDateTime)>,
+) -> Checks {
+    // Name, URL, required flag, state, app, and whether it is the review
+    // status (a StatusContext; a check run of that name is an ordinary check).
+    type Check<'a> = (
+        &'a str,
+        Option<&'a str>,
+        bool,
+        &'a str,
+        Option<u64>,
+        bool,
+        bool,
+    );
+    let checks: Vec<Check<'_>> = current_check_contexts(pull)
         .map(|c| {
             let flag = c["isRequired"].as_bool().unwrap_or(false);
             let expired =
@@ -3041,8 +3058,8 @@ fn judge_checks(
 }
 
 /// Whether each of the head's `failed` checks ([`judge_checks`]) is only a
-/// failed job of a `pull_request_target` run of one of `workflows`, the
-/// review job's, by the run's own workflow and event in the head's rollup:
+/// failed job of the exact `pull_request_target` review run, by its path,
+/// workflow and event in the head's rollup:
 /// a check's name, link or title is anyone's to copy. A name some other
 /// check failed under too, a status, or a check not in the rollup (such as
 /// a merge-group one or a check pending past `redChecks`) is not, and
@@ -3050,12 +3067,9 @@ fn judge_checks(
 fn review_failures_only(
     pull: &Value,
     failed: &[(String, Option<String>)],
-    workflows: &BTreeSet<u64>,
+    run_path: &str,
+    workflow: u64,
 ) -> bool {
-    let rollup = nodes(
-        pull,
-        "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes",
-    );
     let name = |c: &Value| {
         if c["__typename"] == "CheckRun" {
             text(c, "/name").to_owned()
@@ -3075,16 +3089,20 @@ fn review_failures_only(
     };
     let review = |c: &Value| {
         c["__typename"] == "CheckRun"
-            && c.pointer("/checkSuite/workflowRun/event") == Some(&json!(REVIEW_EVENT))
-            && c.pointer("/checkSuite/workflowRun/workflow/databaseId")
-                .and_then(Value::as_u64)
-                .is_some_and(|id| workflows.contains(&id))
+            && c["checkSuite"]["workflowRun"]["event"] == REVIEW_EVENT
+            && c["checkSuite"]["workflowRun"]["resourcePath"] == run_path
+            && c["checkSuite"]["workflowRun"]["workflow"]["databaseId"].as_u64() == Some(workflow)
     };
-    !failed.is_empty()
-        && failed.iter().all(|(failed, _)| {
-            let mut same = rollup.iter().filter(|c| name(c) == *failed && failing(c));
-            same.clone().next().is_some() && same.all(review)
-        })
+    if failed.is_empty() {
+        return false;
+    }
+    let rollup: Vec<_> = current_check_contexts(pull)
+        .filter(|c| failing(c))
+        .collect();
+    failed.iter().all(|(failed, _)| {
+        let mut same = rollup.iter().copied().filter(|c| name(c) == *failed);
+        same.clone().next().is_some() && same.all(review)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -8122,19 +8140,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some((runs, whole)) = self.review_head_runs(repo, pull)? else {
             return Ok(None);
         };
-        let workflows: BTreeSet<u64> = runs
-            .iter()
-            .filter(|r| reviews_head(pull, r, self.config))
-            .filter_map(|r| r["workflow_id"].as_u64())
-            .collect();
-        if !review_failures_only(pull, &checks.failed, &workflows) {
+        let Some(run) = runs.first().filter(|r| reviews_head(pull, r, self.config)) else {
+            return Ok(None);
+        };
+        let (Some(id), Some(workflow)) = (run["id"].as_u64(), run["workflow_id"].as_u64()) else {
+            return Ok(None);
+        };
+        let repository = text(run, "/repository/full_name");
+        let path = format!("/{repository}/actions/runs/{id}");
+        if !review_failures_only(pull, &checks.failed, &path, workflow) {
             return Ok(None);
         }
-        if let Some(run) = runs.first()
-            && reviews_head(pull, run, self.config)
-            && run["status"] != "completed"
-        {
-            let id = run["id"].as_u64().context("review run has no id")?;
+        if run["status"] != "completed" {
             let why = format!(
                 "the review job's run https://github.com/{repo}/actions/runs/{id}{REVIEWS_THE_HEAD}"
             );
@@ -9534,12 +9551,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             };
             let after = after.to_owned();
             self.spend()?;
+            let query = if self.config.policy.red_checks.is_some() {
+                TIMED_CHECKS_QUERY
+            } else {
+                CHECKS_QUERY
+            };
             let data = self.graphql.graphql(
-                if self.config.policy.red_checks.is_some() {
-                    TIMED_CHECKS_QUERY
-                } else {
-                    CHECKS_QUERY
-                },
+                &review_failure_query(query, self.config.policy.review_failure_reruns),
                 json!({"owner": owner, "name": name, "number": number, "after": after}),
             )?;
             let commit = data
@@ -9857,7 +9875,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             (true, true, true) => TIMED_STACK_DRAFT_ORIGIN_QUERY,
         };
         let data = self.graphql.graphql(
-            query,
+            &review_failure_query(query, self.config.policy.review_failure_reruns),
             json!({"owner": owner, "name": name, "number": number}),
         )?;
         let mut pull = data
@@ -16520,6 +16538,7 @@ mod tests {
         check_pages_head: Option<String>,
         check_pages_total: Option<u64>,
         check_page_reads: RefCell<usize>,
+        run_path_reads: RefCell<Vec<bool>>,
         /// The pull requests from a stacked pull request's base branch, as
         /// `LOWER_QUERY` gives them, and the branches it was asked for.
         lower: Vec<Value>,
@@ -16697,7 +16716,17 @@ mod tests {
                     "nodes": self.queue, "pageInfo": {"hasNextPage": !whole},
                 }}}}));
             }
+            let run_path = query.contains("workflowRun { resourcePath event");
+            let normal_query;
+            let query = if run_path {
+                normal_query =
+                    query.replace("workflowRun { resourcePath event", "workflowRun { event");
+                normal_query.as_str()
+            } else {
+                query
+            };
             if matches!(query, CHECKS_QUERY | TIMED_CHECKS_QUERY) {
+                self.run_path_reads.borrow_mut().push(run_path);
                 let after = variables["after"].as_str().unwrap();
                 let index: usize = after.strip_prefix('p').unwrap().parse().unwrap();
                 let number = variables["number"].as_u64().unwrap();
@@ -16771,6 +16800,7 @@ mod tests {
                 stack || draft_origin || matches!(query, PULL_QUERY | TIMED_PULL_QUERY),
                 "{query}"
             );
+            self.run_path_reads.borrow_mut().push(run_path);
             let number = variables["number"].as_u64().unwrap();
             let mut pull = self.pulls[&number].clone();
             if *self.labelled.borrow() {
@@ -22599,31 +22629,33 @@ mod tests {
     #[test]
     fn a_failed_review_run_alone_is_re_run_not_fixed() {
         const WORKFLOW: u64 = 383_169_988;
+        const RUN: u64 = 46_688_030_191;
         let head = text(&fixture("pull-470"), "/headRefOid").to_owned();
         let runs = format!(
             "repos/{REPO}/actions/workflows/review.yml/runs?head_sha={head}&event=pull_request_target&per_page={REVIEW_RUN_READS}"
         );
-        let rerun = format!("POST repos/{REPO}/actions/runs/77/rerun-failed-jobs");
+        let rerun = format!("POST repos/{REPO}/actions/runs/{RUN}/rerun-failed-jobs");
         let labelled = vec![
             format!("POST repos/{REPO}/labels"),
             format!("POST repos/{REPO}/issues/470/labels"),
             format!("POST repos/{REPO}/issues/470/comments"),
         ];
-        let review_suite = |workflow: u64, event: &str| {
+        let review_suite = |workflow: u64, event: &str, path: Option<String>| {
             json!({"app": {"databaseId": 15368},
-                "workflowRun": {"event": event, "workflow": {"databaseId": workflow}}})
+                "workflowRun": {"event": event, "resourcePath": path, "workflow": {"databaseId": workflow}}})
         };
+        let review_path = || Some(format!("/{REPO}/actions/runs/{RUN}"));
         let failed = |suite: Value| json!({"conclusion": "FAILURE", "checkSuite": suite});
         let review_failed =
-            json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT))});
+            json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT, review_path()))});
         let fix = "fix";
         let rerun_step = "review rerun";
         let short_head = short(&head);
         let again = format!(
-            "{REPO}#470 {short_head} needs-human: the review job's run https://github.com/{REPO}/actions/runs/77 ended (failure) again after a rerun"
+            "{REPO}#470 {short_head} needs-human: the review job's run https://github.com/{REPO}/actions/runs/{RUN} ended (failure) again after a rerun"
         );
         let running = format!(
-            "{REPO}#470 {short_head} wait: the review job's run https://github.com/{REPO}/actions/runs/77{REVIEWS_THE_HEAD}"
+            "{REPO}#470 {short_head} wait: the review job's run https://github.com/{REPO}/actions/runs/{RUN}{REVIEWS_THE_HEAD}"
         );
         // Name, whether enabled, the rollup's changed checks, the listed
         // run's changed fields (null: none listed), the pull request's other
@@ -22633,17 +22665,33 @@ mod tests {
         #[rustfmt::skip]
         let cases: Vec<Case> = vec![
             ("a review-only failure is re-run", true, review_failed.clone(), json!({}), json!({}), rerun_step.into(), vec![rerun.clone()]),
+            ("a review-only failure on the next page is re-run", true, review_failed.clone(), json!({}), json!({"paged": true}), rerun_step.into(), vec![rerun.clone()]),
             ("off by default it takes a fix round", false, review_failed.clone(), json!({}), json!({}), fix.into(), vec![]),
             ("branch CI that failed too takes a fix round", true,
-                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT)), "rust": failed(review_suite(7, "pull_request"))}),
+                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT, review_path())), "rust": failed(review_suite(7, "pull_request", None))}),
                 json!({}), json!({}), fix.into(), vec![]),
-            ("ordinary CI alone takes a fix round", true, json!({"rust": failed(review_suite(7, "pull_request"))}), json!({}), json!({}), fix.into(), vec![]),
+            ("ordinary CI alone takes a fix round", true, json!({"rust": failed(review_suite(7, "pull_request", None))}), json!({}), json!({}), fix.into(), vec![]),
             ("another workflow's check of the same name is not the review's", true,
-                json!({"policy / policy": failed(review_suite(7, REVIEW_EVENT))}), json!({}), json!({}), fix.into(), vec![]),
+                json!({"policy / policy": failed(review_suite(7, REVIEW_EVENT, review_path()))}), json!({}), json!({}), fix.into(), vec![]),
             ("nor is the workflow's run on another event", true,
-                json!({"policy / policy": failed(review_suite(WORKFLOW, "pull_request"))}), json!({}), json!({}), fix.into(), vec![]),
+                json!({"policy / policy": failed(review_suite(WORKFLOW, "pull_request", review_path()))}), json!({}), json!({}), fix.into(), vec![]),
             ("nor a check with no workflow run", true,
                 json!({"policy / policy": failed(json!({"app": {"databaseId": 15368}}))}), json!({}), json!({}), fix.into(), vec![]),
+            ("a check with no run ID cannot bind by workflow alone", true,
+                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT, None))}), json!({}), json!({}), fix.into(), vec![]),
+            ("an older listed review run does not bind the newest", true, review_failed.clone(),
+                json!({"newer": {"status": "completed"}}), json!({}), fix.into(), vec![]),
+            ("an older review failure does not wait on a different run", true, review_failed.clone(),
+                json!({"newer": {"status": "in_progress", "conclusion": null}}), json!({}), fix.into(), vec![]),
+            ("a superseded failure does not block rerunning the newest run", true,
+                json!({"policy / policy": {"databaseId": 2, "conclusion": "FAILURE",
+                    "checkSuite": review_suite(WORKFLOW, REVIEW_EVENT, Some(format!("/{REPO}/actions/runs/{}", RUN + 1)))}}),
+                json!({"newer": {}}), json!({"older_check": true}), rerun_step.into(),
+                vec![format!("POST repos/{REPO}/actions/runs/{}/rerun-failed-jobs", RUN + 1)]),
+            ("failures split between runs do not bind the newest", true,
+                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT, review_path())),
+                    "policy / activate": failed(review_suite(WORKFLOW, REVIEW_EVENT, Some(format!("/{REPO}/actions/runs/{}", RUN + 1))))}),
+                json!({"newer": {}}), json!({}), fix.into(), vec![]),
             ("a listed run of another head binds nothing", true, review_failed.clone(),
                 json!({"head_sha": "f".repeat(40)}), json!({}), fix.into(), vec![]),
             ("a listed run without its workflow binds nothing", true, review_failed.clone(),
@@ -22659,7 +22707,7 @@ mod tests {
             ("an operator-approved head keeps its fix round", true, review_failed.clone(), json!({}),
                 json!({"reviews": {"nodes": [review("APPROVED", user("cgwalters"), &head, "")]}}), fix.into(), vec![]),
             ("branch CI still pending keeps the fix round", true,
-                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT)), "rust": {"status": "IN_PROGRESS", "conclusion": null}}),
+                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT, review_path())), "rust": {"status": "IN_PROGRESS", "conclusion": null}}),
                 json!({}), json!({}), fix.into(), vec![]),
             // Its rounds used on an earlier head, it would stop: a rerun
             // spends none, and the stop comes after it fails again.
@@ -22685,23 +22733,72 @@ mod tests {
                 if change.get("reviews").is_none() {
                     change["reviews"] = json!({"nodes": []});
                 }
-                fake.pulls.insert(470, pull("pull-470", change));
+                let paged = change.as_object_mut().unwrap().remove("paged").is_some();
+                let older_check = change
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("older_check")
+                    .is_some();
+                let mut pull = pull("pull-470", change);
+                if older_check {
+                    let checks = pull
+                        .pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
+                        .and_then(Value::as_array_mut)
+                        .unwrap();
+                    let mut older = checks
+                        .iter()
+                        .find(|c| c["name"] == "policy / policy")
+                        .unwrap()
+                        .clone();
+                    older["databaseId"] = 1.into();
+                    older["checkSuite"] = review_suite(WORKFLOW, REVIEW_EVENT, review_path());
+                    checks.push(older);
+                }
+                if paged {
+                    let contexts = pull
+                        .pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts")
+                        .unwrap();
+                    let nodes = contexts["nodes"].as_array_mut().unwrap();
+                    for (id, check) in nodes.iter_mut().enumerate() {
+                        check["id"] = format!("check-{id}").into();
+                    }
+                    let failure = nodes
+                        .iter()
+                        .position(|check| check["name"] == "policy / policy")
+                        .unwrap();
+                    let total = nodes.len();
+                    fake.check_pages = vec![json!([nodes.remove(failure)])];
+                    contexts["totalCount"] = total.into();
+                    contexts["pageInfo"] = json!({"hasNextPage": true, "endCursor": "p1"});
+                }
+                fake.pulls.insert(470, pull);
                 let mut listed = Vec::new();
                 if let Value::Object(fields) = &run {
                     let mut fields = fields.clone();
+                    let newer = fields.remove("newer");
                     if fields.remove("refused").is_some() {
                         fake.answers.borrow_mut().insert(
-                            format!("{API_ROOT}repos/{REPO}/actions/runs/77/rerun-failed-jobs"),
+                            format!("{API_ROOT}repos/{REPO}/actions/runs/{RUN}/rerun-failed-jobs"),
                             vec![(403, json!({"message": "Unable to retry this workflow run"}))],
                         );
                     }
-                    let mut listed_run = json!({"id": 77, "path": ".github/workflows/review.yml",
+                    let mut listed_run = json!({"id": RUN, "path": ".github/workflows/review.yml",
                         "event": REVIEW_EVENT, "head_sha": head, "status": "completed",
                         "conclusion": "failure", "run_attempt": 1, "workflow_id": WORKFLOW,
                         "created_at": "2026-10-12T01:00:00Z", "updated_at": "2026-10-12T01:30:00Z",
                         "repository": {"full_name": REPO}});
                     for (key, value) in fields {
                         listed_run[key] = value;
+                    }
+                    if let Some(Value::Object(fields)) = newer {
+                        let mut newest = listed_run.clone();
+                        newest["id"] = (RUN + 1).into();
+                        newest["created_at"] = "2026-10-12T01:40:00Z".into();
+                        newest["updated_at"] = "2026-10-12T01:50:00Z".into();
+                        for (key, value) in fields {
+                            newest[key] = value;
+                        }
+                        listed.push(newest);
                     }
                     listed.push(listed_run);
                 }
@@ -22732,6 +22829,9 @@ mod tests {
                     _ => line.clone(),
                 };
                 assert!(got.starts_with(&expected), "{name} (apply {apply}): {got}");
+                let run_path_reads = fake.run_path_reads.borrow();
+                assert!(run_path_reads.len() > usize::from(paged), "{name}");
+                assert!(run_path_reads.iter().all(|&path| path == enabled), "{name}");
                 if apply && line != fix {
                     assert_eq!(written(&fake.writes), writes, "{name}");
                 }
@@ -22745,7 +22845,9 @@ mod tests {
                 }
                 if line == fix {
                     assert!(
-                        !written(&fake.writes).contains(&rerun),
+                        written(&fake.writes)
+                            .iter()
+                            .all(|write| !write.ends_with("/rerun-failed-jobs")),
                         "{name} (apply {apply})"
                     );
                 }
