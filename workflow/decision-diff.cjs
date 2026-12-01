@@ -1,8 +1,8 @@
 // The decision diff (docs/setup.md#compare-two-revisions): the recorded pass
 // previewed by two checkouts' binaries from the same configuration and
 // recording, so the only input that differs is the code. Standard library
-// only, as the review sandbox and an implement run have node, cargo and diff
-// but nothing installed from npm.
+// only, as the review sandbox and an implement run have nothing installed
+// from npm.
 //
 //   node workflow/decision-diff.cjs BASE HEAD [CONFIG [RECORDING]]
 //
@@ -10,7 +10,7 @@
 // prints both summary lines and the unified diff of the two previews. Exits 0
 // when both previews ran, whatever they decided: a head whose replay fails,
 // hangs or floods is reported with its exit status, not hidden. Exits 1 when
-// a build failed or the arguments are wrong.
+// Cargo is unavailable, a build failed or the arguments are wrong.
 const {spawnSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -18,8 +18,11 @@ const path = require('node:path');
 
 const DEFAULT_CONFIG = 'fixtures/pass/config.json';
 const DEFAULT_RECORDING = 'fixtures/pass/board-2026-10-23.json';
+const RUNNER_HOME = '/home/runner';
+const DEFAULT_PATH = '/usr/bin:/bin';
 // The offline rehearsal's caps (docs/setup.md): what the replay fixture's test expects.
 const PASS_CAPS = ['--max-dispatch', '1', '--max-writes', '3', '--max-status-changes', '5'];
+const TOOLCHAIN_PROBE_TIMEOUT_MS = 5000;
 // CI allows the rust job 20 minutes; a replay reads one file and sends nothing.
 const BUILD_TIMEOUT_MS = 20 * 60 * 1000;
 const PASS_TIMEOUT_MS = 60 * 1000;
@@ -86,9 +89,55 @@ function revision(dir) {
   return git.status === 0 ? git.stdout.trim() : 'no git revision';
 }
 
-function build(dir) {
-  const cargo = run('cargo', ['build', '--locked', '-q', '-p', 'agent-board'], {
-    cwd: dir, env: withoutTokens(process.env), timeout: BUILD_TIMEOUT_MS,
+function isExecutable(file) {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function resolveCargo(base) {
+  const env = withoutTokens(process.env);
+  const dirs = (env.PATH ?? DEFAULT_PATH).split(path.delimiter).filter(Boolean);
+  // Resolve once, before changing child working directories, so both builds
+  // use the same executable even if a PATH entry is relative. An entry that
+  // cannot start or answer `--version` does not hide a later one.
+  const candidates = dirs.map((dir) => ({command: path.resolve(dir, 'cargo'), env}));
+  if (env.CARGO_HOME) {
+    const homeCargo = path.resolve(env.CARGO_HOME, 'bin', 'cargo');
+    candidates.push({command: homeCargo, env: withCargoOnPath(env, homeCargo)});
+  }
+  // The hosted review sandbox has a different HOME than the runner image's
+  // rustup installation. Point its proxy at the toolchain, not at a new HOME.
+  const runnerCargo = path.join(RUNNER_HOME, '.cargo', 'bin', 'cargo');
+  candidates.push({
+    command: runnerCargo,
+    env: {...withCargoOnPath(env, runnerCargo), RUSTUP_HOME: path.join(RUNNER_HOME, '.rustup')},
+  });
+  const cargo = candidates.find((c) => isExecutable(c.command) && cargoResponds(c.command, c.env, base));
+  if (!cargo) fail('no Rust toolchain (Cargo must work on PATH, in CARGO_HOME, or on the hosted runner)');
+  return cargo;
+}
+
+function withCargoOnPath(env, command) {
+  // Cargo also needs to find rustc. Change only the build environment.
+  const dirs = [path.dirname(command), env.PATH ?? DEFAULT_PATH].filter(Boolean);
+  return {...env, PATH: dirs.join(path.delimiter)};
+}
+
+function cargoResponds(cargo, env, base) {
+  // Rustup selects by directory. Probe from the trusted base checkout and
+  // leave any head-specific toolchain failure to the head build diagnostic.
+  // Only Cargo is probed: it finds rustc through its own configuration.
+  const options = {cwd: base, env: {...env, RUSTUP_AUTO_INSTALL: '0'}, timeout: TOOLCHAIN_PROBE_TIMEOUT_MS};
+  return run(cargo, ['--version'], options).status === 0;
+}
+
+function build(dir, {command, env}) {
+  const cargo = run(command, ['build', '--locked', '-q', '-p', 'agent-board'], {
+    cwd: dir, env, timeout: BUILD_TIMEOUT_MS,
   });
   const diagnostics = `${cargo.stdout ?? ''}${cargo.stderr ?? ''}`;
   if (diagnostics) write(`cargo build in ${dir}:\n${cut(diagnostics, MAX_DIAGNOSTIC_BYTES)}\n`);
@@ -122,15 +171,16 @@ function report(name, {exit, summary, output}) {
 function main(args) {
   if (args.length < 2 || args.length > 4) fail('usage: node workflow/decision-diff.cjs BASE HEAD [CONFIG [RECORDING]]');
   const [base, head] = args.slice(0, 2).map((dir) => path.resolve(dir));
+  const cargo = resolveCargo(base);
   const config = path.resolve(args[2] ?? path.join(base, DEFAULT_CONFIG));
   const recording = path.resolve(args[3] ?? path.join(base, DEFAULT_RECORDING));
   // Which script ran, so a review shows it was the base's copy.
-  write(`decision diff: base ${revision(base)}, head ${revision(head)}, config ${config}, recording ${recording}, script ${fs.realpathSync(__filename)}\n`);
+  write(`decision diff: base ${revision(base)}, head ${revision(head)}, config ${config}, recording ${recording}, script ${fs.realpathSync(__filename)}, cargo ${cargo.command}\n`);
   const previews = [];
   // Each side is reported as it completes: a head that fails to build
   // still leaves the base's summary on record.
   for (const [name, dir] of [['base', base], ['head', head]]) {
-    const result = preview(build(dir), dir, config, recording);
+    const result = preview(build(dir, cargo), dir, config, recording);
     report(name, result);
     previews.push(result);
   }
