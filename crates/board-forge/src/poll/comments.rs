@@ -571,7 +571,16 @@ fn keep_waiting(
         forked.insert(key.clone());
     }
     waiting.insert(key, at.to_owned());
-    (true, "; retried each pass".into())
+    (true, "; queued for retry".into())
+}
+
+/// A larger retry may use only the unused retry share, after the ordinary PR
+/// walk and review starts have finished.
+#[derive(Clone)]
+pub(super) struct SupplementalRetry {
+    spare: usize,
+    /// Waiting key to the first slice and the estimated whole-history cost.
+    candidates: BTreeMap<String, (usize, usize)>,
 }
 
 /// An entry of [`State::intake_refused`]: `OWNER/REPO#N/ANCHOR-ID`.
@@ -644,6 +653,47 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         }
     }
 
+    /// Retry a saved thread. Return whether it still waits for a fork, and
+    /// the fewest requests its whole history takes where its slice ran out.
+    fn retry_operator_thread(
+        &mut self,
+        key: &str,
+        read_budget: usize,
+        defer_large: bool,
+        waiting: &mut BTreeMap<String, String>,
+        outcome: &mut Outcome,
+    ) -> (bool, Option<usize>) {
+        let Some((repo, number)) = key
+            .split_once('#')
+            .and_then(|(repo, n)| Some((repo, n.parse::<u64>().ok()?)))
+        else {
+            waiting.remove(key);
+            return (false, None);
+        };
+        // Keep the admission window of the saved update while a thread waits.
+        let floor = timestamp(waiting.get(key).map(String::as_str))
+            .map(|at| at - Duration::seconds(LOOKBACK_SECONDS));
+        let (result, need) = self.searched_direction(repo, number, read_budget, floor, defer_large);
+        match result {
+            Ok((done, line, fork)) => {
+                outcome.activity += 1;
+                outcome.lines.push(format!("{key} {line}"));
+                if done {
+                    waiting.remove(key);
+                }
+                (!done && fork, None)
+            }
+            Err(error) => {
+                let (done, line) = self.intake_failed(&error);
+                outcome.lines.push(format!("{key} {line}"));
+                if done {
+                    waiting.remove(key);
+                }
+                (false, need.filter(|_| !done))
+            }
+        }
+    }
+
     /// The operator's new comments in `operatorComments`, each thread's turned
     /// into one run; where the next pass's search resumes, `at` a cursor and
     /// a page of its search.
@@ -663,7 +713,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
     /// thread not done with does not hold the cursor, which would keep the
     /// search on its oldest results: it goes into `waiting`, `OWNER/REPO#N` to
     /// the time it was updated, up to [`INTAKE_WAITING_LIMIT`], each retried
-    /// at the start of every pass until it is done ([`keep_waiting`]).
+    /// at the start of a pass when its retry turn has capacity ([`keep_waiting`]).
     pub(super) fn operator_comments(
         &mut self,
         follow: &BTreeSet<&String>,
@@ -672,49 +722,36 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         outcome: &mut Outcome,
     ) -> Result<(String, [u64; SEARCHES])> {
         let intake = self.config.policy.notification_intake.is_some();
-        let retried: Vec<String> = waiting.keys().cloned().collect();
-        // Share at most half the remaining requests among *all* waiting
-        // threads. A long history must neither starve discovery nor prevent
-        // the later waiting entries from getting their turn; what one leaves
-        // unused goes to those after it. Incomplete reads fail closed; the
-        // thread remains waiting, never partially admitted.
+        let retries: Vec<String> = waiting.keys().cloned().collect();
+        // Keep equal slices in key order regardless of occupancy. In
+        // particular, discovery needs the fork waiters identified by this
+        // sweep if it fills the queue, even if the queue started below its cap.
         let discovery_reserve = self.remaining.div_ceil(2);
         self.remaining -= discovery_reserve;
-        // Those that wait for a fork: the ones that may make room.
         let mut forked = BTreeSet::new();
-        for (index, key) in retried.iter().enumerate() {
-            let retry_budget = self.remaining / (retried.len() - index);
-            let Some((repo, number)) = key
-                .split_once('#')
-                .and_then(|(repo, n)| Some((repo, n.parse::<u64>().ok()?)))
-            else {
-                waiting.remove(key);
-                continue;
-            };
-            // Retried direction keeps the admission window of its saved update,
-            // rather than expiring while a fork, read or dispatch is unavailable.
-            let floor = timestamp(waiting.get(key).map(String::as_str))
-                .map(|at| at - Duration::seconds(LOOKBACK_SECONDS));
-            let result = self.searched_direction(repo, number, retry_budget, floor);
-            match result {
-                Ok((done, line, fork)) => {
-                    outcome.activity += 1;
-                    outcome.lines.push(format!("{key} {line}"));
-                    if done {
-                        waiting.remove(key);
-                    } else if fork {
-                        forked.insert(key.clone());
-                    }
+        let mut short_slices = BTreeMap::new();
+        let mut saved_reads = 0;
+        for (index, key) in retries.iter().enumerate() {
+            let before = self.remaining;
+            let read_budget = self.remaining / (retries.len() - index);
+            match self.retry_operator_thread(key, read_budget, true, waiting, outcome) {
+                (true, _) => {
+                    forked.insert(key.clone());
                 }
-                Err(error) => {
-                    let (done, line) = self.intake_failed(&error);
-                    outcome.lines.push(format!("{key} {line}"));
-                    if done {
-                        waiting.remove(key);
-                    }
+                (false, Some(need)) => {
+                    short_slices.insert(key.clone(), (read_budget, need));
+                    // Charge this slice to the sweep as if it read until
+                    // exhausted, but keep the requests it didn't use for
+                    // discovery and, after the walk, a whole larger retry.
+                    let saved = read_budget.saturating_sub(before - self.remaining);
+                    self.remaining -= saved;
+                    saved_reads += saved;
                 }
+                (false, None) => {}
             }
         }
+        self.remaining += saved_reads;
+        let retry_spare = self.remaining;
         self.remaining += discovery_reserve;
         let lag = Duration::seconds(SEARCH_LAG_SECONDS);
         let lookback = self.now - Duration::seconds(LOOKBACK_SECONDS);
@@ -814,9 +851,8 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                     {
                         // The poll's own steps cover its followed pull requests.
                         true
-                    } else if intake && (retried.contains(&key) || listed.contains(&key)) {
-                        // Retried above, or read by the search before this
-                        // one, and still waiting where not done.
+                    } else if intake && (retries.contains(&key) || listed.contains(&key)) {
+                        // Retried above, or read by an earlier search.
                         true
                     } else if intake {
                         listed.insert(key.clone());
@@ -825,7 +861,8 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                         // listing and save the threads that need retries.
                         let listing = self.remaining.min(pages);
                         self.remaining -= listing;
-                        let found = self.searched_direction(&repo, number, self.remaining, None);
+                        let (found, _) =
+                            self.searched_direction(&repo, number, self.remaining, None, false);
                         self.remaining += listing;
                         let (done, line, fork) = match found {
                             Ok(found) => {
@@ -888,7 +925,65 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         for (index, (at, page)) in listings.into_iter().enumerate() {
             pages[index] = if at == next { page } else { 1 };
         }
-        Ok((stamp(next)?, pages))
+        let next = stamp(next)?;
+        // Discovery has first call on the unused retry budget. Save the
+        // candidates rather than spending it here: the followed PRs may
+        // still need every remaining read.
+        let spare = self.remaining.min(retry_spare);
+        short_slices.retain(|key, (read_budget, need)| {
+            spare > *read_budget && spare >= *need && waiting.contains_key(key)
+        });
+        if !short_slices.is_empty() {
+            outcome.supplemental_retry = Some(SupplementalRetry {
+                spare,
+                candidates: short_slices,
+            });
+        }
+        Ok((next, pages))
+    }
+
+    pub(super) fn finish_supplemental_retry(
+        &mut self,
+        cursors: &mut Cursors,
+        outcome: &mut Outcome,
+    ) {
+        let mut order = cursors.intake_retry_order.clone();
+        let waiting = &mut cursors.intake_waiting;
+        order.retain(|key| waiting.contains_key(key));
+        for key in waiting.keys() {
+            if !order.contains(key) {
+                order.push(key.clone());
+            }
+        }
+        if let Some(retry) = outcome.supplemental_retry.take() {
+            let spare = retry
+                .spare
+                .min(self.remaining)
+                .min(self.rest.share_left().unwrap_or(usize::MAX));
+            // Move only the actual pick. A waiter that does not fit stays
+            // ahead of the work that passed it, even across changing budgets.
+            if let Some(index) = order.iter().position(|key| {
+                retry
+                    .candidates
+                    .get(key)
+                    .is_some_and(|&(slice, need)| spare > slice && spare >= need)
+            }) {
+                let key = order.remove(index);
+                self.intaking = true;
+                if self.apply.is_some() {
+                    self.retry_operator_thread(&key, spare, false, waiting, outcome);
+                    if waiting.contains_key(&key) {
+                        order.push(key);
+                    }
+                } else {
+                    self.retry_operator_thread(&key, spare, false, &mut waiting.clone(), outcome);
+                }
+                self.intaking = false;
+            }
+        }
+        if self.apply.is_some() {
+            cursors.intake_retry_order = order;
+        }
     }
 
     /// Where the next pass resumes one search of [`Self::operator_comments`]
@@ -4985,5 +5080,32 @@ pub(super) mod tests {
             bad[field] = value;
             assert!(State::from_json(&bad).is_err(), "{field}");
         }
+    }
+
+    #[test]
+    fn search_intake_retry_order_is_disposable_on_rollback() {
+        let key = "other/place#2".to_owned();
+        let durable = State {
+            interval_seconds: MIN_INTERVAL_SECONDS,
+            operator_cursor: Some("2026-10-16T12:00:00Z".into()),
+            operator_page: Some(3),
+            intake_waiting: BTreeMap::from([(key.clone(), "2026-10-13T11:00:00Z".into())]),
+            ..State::default()
+        };
+        let state = State {
+            intake_retry_order: vec![key],
+            ..durable.clone()
+        };
+        let mut saved = state.to_json();
+        assert_eq!(State::from_json(&saved).unwrap(), state);
+        // The old reader recognizes the same top-level fields and drops
+        // response entries that fail this predicate, even in signed caches.
+        let signed = saved["response_scope"].is_string();
+        saved["responses"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|url, entry| crate::pass::cache::admissible(url, entry, signed));
+        assert_eq!(saved, durable.to_json());
+        assert_eq!(State::from_json(&saved).unwrap(), durable);
     }
 }

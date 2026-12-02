@@ -203,11 +203,19 @@ for `maintain`, which then derives its repositories again each pass. A thread
 the pass is not done with (no matching fork, a cap, any other error, including
 a 422, which GitHub also answers for a temporary spam restriction, a pending
 claim) does not hold the time cursor: it is kept in the poll state, up
-to 20 threads, and retried at the start of each pass until it is done. Waiting
+to 20 threads, and retried at the start of a pass when there is capacity. Waiting
 retries share at most half the remaining request budget, with history reads divided
-equally among the waiting threads not yet retried, so one that needs less leaves
-the rest to those after it; incomplete histories remain waiting without admitting
-partial direction, leaving requests for discovery and other retries. A newly
+equally among waiting threads not yet retried, even when the queue is nearly full.
+When an issue's comment count exceeds its slice, the retry saves that slice's
+unspent requests instead of reading a partial history.
+After discovery and the followed pull requests' walk and review starts, one
+history that ran out of room can get a larger retry from the unused retry share.
+Only an issue whose comment count says its whole history fits the remaining
+slice gets that turn; pull request review counts are not known. The first
+fitting thread in the saved order gets the turn and moves to the back. Threads
+that do not fit keep their place, and new threads join at the back. A preview
+does not advance the order.
+Incomplete histories remain waiting without admitting partial direction. A newly
 found thread may use what is left but the listing's remaining pages. Past 20,
 the one updated longest ago of those waiting for a fork is left to a person
 with a diagnostic, until that thread is updated again; where none waits for a
