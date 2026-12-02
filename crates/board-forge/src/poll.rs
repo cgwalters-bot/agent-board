@@ -2166,6 +2166,10 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+// Older readers drop this non-URL advisory entry as a disposable cache miss
+// without losing the search cursor or queued threads on rollback.
+const INTAKE_RETRY_CACHE_KEY: &str = "intake-retry-order";
+
 /// What a pass keeps for the next one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -2193,10 +2197,12 @@ pub struct State {
     pub review_page: Option<u64>,
     /// The pass's intake: searched threads whose operator direction waits
     /// for a midstream fork, `OWNER/REPO#N` to the `updated_at` it read,
-    /// retried each pass ([`comments::INTAKE_WAITING_LIMIT`]). Losing them
+    /// retried when capacity permits ([`comments::INTAKE_WAITING_LIMIT`]). Losing them
     /// loses the retry until the thread is updated again; the claims still
     /// keep a comment from being acted on twice.
     pub intake_waiting: BTreeMap<String, String>,
+    /// Waiting threads in priority order for the larger retry.
+    pub intake_retry_order: Vec<String>,
     /// The pass's intake: operator direction whose write GitHub refused for
     /// good ([`Refused::permanent`]), `OWNER/REPO#N/ANCHOR-ID`, oldest first,
     /// at most [`comments::INTAKE_REFUSED_LIMIT`]: left to a person, never
@@ -2399,6 +2405,7 @@ impl State {
             .and_then(Value::as_object)
             .into_iter()
             .flat_map(|responses| responses.iter())
+            .filter(|(key, _)| key.as_str() != INTAKE_RETRY_CACHE_KEY)
             .filter_map(|(url, entry)| {
                 if !crate::pass::cache::admissible(url, entry, signed) {
                     eprintln!("cache: invalid disposable response discarded; cold read");
@@ -2481,6 +2488,18 @@ impl State {
                 "poll state intake_waiting time for {item}"
             );
         }
+        let mut seen = BTreeSet::new();
+        let intake_retry_order = object
+            .get("responses")
+            .and_then(|responses| responses.get(INTAKE_RETRY_CACHE_KEY))
+            .and_then(Value::as_array)
+            .filter(|order| order.len() <= comments::INTAKE_WAITING_LIMIT)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|key| intake_waiting.contains_key(*key) && seen.insert(*key))
+            .map(str::to_owned)
+            .collect();
         let intake_refused: Vec<String> = match object.get("intake_refused") {
             None => Vec::new(),
             Some(refused) => serde_json::from_value(refused.clone())
@@ -2631,6 +2650,7 @@ impl State {
             intake_page,
             review_page,
             intake_waiting,
+            intake_retry_order,
             intake_refused,
             operator_direction,
             lock_refused,
@@ -2690,6 +2710,9 @@ impl State {
         }
         if !self.intake_waiting.is_empty() {
             state["intake_waiting"] = json!(self.intake_waiting);
+        }
+        if !self.intake_retry_order.is_empty() {
+            state["responses"][INTAKE_RETRY_CACHE_KEY] = json!(self.intake_retry_order);
         }
         if !self.intake_refused.is_empty() {
             state["intake_refused"] = json!(self.intake_refused);
@@ -5851,6 +5874,7 @@ pub struct Outcome {
     updated: BTreeSet<(String, String)>,
     deferred: Vec<Deferred>,
     review_intake: reviews::Intake,
+    supplemental_retry: Option<comments::SupplementalRetry>,
     // Transfer the census and its accounting together: re-reading runs cannot
     // recover slots reserved by claims whose runs are not listed yet.
     review_runs: BTreeMap<String, Option<Vec<Value>>>,
@@ -12758,6 +12782,7 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
     if !config.policy.direction_first && !direction_read {
         read_direction(&mut pass, config, &follow, &mut cursors, &mut outcome);
     }
+    pass.finish_supplemental_retry(&mut cursors, &mut outcome);
     if let Some(line) = pass.pace_line() {
         outcome.lines.push(line);
     }
@@ -12816,6 +12841,7 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
         intake_page,
         review_page,
         intake_waiting,
+        intake_retry_order,
         notify_since,
         notify_before,
     } = cursors;
@@ -12830,6 +12856,7 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
         intake_page,
         review_page,
         intake_waiting,
+        intake_retry_order,
         intake_refused: pass.intake_refused,
         operator_direction: pass.operator_direction,
         lock_refused,
@@ -12866,6 +12893,7 @@ struct Cursors {
     intake_page: Option<u64>,
     review_page: Option<u64>,
     intake_waiting: BTreeMap<String, String>,
+    intake_retry_order: Vec<String>,
     notify_since: Option<String>,
     notify_before: Option<String>,
 }
@@ -12930,6 +12958,7 @@ pub(crate) fn run_direction_capped<R: Rest, G: Transport>(
     state.intake_page = cursors.intake_page;
     state.review_page = cursors.review_page;
     state.intake_waiting = cursors.intake_waiting;
+    state.intake_retry_order = cursors.intake_retry_order;
     state.notify_since = cursors.notify_since;
     state.notify_before = cursors.notify_before;
     state.intake_refused = pass.intake_refused;
@@ -12959,6 +12988,11 @@ impl Cursors {
             intake_waiting: match intake {
                 true => std::mem::take(&mut state.intake_waiting),
                 false => BTreeMap::new(),
+            },
+            intake_retry_order: if intake {
+                std::mem::take(&mut state.intake_retry_order)
+            } else {
+                Vec::new()
             },
             notify_since: state.notify_since.take().filter(|_| notifications),
             notify_before: state.notify_before.take().filter(|_| notifications),

@@ -255,45 +255,68 @@ struct SearchedHistory {
     said: Vec<Said>,
 }
 
+/// Whether the thread is done, its diagnostic, and whether it waits for a fork.
+type SearchDirection = (bool, String, bool);
+
 impl<R: Rest, G: Transport> Pass<'_, R, G> {
     /// Search is discovery only: load the thread and its complete comments
-    /// before admitting work through the existing comment-ID claims. Also
-    /// whether its direction waits for a topic-selected midstream fork.
+    /// before admitting work through the existing comment-ID claims. Return
+    /// the result and, where the local slice ran out during the history read,
+    /// the requests the thread's counts say a whole read takes.
     pub(super) fn searched_direction(
         &mut self,
         repo: &str,
         number: u64,
         read_budget: usize,
         admission_floor: Option<OffsetDateTime>,
-    ) -> Result<(bool, String, bool)> {
-        // Bound only discovery reads, not the writes and recovery requests
-        // needed to settle a claim once a complete history admits direction.
+        defer_large: bool,
+    ) -> (Result<SearchDirection>, Option<usize>) {
+        // The history slice doesn't include the requests to settle a claim
+        // once a complete history admits direction.
         let reserve = self.remaining.saturating_sub(read_budget);
         self.remaining -= reserve;
-        let history = self.searched_history(repo, number);
+        let mut need = None;
+        let defer_above = defer_large.then_some(read_budget);
+        let history = self.searched_history(repo, number, defer_above, &mut need);
+        let slice_spent = (self.remaining == 0 && reserve > 0)
+            || defer_above
+                .zip(need)
+                .is_some_and(|(slice, need)| need > slice);
         self.remaining += reserve;
         let SearchedHistory {
             issue,
             comments,
             said,
-        } = match history? {
-            Ok(history) => history,
-            Err(left) => return Ok((true, format!("notification: left: {left}"), false)),
+        } = match history {
+            Ok(Ok(history)) => history,
+            Ok(Err(left)) => {
+                return (
+                    Ok((true, format!("notification: left: {left}"), false)),
+                    None,
+                );
+            }
+            Err(error) => {
+                let slice_spent = slice_spent && error.is::<crate::pass::ShareSpent>();
+                return (Err(error), need.filter(|_| slice_spent));
+            }
         };
         let floor =
             admission_floor.unwrap_or(self.now - Duration::seconds(comments::LOOKBACK_SECONDS));
-        let (done, line) =
-            self.notification_direction_said(repo, &issue, &comments, said, None, floor)?;
-        let waiting = !done && self.awaits_fork(repo);
-        Ok((done, line, waiting))
+        let result = self
+            .notification_direction_said(repo, &issue, &comments, said, None, floor)
+            .map(|(done, line)| (done, line, !done && self.awaits_fork(repo)));
+        (result, None)
     }
 
     /// The thread a search hit names, read whole; or why it is left: gone,
-    /// or not the one named.
+    /// or not the one named. `need` is set, once the thread is read, to the
+    /// requests the whole read takes, where GitHub counts all it pages.
     fn searched_history(
         &mut self,
         repo: &str,
         number: u64,
+        defer_above: Option<usize>,
+        need: &mut Option<usize>,
     ) -> Result<Result<SearchedHistory, String>> {
         ensure!(number > 0, "search hit has no number");
         let issue = match self.get(&format!("repos/{repo}/issues/{number}")) {
@@ -318,6 +341,26 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         let pull = issue.get("pull_request").is_some_and(|p| !p.is_null());
         if pull && self.config.policy.handed_over(repo) {
             return Ok(Err("the repository has its own PR maintainer".into()));
+        }
+        // This read and the comment pages ([`Pass::thread_comments`]'s
+        // `per_page`). A pull request's reviews and their comments are paged
+        // too, but the thread does not count them: its need is unknown.
+        const COMMENTS_PAGE: u64 = 100;
+        *need = issue["comments"].as_u64().filter(|_| !pull).map(|count| {
+            let pages = count.div_ceil(COMMENTS_PAGE).max(1);
+            usize::try_from(pages)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1)
+        });
+        // In the equal sweep, save the rest of a slice rather than paying
+        // for a partial read that cannot admit direction.
+        if let Some((slice, need)) = defer_above.zip(*need)
+            && need > slice
+        {
+            return Err(crate::pass::ShareSpent(format!(
+                "history needs about {need} reads; retry slice has {slice}"
+            ))
+            .into());
         }
         let comments = self.thread_comments(repo, number)?;
         let said = self.said(repo, number, &comments, pull, OffsetDateTime::UNIX_EPOCH)?;
@@ -2087,6 +2130,190 @@ mod tests {
         }
     }
 
+    fn supplemental_waiters(histories: &[usize]) -> (Fake, Config, State) {
+        let fake = intake_github(OTHER, false, "mention", OPERATOR);
+        let mut config = search_intake(&fake, OTHER);
+        // Without a fork, every thread remains waiting even after its whole
+        // history is read. Only the budget changes between passes.
+        config.policy.notification_intake = Some(BTreeMap::new());
+        fake.page("search", json!({"items": [], "incomplete_results": false}));
+        let mut state = State::default();
+        let issue = fake.rest.borrow()[&format!("{API_ROOT}repos/{OTHER}/issues/2")].clone();
+        for (number, &pages) in (1u64..).zip(histories) {
+            let path = format!("repos/{OTHER}/issues/{number}");
+            let mut issue = issue.clone();
+            issue["number"] = number.into();
+            issue["comments"] = (pages * 100).into();
+            fake.page(&path, issue);
+            let comments = format!("{path}/comments?per_page=100");
+            fake.page(
+                &comments,
+                json!([said(11, OPERATOR, UPDATED, "@worker please check")]),
+            );
+            paginate(&fake, &comments, pages);
+            state
+                .intake_waiting
+                .insert(format!("{OTHER}#{number}"), UPDATED.into());
+        }
+        (fake, config, state)
+    }
+
+    fn capped_intake_then_walk(
+        fake: &Fake,
+        config: &Config,
+        state: State,
+        follow: &[String],
+        share: usize,
+    ) -> Outcome {
+        let apply = || {
+            Some(Apply {
+                dispatcher: fake,
+                workflow: "dispatch.yml".into(),
+                pools: vec![],
+                git_ref: None,
+            })
+        };
+        let caps = crate::caps::Caps::default();
+        let prior = run_direction_capped(
+            fake,
+            fake,
+            config,
+            state,
+            follow,
+            apply(),
+            &caps,
+            now(),
+            share,
+            Some((Outcome::default(), POLL_REQUEST_LIMIT - share)),
+        )
+        .unwrap();
+        run_capped_after_direction(
+            fake,
+            fake,
+            config,
+            prior.0.state.clone(),
+            (follow, follow),
+            apply(),
+            Some(&caps),
+            now(),
+            Some(prior),
+            false,
+        )
+        .unwrap()
+    }
+
+    fn supplemental_discovery(fake: &Fake, pages: usize) {
+        if pages == 0 {
+            fake.page("search", json!({"items": [], "incomplete_results": false}));
+            return;
+        }
+        let mut discovered =
+            fake.rest.borrow()[&format!("{API_ROOT}repos/{OTHER}/issues/2")].clone();
+        discovered["number"] = 6.into();
+        discovered["updated_at"] = stamp(now()).unwrap().into();
+        discovered["body"] = "mentions @worker, but no operator direction".into();
+        fake.page(
+            "search",
+            json!({"items": [discovered], "incomplete_results": false}),
+        );
+        fake.page(&format!("repos/{OTHER}/issues/6"), discovered);
+        let comments = format!("repos/{OTHER}/issues/6/comments?per_page=100");
+        fake.page(&comments, json!([]));
+        paginate(fake, &comments, pages);
+    }
+
+    #[test]
+    fn search_intake_supplemental_turn_keeps_skipped_waiters_in_order() {
+        for (histories, turns) in [
+            (&[15, 21, 1, 1][..], [(0, 1), (67, 1), (0, 2)]),
+            // On narrow passes only #3 fits. Its turn must not push #2
+            // behind #1, which already had a wide pass's turn.
+            (&[21, 21, 15, 1, 1][..], [(0, 1), (67, 3), (0, 2)]),
+        ] {
+            let (fake, config, mut state) = supplemental_waiters(histories);
+            for (discovery_pages, expected) in turns {
+                supplemental_discovery(&fake, discovery_pages);
+                let next = capped_intake_then_walk(&fake, &config, state, &[], 100);
+                assert_eq!(next.errors, 0, "{:?}", next.lines);
+                assert_eq!(
+                    next.state.intake_waiting.len(),
+                    histories.len(),
+                    "{:?}",
+                    next.lines
+                );
+                for number in 1..=histories.len() {
+                    let prefix = format!("{OTHER}#{number} ");
+                    let reads = next
+                        .lines
+                        .iter()
+                        .filter(|line| line.starts_with(&prefix))
+                        .count();
+                    assert_eq!(
+                        reads,
+                        1 + usize::from(number == expected),
+                        "discovery pages={discovery_pages}: {:?}",
+                        next.lines
+                    );
+                }
+                state = State::from_json(&next.state.to_json()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn search_intake_supplemental_turn_leaves_reads_for_the_followed_pr_walk() {
+        let (fake, config, state) = supplemental_waiters(&[15, 50, 1, 1]);
+        supplemental_discovery(&fake, 49);
+        let followed = ["upstream/followed".to_owned()];
+        fake.page("repos/upstream/followed/events?per_page=100", json!([]));
+        fake.page(
+            "repos/upstream/followed/pulls?state=open&per_page=100",
+            json!([]),
+        );
+        // Baseline intake leaves enough for the walk to start, but an early
+        // 16-read retry would take it below the walk's entry margin.
+        let next = capped_intake_then_walk(&fake, &config, state, &followed, 100);
+        assert_eq!(next.errors, 0, "{:?}", next.lines);
+        let log = fake.log.borrow();
+        let walk = log
+            .iter()
+            .position(|line| line.contains("/followed/pulls?state=open"));
+        let retry = log
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.ends_with(&format!("repos/{OTHER}/issues/1")))
+            .nth(1)
+            .map(|(index, _)| index);
+        assert!(
+            matches!((walk, retry), (Some(walk), Some(retry)) if walk < retry),
+            "{:?}",
+            next.lines
+        );
+    }
+
+    #[test]
+    fn search_intake_supplemental_turn_saves_reads_for_two_oversized_slices() {
+        let (fake, config, mut state) = supplemental_waiters(&[29, 29]);
+        // Each 30-read history exceeds its equal slice of the retry budget.
+        // The first sweep still leaves room to reread one whole history.
+        for number in [1, 2] {
+            let next = capped_intake_then_walk(&fake, &config, state, &[], 100);
+            let completed = format!("{OTHER}#{number} notification: waiting for a matching");
+            assert!(
+                next.lines.iter().any(|line| line.starts_with(&completed)),
+                "{:?}",
+                next.lines
+            );
+            assert_eq!(next.state.intake_waiting.len(), 2);
+            assert_eq!(
+                next.state.intake_retry_order.last(),
+                Some(&format!("{OTHER}#{number}"))
+            );
+            assert!(next.state.operator_cursor.is_some());
+            state = State::from_json(&next.state.to_json()).unwrap();
+        }
+    }
+
     #[test]
     fn search_intake_gives_a_waiting_history_the_shares_others_leave() {
         let fake = intake_github(OTHER, false, "mention", OPERATOR);
@@ -2108,6 +2335,222 @@ mod tests {
         assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
         assert!(outcome.state.intake_waiting.is_empty());
         assert_eq!(dispatches(&fake).len(), 1);
+    }
+
+    #[test]
+    fn search_intake_gives_a_supplemental_slice_only_to_a_history_that_fits() {
+        let fake = intake_github(OTHER, false, "mention", OPERATOR);
+        let config = search_intake(&fake, OTHER);
+        let mut issue = fake.rest.borrow()[&format!("{API_ROOT}repos/{OTHER}/issues/2")].clone();
+        issue["comments"] = 9000.into();
+        fake.page(&format!("repos/{OTHER}/issues/2"), issue.clone());
+        issue["number"] = 1.into();
+        issue["comments"] = 40000.into();
+        fake.page(&format!("repos/{OTHER}/issues/1"), issue);
+        // Two cheap fork waiters leave unused retry capacity. Neither long
+        // history fits its equal slice; only #2 fits the supplemental slice,
+        // and #1, which would not finish, is not read again.
+        paginate(
+            &fake,
+            &format!("repos/{OTHER}/issues/1/comments?per_page=100"),
+            400,
+        );
+        fake.page(
+            &format!("repos/{OTHER}/issues/1/comments?per_page=100"),
+            json!([]),
+        );
+        paginate(
+            &fake,
+            &format!("repos/{OTHER}/issues/2/comments?per_page=100"),
+            90,
+        );
+        let blocked = format!("{OTHER}#1");
+        let question = format!("{OTHER}#2");
+        let mut fork_waiters = Vec::new();
+        for number in [3, 4] {
+            let mut issue =
+                fake.rest.borrow()[&format!("{API_ROOT}repos/{OTHER}/issues/2")].clone();
+            issue["number"] = number.into();
+            issue["repository_url"] = format!("{API_ROOT}repos/{PEER_REPO}").into();
+            fake.page(&format!("repos/{PEER_REPO}/issues/{number}"), issue);
+            fake.page(
+                &format!("repos/{PEER_REPO}/issues/{number}/comments?per_page=100"),
+                json!([said(11, OPERATOR, UPDATED, "@worker please check")]),
+            );
+            fork_waiters.push((format!("{PEER_REPO}#{number}"), UPDATED.into()));
+        }
+        let state = State {
+            intake_waiting: [
+                (blocked.clone(), UPDATED.into()),
+                (question.clone(), UPDATED.into()),
+            ]
+            .into_iter()
+            .chain(fork_waiters)
+            .collect(),
+            ..State::default()
+        };
+        let retried = |outcome: &Outcome, key: &str| {
+            let prefix = format!("{key} ");
+            outcome
+                .lines
+                .iter()
+                .filter(|l| l.starts_with(&prefix))
+                .count()
+        };
+        let first = pass(&fake, &config, state, true);
+        assert_retried(&first);
+        assert_eq!(first.state.intake_waiting.len(), 3, "{:?}", first.lines);
+        assert!(first.state.intake_waiting.contains_key(&blocked));
+        assert!(!first.state.intake_waiting.contains_key(&question));
+        assert_eq!(retried(&first, &blocked), 1, "{:?}", first.lines);
+        assert!(first.state.operator_cursor.is_some());
+        assert_eq!(dispatches(&fake).len(), 1, "{:?}", first.lines);
+
+        let saved = State::from_json(&first.state.to_json()).unwrap();
+        let next = pass(&fake, &config, saved, true);
+        assert_retried(&next);
+        assert!(next.state.intake_waiting.contains_key(&blocked));
+        assert_eq!(retried(&next, &blocked), 1, "{:?}", next.lines);
+        assert_eq!(dispatches(&fake).len(), 1, "{:?}", next.lines);
+    }
+
+    #[test]
+    fn search_intake_full_queue_keeps_room_to_identify_fork_waiters() {
+        let fake = intake_github(OTHER, false, "mention", OPERATOR);
+        let mut config = search_intake(&fake, OTHER);
+        config.policy.notification_intake = Some(BTreeMap::new());
+        let issue = fake.rest.borrow()[&format!("{API_ROOT}repos/{OTHER}/issues/2")].clone();
+        let mut state = State::default();
+        for number in (1..=comments::INTAKE_WAITING_LIMIT + 1).filter(|&n| n != 2) {
+            let mut issue = issue.clone();
+            issue["number"] = number.into();
+            fake.page(&format!("repos/{OTHER}/issues/{number}"), issue);
+            let path = format!("repos/{OTHER}/issues/{number}/comments?per_page=100");
+            fake.page(
+                &path,
+                json!([said(11, OPERATOR, UPDATED, "@worker please check")]),
+            );
+            // The full queue must leave enough for #10's complete read
+            // so its slot can be reclaimed during discovery.
+            paginate(&fake, &path, if number == 10 { 5 } else { 50 });
+            state
+                .intake_waiting
+                .insert(format!("{OTHER}#{number}"), UPDATED.into());
+        }
+        let outcome = pass(&fake, &config, state, true);
+        assert_retried(&outcome);
+        assert_eq!(
+            outcome.state.intake_waiting.len(),
+            comments::INTAKE_WAITING_LIMIT
+        );
+        assert!(
+            outcome
+                .state
+                .intake_waiting
+                .contains_key(&format!("{OTHER}#2")),
+            "{:?}",
+            outcome.lines
+        );
+        assert!(
+            !outcome
+                .state
+                .intake_waiting
+                .contains_key(&format!("{OTHER}#10"))
+        );
+        assert_eq!(
+            outcome.state.operator_cursor.as_deref(),
+            Some("2026-10-16T12:00:00Z")
+        );
+        assert!(dispatches(&fake).is_empty());
+    }
+
+    #[test]
+    fn search_intake_keeps_retry_progress_when_discovery_fills_the_queue() {
+        for fork_waiter in [false, true] {
+            let fake = intake_github(OTHER, false, "mention", OPERATOR);
+            let mut config = search_intake(&fake, OTHER);
+            config.policy.notification_intake = Some(BTreeMap::new());
+            let issue = fake.rest.borrow()[&format!("{API_ROOT}repos/{OTHER}/issues/2")].clone();
+            let mut state = State {
+                interval_seconds: MIN_INTERVAL_SECONDS,
+                ..State::default()
+            };
+            let mut hits = Vec::new();
+            for number in 1..=21 {
+                let mut issue = issue.clone();
+                issue["number"] = number.into();
+                issue["updated_at"] = UPDATED.into();
+                fake.page(&format!("repos/{OTHER}/issues/{number}"), issue.clone());
+                let path = format!("repos/{OTHER}/issues/{number}/comments?per_page=100");
+                if matches!(number, 2 | 21) {
+                    hits.push(issue);
+                    fake.page(
+                        &path,
+                        json!([said(11, OPERATOR, UPDATED, "@worker please check")]),
+                    );
+                } else {
+                    state
+                        .intake_waiting
+                        .insert(format!("{OTHER}#{number}"), UPDATED.into());
+                    fake.page(
+                        &path,
+                        if number == 17 && fork_waiter {
+                            json!([said(11, OPERATOR, UPDATED, "@worker please check")])
+                        } else {
+                            json!([])
+                        },
+                    );
+                    // The ninth waiter takes three reads; the others spend
+                    // their slices without completing their histories.
+                    paginate(&fake, &path, if number == 17 { 2 } else { 50 });
+                }
+            }
+            fake.page(
+                "search",
+                json!({"items": hits, "incomplete_results": false}),
+            );
+            let run = |state: State| {
+                let (outcome, spent) = run_direction_capped(
+                    &fake,
+                    &fake,
+                    &config,
+                    State::from_json(&state.to_json()).unwrap(),
+                    &[],
+                    Some(Apply {
+                        dispatcher: &fake,
+                        workflow: "dispatch.yml".into(),
+                        pools: vec![],
+                        git_ref: None,
+                    }),
+                    &crate::caps::Caps::default(),
+                    now(),
+                    99,
+                    None,
+                )
+                .unwrap();
+                assert!(spent <= 99);
+                outcome
+            };
+            let first = run(state);
+            assert_retried(&first);
+            let waiting = &first.state.intake_waiting;
+            assert_eq!(waiting.len(), comments::INTAKE_WAITING_LIMIT);
+            assert!(
+                !waiting.contains_key(&format!("{OTHER}#17")),
+                "{:?}",
+                first.lines
+            );
+            assert!(waiting.contains_key(&format!("{OTHER}#2")));
+            assert!(waiting.contains_key(&format!("{OTHER}#21")));
+            assert_eq!(
+                first.state.operator_cursor.as_deref(),
+                Some("2026-10-16T12:00:00Z")
+            );
+            let saved_waiting = waiting.clone();
+            let next = run(first.state);
+            assert_eq!(next.state.intake_waiting, saved_waiting);
+            assert!(dispatches(&fake).is_empty());
+        }
     }
 
     #[test]
