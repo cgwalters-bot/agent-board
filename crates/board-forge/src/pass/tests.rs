@@ -3170,7 +3170,10 @@ fn replay_idle_board_starts_work() {
     expected.extend(not_live.iter().map(String::as_str));
     // No epic is planned, so stage 4 has every slot.
     expected.extend(STARTED);
-    expected.push("schedule: claude under pace; would start cgwalters-forge/tracker#446, cgwalters-forge/tracker#459, cgwalters-forge/tracker#533, cgwalters-forge/agent-board#40, cgwalters-forge/agent-board#44, cgwalters-forge/tracker#540");
+    expected.push(concat!(
+        "schedule: claude under pace; would start cgwalters-forge/tracker#446, cgwalters-forge/tracker#459, cgwalters-forge/tracker#533, cgwalters-forge/agent-board#40, cgwalters-forge/agent-board#44, cgwalters-forge/tracker#540",
+        "; scan stopped: no WIP slot left; 270 candidate(s) deferred, first deferred cgwalters-forge/agent-board#46",
+    ));
     // No promote section: stage 4b is off. The recording's whole-board read
     // is an empty board: the Status stage has its own recording.
     expected.push("promote: off");
@@ -4228,6 +4231,15 @@ fn scheduling_starts_the_best_candidate_before_reading_more_parents() {
         assert_eq!(report.failures, 0, "{:#?}", report.lines);
         assert_eq!(forge.dispatches(), ["cgwalters-forge/tracker#459"]);
         assert!(
+            report.lines.iter().any(|line| {
+                line.starts_with("schedule: claude under pace; started cgwalters-forge/tracker#459; scan stopped: no WIP slot left; ")
+                    && line.contains(" candidate(s) deferred, first deferred cgwalters-forge/tracker#446; discovery request budget: ")
+                    && line.matches(" candidate(s) deferred, first deferred ").count() == 2
+            }),
+            "{:#?}",
+            report.lines
+        );
+        assert!(
             report.lines.iter().any(|l| l
                 == &format!(
                     "budget: holding back {} requests for a start and its candidate reads",
@@ -4619,10 +4631,10 @@ fn scheduling_outcomes_name_early_wip_and_dispatch_cap() {
     snapshot["pools"]["openai"]["used_percent"] = 1.into();
     set_usage(&mut replay, &snapshot);
     for (wip, why) in [
-        (2, "2 of 2 runs active; 0 candidate(s) unread"),
+        (2, "2 of 2 runs active; 0 candidate(s) deferred"),
         (
             3,
-            "a start was held by a dispatch or write cap; 1 candidate(s) unread, first deferred cgwalters-forge/tracker#459",
+            "a start was held by a dispatch or write cap; scan stopped: no WIP slot left; 1 candidate(s) deferred, first deferred cgwalters-forge/tracker#459",
         ),
     ] {
         let cfg = config(json!({"wip": wip}));
@@ -19187,7 +19199,7 @@ fn apply_defers_the_rest_when_its_budget_runs_out() {
             .filter(|l| l.starts_with("schedule: claude under pace;"))
             .collect();
         let expected = if started == 0 {
-            "schedule: claude under pace; no start: budget: 105 requests left, only what a start may take (109); 9 candidate(s) unread, first deferred cgwalters-forge/tracker#446".into()
+            "schedule: claude under pace; no start: budget: 105 requests left, only what a start may take (109); 9 candidate(s) deferred, first deferred cgwalters-forge/tracker#446".into()
         } else {
             format!(
                 "schedule: claude under pace; started {}",
@@ -19201,8 +19213,8 @@ fn apply_defers_the_rest_when_its_budget_runs_out() {
             assert_eq!(**outcome, expected);
         } else {
             assert!(
-                outcome.starts_with(&format!("{expected}; "))
-                    && outcome.contains(" candidate(s) unread, first deferred "),
+                outcome.starts_with(&format!("{expected}; scan stopped: budget: "))
+                    && outcome.contains(" candidate(s) deferred, first deferred "),
                 "{outcome}"
             );
         }
@@ -21865,9 +21877,9 @@ fn implement_takes_the_paced_pool() {
         assert_eq!(sent["inputs"]["pool"], expected);
         let account = mix::account(expected).unwrap_or(expected);
         assert!(
-            report.lines.contains(&format!(
-                "schedule: {account} under pace; started cgwalters-forge/tracker#446"
-            )),
+            report.lines.iter().any(|line| line.starts_with(&format!(
+                "schedule: {account} under pace; started cgwalters-forge/tracker#446; scan stopped: no WIP slot left; 8 candidate(s) deferred, first deferred cgwalters-forge/tracker#459"
+            ))),
             "{:#?}",
             report.lines
         );
