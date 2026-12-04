@@ -10153,9 +10153,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// fork (`own`): its default branch has no [`OWNER_BRANCHES`] naming it.
     /// A read that fails is said too, as [`Self::shared_head`] says its own.
     /// The decoder is looser than apply's, which can only let a round start
-    /// that apply then refuses.
-    fn owner_branches(&mut self, head: &str, own: bool) -> RoundScope {
-        if own {
+    /// that apply then refuses. The fix bounds file the caller runs the pull
+    /// request (`pull`, its repository and head branch) with can accept
+    /// `head` instead, unread, as apply reads that file's `own-branch-repos`
+    /// first (agent-board#1305).
+    fn owner_branches(&mut self, head: &str, own: bool, pull: (&str, &str)) -> RoundScope {
+        if own
+            || self
+                .config
+                .policy
+                .fix_bounds
+                .accepts_own_branches(pull, head)
+        {
             return RoundScope::Allowed;
         }
         // The name goes into a path: GitHub's, but checked as any other is.
@@ -10260,7 +10269,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             } else {
                 repo
             };
-            let scope = self.owner_branches(head, own);
+            let scope = self.owner_branches(head, own, (repo, text(pull, "/headRefName")));
             if !matches!(scope, RoundScope::Allowed) {
                 return scope;
             }
@@ -13123,7 +13132,8 @@ pub(crate) fn planned_fix_control<R: Rest, G: Transport>(
         } else {
             repo
         };
-        if let Some(why) = pass.owner_branches(head, own).refusal() {
+        let fix = (repo, text(pull, "/headRefName"));
+        if let Some(why) = pass.owner_branches(head, own, fix).refusal() {
             return Err(why);
         }
     }
@@ -23421,6 +23431,12 @@ mod tests {
                 "repos = [\"{repos}\"]\n[github.outputs.push_to_pull_request_branch]\nbranches = [\"dispatch/**\", \"bot/**\"]\nown_author = \"{login}\"\n"
             )
         };
+        // With agentic-job#5300's acceptance of `accepted`'s own branches.
+        let own_branches = |repos: &str, accepted: &str| {
+            format!(
+                "repos = [\"{repos}\"]\n[github.outputs]\nown-branch-repos = [\"{accepted}\"]\npush_to_pull_request_branch = {{ branches = [\"bot/**\"] }}\n"
+            )
+        };
         // A `headOwners` fork of the repository, in the owner's account.
         const FORK: &str = "cgwalters-forge/agentic-job-midstream";
         let contents = |head: &str| format!("{API_ROOT}repos/{head}/contents/{OWNER_BRANCHES}");
@@ -23653,6 +23669,43 @@ mod tests {
             (
                 "a head in another's fork is read under that fork's name",
                 json!({"contexts": {"review": {"state": "FAILURE"}}, "ownerBranches": true, "own": true,
+                    "isCrossRepository": true, "headRepository": {"nameWithOwner": FORK}, "accepts": null}),
+                none.clone(),
+                vec![],
+                vec![],
+                &refused_fork,
+                vec![],
+                0,
+            ),
+            // The admitting bounds file's `own-branch-repos` accepts without
+            // the file, which would otherwise be unread here (agent-board#1305).
+            (
+                "an owner the admitting bounds accept starts a fix run without the file",
+                json!({"contexts": {"review": {"state": "FAILURE"}}, "ownerBranches": true, "own": true,
+                    "headRefName": "bot/x", "bounds": own_branches(REPO, "CGWalters-Forge/*")}),
+                none.clone(),
+                vec![],
+                vec![(200, json!({"workflow_run_id": 1234}))],
+                "fix: review requested changes -> https://github.com/cgwalters-forge/tracker/actions/runs/1234",
+                vec![comment.clone(), patch(99), patch(99)],
+                1,
+            ),
+            (
+                "another file's acceptance is not the admitting file's",
+                json!({"contexts": {"review": {"state": "FAILURE"}}, "ownerBranches": true, "own": true,
+                    "headRefName": "bot/x", "accepts": null,
+                    "bounds": [bounds(REPO), own_branches("cgwalters-forge/other", REPO)]}),
+                none.clone(),
+                vec![],
+                vec![],
+                &refused_base,
+                vec![],
+                0,
+            ),
+            (
+                "a repository the bounds accept is not its forks' acceptance",
+                json!({"contexts": {"review": {"state": "FAILURE"}}, "ownerBranches": true, "own": true,
+                    "headRefName": "bot/x", "bounds": own_branches(REPO, REPO),
                     "isCrossRepository": true, "headRepository": {"nameWithOwner": FORK}, "accepts": null}),
                 none.clone(),
                 vec![],

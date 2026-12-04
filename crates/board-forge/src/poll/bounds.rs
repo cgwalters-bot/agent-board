@@ -5,10 +5,11 @@
 //! boundary; this only saves the run it would refuse. The flag repeats, one
 //! file per bounds the caller dispatches with, read as a [`FixBoundsSet`].
 //!
-//! Only the top-level `repos` and `outputs.push_to_pull_request_branch`'s
-//! `branches` and `own_author`, under `[github]` since agentic-job v0.6.5,
-//! are read; every other key is agentic-job's. A glob is evaluated only in
-//! the forms below, and any other is refused rather than guessed at.
+//! Only the top-level `repos`, `outputs.push_to_pull_request_branch`'s
+//! `branches` and `own_author`, and `outputs.own-branch-repos`, `outputs`
+//! under `[github]` since agentic-job v0.6.5, are read; every other key is
+//! agentic-job's. A glob is evaluated only in the forms below, and any other
+//! is refused rather than guessed at.
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
@@ -41,6 +42,15 @@ const BRANCHES: Field = Field {
     fold: false,
 };
 
+/// Head repositories whose own branches apply pushes to without their
+/// default branch's acceptance file (agentic-job#5300, agent-board#1305),
+/// in the forms `repos` takes. Optional: absent accepts none by this file.
+/// Apply reads it again, with any organization bounds, and stays the check.
+const OWN_BRANCH_REPOS: Field = Field {
+    what: "outputs.own-branch-repos",
+    ..REPOS
+};
+
 /// The login whose own pull requests a fix may push to in a repository
 /// `repos` does not list (agentic-job#3164), as agentic-job's policy step
 /// admits them; `branches` still applies.
@@ -55,6 +65,7 @@ pub struct FixBounds {
     repos: Vec<String>,
     branches: Vec<String>,
     own_author: Option<String>,
+    own_branch_repos: Vec<String>,
 }
 
 impl FixBounds {
@@ -68,11 +79,25 @@ impl FixBounds {
     pub fn parse(text: &str) -> Result<Self> {
         let value: toml::Value = toml::from_str(text).context("decode TOML")?;
         // agentic-job v0.6.5 moved `outputs` under the forge's section.
-        let push = value
+        let outputs = value
             .get("github")
             .and_then(|g| g.get("outputs"))
-            .or_else(|| value.get("outputs"))
-            .and_then(|o| o.get("push_to_pull_request_branch"));
+            .or_else(|| value.get("outputs"));
+        let push = outputs.and_then(|o| o.get("push_to_pull_request_branch"));
+        // Unlike `repos`, a glob in another form is only left out: the pass
+        // then reads the head's acceptance file as without the key.
+        let own_branch_repos = match outputs.and_then(|o| o.get("own-branch-repos")) {
+            None => Vec::new(),
+            Some(list) => list
+                .as_array()
+                .filter(|l| l.iter().all(toml::Value::is_str))
+                .with_context(|| format!("{} is not an array of strings", OWN_BRANCH_REPOS.what))?
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .filter(|p| evaluated(&OWN_BRANCH_REPOS, p))
+                .map(str::to_owned)
+                .collect(),
+        };
         let own_author = match push.and_then(|p| p.get("own_author")) {
             None => None,
             Some(login) => {
@@ -87,6 +112,7 @@ impl FixBounds {
             repos: patterns(&REPOS, value.get("repos"))?,
             branches: patterns(&BRANCHES, push.and_then(|p| p.get("branches")))?,
             own_author,
+            own_branch_repos,
         })
     }
 
@@ -138,6 +164,19 @@ impl FixBoundsSet {
         self.files.iter().any(|f| f.admits_repo(repo))
     }
 
+    /// Whether a file whose `repos` lists `repo`, and whose `branches` admit
+    /// its pull request's head `branch`, also accepts pushes to the branches
+    /// of its head repository `head` by [`OWN_BRANCH_REPOS`]. The caller
+    /// picks the run's file by its target's repository, so neither another
+    /// file's acceptance nor one admitting by [`OWN_AUTHOR`] alone counts.
+    pub fn accepts_own_branches(&self, (repo, branch): (&str, &str), head: &str) -> bool {
+        self.files.iter().any(|f| {
+            f.admits_repo(repo)
+                && admits(&BRANCHES, &f.branches, branch)
+                && admits(&OWN_BRANCH_REPOS, &f.own_branch_repos, head)
+        })
+    }
+
     /// Why a fix run on `repo`'s pull request by `author` from `branch` is
     /// outside every file's bounds: its repository where no file admits it
     /// (by `repos`, or by `own_author` for the author's own pull request),
@@ -167,15 +206,20 @@ fn patterns(field: &Field, value: Option<&toml::Value>) -> Result<Vec<String>> {
             let pattern = v
                 .as_str()
                 .with_context(|| format!("{what} is not an array of strings"))?;
-            let stem = pattern.strip_suffix(field.wildcard).unwrap_or(pattern);
             ensure!(
-                !stem.is_empty() && !stem.contains(GLOB_CHARS),
+                evaluated(field, pattern),
                 "{what}: {pattern:?} is not an exact name or NAME{}, the only glob read",
                 field.wildcard
             );
             Ok(pattern.to_owned())
         })
         .collect()
+}
+
+/// Whether [`matches`] evaluates `pattern` exactly in `field`.
+fn evaluated(field: &Field, pattern: &str) -> bool {
+    let stem = pattern.strip_suffix(field.wildcard).unwrap_or(pattern);
+    !stem.is_empty() && !stem.contains(GLOB_CHARS)
 }
 
 fn admits(field: &Field, patterns: &[String], name: &str) -> bool {
@@ -406,6 +450,78 @@ push_to_pull_request_branch = { max = 1, branches = ["bot/**"] }
         assert!(!new.admits_pull("p/q", "someone", "dispatch/x"));
     }
 
+    /// tracker's midstream-fix.toml accepts its organization's own branches
+    /// (agentic-job#5300); only a file whose `repos` and `branches` admit the
+    /// pull request counts, as both of tracker's files set `own_author`.
+    #[test]
+    fn own_branch_repos_table() {
+        let with = |file: &str, accepted: &str| {
+            file.replace("[outputs]", "[github.outputs]").replace(
+                "[github.outputs]\n",
+                &format!("[github.outputs]\nown-branch-repos = {accepted}\n"),
+            )
+        };
+        let own = format!("replacement_max_commits = 5, own_author = \"{BOT}\"");
+        let tracker = TRACKER.replace("replacement_max_commits = 5", &own);
+        let accepting = with(
+            &MIDSTREAM.replace(
+                "[\"bot/**\"] }",
+                &format!("[\"bot/**\"], own_author = \"{BOT}\" }}"),
+            ),
+            r#"["cgwalters-forge/*", "bootc-dev/bootc", "*/bootc", "cgwalters-forge/b*"]"#,
+        );
+        let legacy = MIDSTREAM.replace("[outputs]\n", "[outputs]\nown-branch-repos = [\"o/*\"]\n");
+        let accepting = accepting.as_str();
+        let pull = ("cgwalters-forge/bootc", "bot/x");
+        // The bounds files, the pull request, its head repository, and
+        // whether its own branches are accepted.
+        for (files, pull, head, want) in [
+            (&[accepting][..], pull, "cgwalters-forge/bootc", true),
+            (&[accepting], pull, "CGWalters-Forge/Bootc", true),
+            (&[accepting], pull, "bootc-dev/bootc", true),
+            (&[accepting], pull, "bootc-dev/bootc-x", false),
+            (&[accepting], pull, "cgwalters-forge", false),
+            // Apply's other glob forms are left out, not guessed at.
+            (&[accepting], pull, "someone/bootc", false),
+            (&[legacy.as_str()], pull, "o/r", true),
+            (&[MIDSTREAM], pull, "cgwalters-forge/bootc", false),
+            (&[], pull, "cgwalters-forge/bootc", false),
+            (
+                &[accepting],
+                ("cgwalters-forge/bootc", "dispatch/x"),
+                "cgwalters-forge/bootc",
+                false,
+            ),
+            // The accepting file admits the bot's pull request elsewhere
+            // only by `own_author`, and another file by `repos`: the caller
+            // dispatches that run with the other, which accepts nothing.
+            (
+                &[accepting, tracker.as_str()],
+                ("cgwalters-forge/tracker", "bot/x"),
+                "cgwalters-forge/tracker",
+                false,
+            ),
+            (
+                &[accepting, tracker.as_str()],
+                ("bootc-dev/bootc", "bot/x"),
+                "cgwalters-forge/bootc",
+                false,
+            ),
+            (
+                &[tracker.as_str(), accepting],
+                pull,
+                "cgwalters-forge/bootc",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                set(files).accepts_own_branches(pull, head),
+                want,
+                "{files:?} {pull:?} {head}"
+            );
+        }
+    }
+
     #[test]
     fn parse_failures() {
         let branches = |list: &str| {
@@ -473,6 +589,16 @@ push_to_pull_request_branch = { max = 1, branches = ["bot/**"] }
                 "an own_author list",
                 "repos = [\"a/b\"]\n[outputs.push_to_pull_request_branch]\nbranches = [\"x\"]\nown_author = [\"bot\"]".to_owned(),
                 "outputs.push_to_pull_request_branch.own_author is not a login",
+            ),
+            (
+                "own-branch-repos not an array",
+                "repos = [\"a/b\"]\n[outputs]\nown-branch-repos = \"a/*\"\npush_to_pull_request_branch = { branches = [] }".to_owned(),
+                "outputs.own-branch-repos is not an array of strings",
+            ),
+            (
+                "own-branch-repos of numbers",
+                "repos = [\"a/b\"]\n[outputs]\nown-branch-repos = [\"a/*\", 1]\npush_to_pull_request_branch = { branches = [] }".to_owned(),
+                "outputs.own-branch-repos is not an array of strings",
             ),
             ("not TOML", "repos = [".to_owned(), "decode TOML"),
         ] {

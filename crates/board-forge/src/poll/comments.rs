@@ -1886,11 +1886,13 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             self.authored.insert((repo.to_ascii_lowercase(), number));
         }
         // As on a followed pull request: the policy step would refuse the run.
-        if let Some(why) = self.config.policy.fix_bounds.refusal(
-            repo,
-            text(&pull, "/user/login"),
-            text(&pull, "/head/ref"),
-        ) {
+        let branch = text(&pull, "/head/ref");
+        if let Some(why) =
+            self.config
+                .policy
+                .fix_bounds
+                .refusal(repo, text(&pull, "/user/login"), branch)
+        {
             return Ok((true, format!("{LEFT_TO_OPERATOR}{why}")));
         }
         // And where apply would refuse to push to its head, as apply reads it.
@@ -1898,7 +1900,10 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             let from = &pull["head"]["repo"];
             let owner = text(from, "/owner/login");
             let own = from["fork"] == true && owner.eq_ignore_ascii_case(&self.config.bot);
-            if let Some(why) = self.owner_branches(text(from, "/full_name"), own).refusal() {
+            if let Some(why) = self
+                .owner_branches(text(from, "/full_name"), own, (repo, branch))
+                .refusal()
+            {
                 return Ok((true, format!("{LEFT_TO_OPERATOR}{why}")));
             }
         }
@@ -3507,6 +3512,13 @@ pub(super) mod tests {
                 ),
                 false,
             ),
+            // Or the bounds' `own-branch-repos` accept it, the file unread
+            // (agent-board#1305).
+            (
+                "inside the bounds' own branches",
+                "fix round 2 -> https://github.com/upstream/tracker/actions/runs/1234",
+                false,
+            ),
         ] {
             let fake = github();
             let mut config = config();
@@ -3550,20 +3562,33 @@ pub(super) mod tests {
                         json!({"status": "completed"}),
                     );
                 }
-                "inside apply's owner branches" | "outside apply's owner branches" => {
+                "inside apply's owner branches"
+                | "outside apply's owner branches"
+                | "inside the bounds' own branches" => {
                     config.policy.owner_branches = true;
                     fake.rest.borrow_mut().get_mut(&pull).unwrap()["head"] = json!({
                         "sha": "abcdef0123456789", "ref": "dispatch/x",
                         "repo": {"full_name": "upstream/app", "fork": false, "owner": {"login": "upstream"}}});
                     let named = match case {
                         "inside apply's owner branches" => "Upstream/App",
-                        _ => "upstream/tracker",
+                        "outside apply's owner branches" => "upstream/tracker",
+                        _ => {
+                            config.policy.fix_bounds = FixBoundsSet::new(vec![
+                                FixBounds::parse(
+                                    "repos = [\"upstream/app\"]\n[github.outputs]\nown-branch-repos = [\"Upstream/*\"]\npush_to_pull_request_branch = { branches = [\"dispatch/**\"] }\n",
+                                )
+                                .unwrap(),
+                            ]);
+                            ""
+                        }
                     };
-                    fake.page(
-                        &format!("repos/upstream/app/contents/{OWNER_BRANCHES}"),
-                        json!({"type": "file", "encoding": "base64", "size": named.len(),
-                            "content": crate::supervise::tests::base64(named)}),
-                    );
+                    if !named.is_empty() {
+                        fake.page(
+                            &format!("repos/upstream/app/contents/{OWNER_BRANCHES}"),
+                            json!({"type": "file", "encoding": "base64", "size": named.len(),
+                                "content": crate::supervise::tests::base64(named)}),
+                        );
+                    }
                     fake.page(
                         &format!("repos/{DISPATCH}/actions/runs/5"),
                         json!({"status": "completed"}),
