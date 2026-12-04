@@ -298,6 +298,7 @@ const REVIEWS_THE_HEAD: &str = " reviews the head";
 /// The skips of a pull request already on its way to a merge.
 const QUEUED: &str = "already queued";
 const AUTO_MERGE: &str = "auto-merge already on";
+const AUTO_MERGE_QUEUE_REQUIRED: &str = "auto-merge recovery requires a merge queue on the base";
 /// Why a head the review job withheld its approval of ([`WITHHELD`]) waits.
 const WITHHELD_WAIT: &str =
     "the review withheld its approval of the head; it needs a human approval";
@@ -667,6 +668,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     // The pass's `pr` keys of [`PrOptions`].
     "maintainers",
     "queueOnlyRepository",
+    "recoverAutoMergeQueue",
     "checkReruns",
     "unstall",
     "directionFirst",
@@ -816,6 +818,9 @@ pub struct PollPolicy {
     /// One repository whose admission must use the merge queue, never a direct
     /// merge fallback when the branch rules change. Absent by default.
     pub queue_only_repository: Option<String>,
+    /// Enqueue clean, approved own-space PRs that GitHub auto-merge left out.
+    /// Off by default; uses the ordinary merge admission and pass caps.
+    pub recover_auto_merge_queue: bool,
     /// The pass's `pr.headOwners`: the owners of the head repositories the bot may push
     /// to, besides its own fork, where a pull request it opened is its own
     /// ([`is_harness`]): such as an organization whose forks hold its
@@ -1309,7 +1314,7 @@ pub const OPERATOR_PATHS_LIMIT: usize = 50;
 /// too, read by the same code into the same [`PollPolicy`] fields, so that
 /// one `pr` block gives one policy either way. Each is a [`POLL_OPTIONS`]
 /// entry; the field docs are [`PollPolicy`]'s.
-#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrOptions {
     #[serde(default)]
@@ -1322,6 +1327,8 @@ pub struct PrOptions {
     pub stack_recovery: bool,
     #[serde(default)]
     pub queue_only_repository: Option<String>,
+    #[serde(default)]
+    pub recover_auto_merge_queue: bool,
     #[serde(default)]
     pub hold_missing_data: bool,
     #[serde(default)]
@@ -1381,6 +1388,54 @@ pub struct PrOptions {
     pub hold_recurring_blockers: bool,
     #[serde(default)]
     pub wait_prior_fix: bool,
+}
+
+// holds/v1 hashes the pass config's Debug representation. Preserve the
+// disabled policy's legacy scope, as with publication-only settings.
+impl std::fmt::Debug for PrOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut options = f.debug_struct("PrOptions");
+        options
+            .field("stalled_head_reports", &self.stalled_head_reports)
+            .field("maintainers", &self.maintainers)
+            .field("agent_recovery", &self.agent_recovery)
+            .field("stack_recovery", &self.stack_recovery)
+            .field("queue_only_repository", &self.queue_only_repository)
+            .field("hold_missing_data", &self.hold_missing_data)
+            .field("stop_reasons", &self.stop_reasons)
+            .field("review_failure_reruns", &self.review_failure_reruns)
+            .field("hold_dependencies", &self.hold_dependencies)
+            .field("supervisor_holds", &self.supervisor_holds)
+            .field("action_first", &self.action_first)
+            .field("red_checks", &self.red_checks)
+            .field("review_turn", &self.review_turn)
+            .field("quiet_waits", &self.quiet_waits)
+            .field("check_reruns", &self.check_reruns)
+            .field("unstall", &self.unstall)
+            .field("direction_first", &self.direction_first)
+            .field("operator_review_fixes", &self.operator_review_fixes)
+            .field("owner_branches", &self.owner_branches)
+            .field("own_space_only", &self.own_space_only)
+            .field("fold_rounds", &self.fold_rounds)
+            .field("review_pools", &self.review_pools)
+            .field(
+                "review_dispatch_repositories",
+                &self.review_dispatch_repositories,
+            )
+            .field("draft_review_repositories", &self.draft_review_repositories)
+            .field("ready_first_party_drafts", &self.ready_first_party_drafts)
+            .field("head_owners", &self.head_owners)
+            .field("no_merge", &self.no_merge)
+            .field("operator_paths", &self.operator_paths)
+            .field("stale_days", &self.stale_days)
+            .field("fix_rounds", &self.fix_rounds)
+            .field("hold_recurring_blockers", &self.hold_recurring_blockers)
+            .field("wait_prior_fix", &self.wait_prior_fix);
+        if self.recover_auto_merge_queue {
+            options.field("recover_auto_merge_queue", &true);
+        }
+        options.finish()
+    }
 }
 
 fn maintainer_names<'de, D: serde::Deserializer<'de>>(
@@ -1552,6 +1607,7 @@ impl PrOptions {
             maintainers,
             agent_recovery,
             queue_only_repository,
+            recover_auto_merge_queue,
             hold_missing_data,
             stop_reasons,
             review_failure_reruns,
@@ -1587,6 +1643,7 @@ impl PrOptions {
             .map(|r| r.to_ascii_lowercase())
             .collect();
         policy.queue_only_repository = queue_only_repository;
+        policy.recover_auto_merge_queue = recover_auto_merge_queue;
         policy.agent_recovery = agent_recovery;
         policy.hold_dependencies = hold_dependencies;
         policy.hold_missing_data = hold_missing_data;
@@ -1706,6 +1763,7 @@ impl PollPolicy {
             open_pr_cap_exempt: BTreeSet::new(),
             overlap_recovery_hours: None,
             queue_only_repository: None,
+            recover_auto_merge_queue: false,
             maintainer_report: report::Destination::from_json(get("maintainerReport")?)?,
             merge_queue,
             fixed_flakes,
@@ -5152,6 +5210,25 @@ fn started(
     step("wait", format!("{round}{RUNNING}{}", short(head))).followed(since)
 }
 
+fn recoverable_auto_merge(config: &Config, pull: &Value) -> bool {
+    config.policy.recover_auto_merge_queue
+        && config.ours(text(pull, "/baseRepository/nameWithOwner"))
+        && pull["state"] == "OPEN"
+        && pull["isDraft"] == false
+        && pull["mergeStateStatus"] == "CLEAN"
+        // A removal during this auto-merge request means GitHub did queue
+        // it. Do not turn first admission into a retry on every pass.
+        && timestamp(pull["autoMergeRequest"]["enabledAt"].as_str()).is_some_and(|enabled| {
+            pull["timelineItems"]["nodes"].as_array().is_some_and(|events| {
+                events.last().is_none_or(|event| {
+                    timestamp(event["createdAt"].as_str()).is_some_and(|removed| removed < enabled)
+                })
+            })
+        })
+        && pull.get("mergeQueueEntry").is_some_and(Value::is_null)
+        && !text(pull, "/headRefOid").is_empty()
+}
+
 /// The one step for a pull request, as poll.cjs's `decide`, except that the
 /// verdict is the review of the head rather than a status and a comment.
 /// `fix_run` is the marker's run when the marker names one for this head;
@@ -5166,8 +5243,6 @@ pub fn decide(
     outages: &Outages,
     now: OffsetDateTime,
 ) -> Decision {
-    let head = text(pull, "/headRefOid");
-    let base = text(pull, "/baseRefName");
     if labelled(pull) {
         return step("skip", format!("labelled {LABEL}"));
     }
@@ -5182,9 +5257,41 @@ pub fn decide(
         && config.ours(text(pull, "/baseRepository/nameWithOwner"))
         && matches!(text(pull, "/mergeStateStatus"), BEHIND | "DIRTY")
         && review_at_head(pull, config, review_run) == Some(Review::Approved);
-    if auto_merge && !auto_refresh {
+    let recover = recoverable_auto_merge(config, pull);
+    if auto_merge && !auto_refresh && !recover {
         return step("skip", AUTO_MERGE).followed(None);
     }
+    let mut decision = decide_followup(
+        config,
+        pull,
+        checks,
+        marker,
+        (fix_run, review_run),
+        outages,
+        now,
+    );
+    if recover {
+        // Auto-merge is already on: recover admission, not the PR itself.
+        if decision.action != "merge" {
+            return step("skip", AUTO_MERGE).followed(None);
+        }
+        decision.reason.push_str("; auto-merge has not queued it");
+    }
+    decision
+}
+
+fn decide_followup(
+    config: &Config,
+    pull: &Value,
+    checks: &Checks,
+    marker: &Marker,
+    (fix_run, review_run): (Option<&Value>, Option<&Value>),
+    outages: &Outages,
+    now: OffsetDateTime,
+) -> Decision {
+    let head = text(pull, "/headRefOid");
+    let base = text(pull, "/baseRefName");
+    let auto_merge = !pull["autoMergeRequest"].is_null();
     let partial = truncated(pull);
     if !partial.is_empty() {
         return step(
@@ -5241,7 +5348,7 @@ pub fn decide(
             .iter()
             .map(|(name, _)| format!("{before}{name}{after}")),
     );
-    if pull["mergeable"] == CONFLICTING || (auto_refresh && pull["mergeStateStatus"] == "DIRTY") {
+    if pull["mergeable"] == CONFLICTING || (auto_merge && pull["mergeStateStatus"] == "DIRTY") {
         failing.push(format!("conflicts with {base}"));
     }
     if placeholder_commits(pull) {
@@ -5641,7 +5748,7 @@ pub fn decide(
             format!("its base {base} is not the default branch {default}; merged only into that"),
         );
     }
-    if auto_refresh && pull["mergeStateStatus"] == BEHIND {
+    if auto_merge && pull["mergeStateStatus"] == BEHIND {
         return if no_merge(config, pull) {
             step(
                 "wait",
@@ -7709,7 +7816,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         entries.push((number, changed(pull)));
                     }
                     self.merged += 1;
-                    Ok(Some("added to the merge queue".into()))
+                    let done = if pull["autoMergeRequest"].is_object() {
+                        "added to the merge queue after auto-merge left it out"
+                    } else {
+                        "added to the merge queue"
+                    };
+                    Ok(Some(done.into()))
+                } else if pull["autoMergeRequest"].is_object() {
+                    Ok(Some(format!("not enqueued: {AUTO_MERGE_QUEUE_REQUIRED}")))
                 } else if queue_only(&self.config.policy, repo) {
                     Ok(Some(
                         "not merged: queueOnlyRepository requires a merge queue on the base".into(),
@@ -10970,11 +11084,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
             }
         }
-        if decision.action == "merge" && queue_only(&self.config.policy, repo) && !queued {
-            decision = step(
-                "wait",
-                "queueOnlyRepository requires a merge queue on the base",
-            );
+        if decision.action == "merge" && !queued {
+            if pull["autoMergeRequest"].is_object() {
+                decision = step("wait", AUTO_MERGE_QUEUE_REQUIRED);
+            } else if queue_only(&self.config.policy, repo) {
+                decision = step(
+                    "wait",
+                    "queueOnlyRepository requires a merge queue on the base",
+                );
+            }
         }
         // A conflict can wait for an earlier change to land. An approved,
         // clean head must be enqueued now: GitHub owns queue ordering and
@@ -11462,6 +11580,41 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
                 if let Some(hold) = review_hold(self.config, &p) {
                     return Ok(Some(hold.reason(&p, &marker)));
+                }
+                if decision.action == "merge" && pull["autoMergeRequest"].is_object() {
+                    // Same head alone would miss a withdrawn approval or
+                    // auto-merge request, a retarget, or a new queue entry.
+                    if !recoverable_auto_merge(self.config, &p)
+                        || p["mergeable"] != "MERGEABLE"
+                        || p["number"] != number
+                        || base_changed(&p) != base_changed(&pull)
+                        || [
+                            "id",
+                            "headRefOid",
+                            "baseRefName",
+                            "baseRefOid",
+                            "baseRepository",
+                            "autoMergeRequest",
+                            "author",
+                            "reviews",
+                            "title",
+                            "body",
+                            "labels",
+                            "closingIssuesReferences",
+                        ]
+                        .into_iter()
+                        .any(|field| p[field] != pull[field])
+                    {
+                        return Ok(Some("auto-merge admission evidence changed".into()));
+                    }
+                    self.more_checks(owner, name, number, &mut p)?;
+                    let fresh = self.head_checks(&p, base_required, true);
+                    if !truncated(&p).is_empty()
+                        || !fresh.failed.is_empty()
+                        || !fresh.pending.is_empty()
+                    {
+                        return Ok(Some("auto-merge checks changed or are incomplete".into()));
+                    }
                 }
                 if decision.action == "continue"
                     && self.config.policy.agent_recovery
@@ -18352,7 +18505,11 @@ mod tests {
     fn queue_only_repository_rechecks_rules_before_admission() {
         // A previously admitted merge decision must not turn into a direct
         // merge if the queue rule disappears before execution.
-        for rules in [json!([]), json!({"unreadable": true})] {
+        for (rules, recovery) in [
+            (json!([]), false),
+            (json!({"unreadable": true}), false),
+            (json!([]), true),
+        ] {
             let mut fake = github();
             fake.page(
                 &format!("repos/{REPO}/rules/branches/main"),
@@ -18361,13 +18518,19 @@ mod tests {
                 rules.clone(),
             );
             let mut cfg = config();
-            cfg.policy.queue_only_repository = Some(REPO.into());
+            cfg.policy.queue_only_repository = (!recovery).then(|| REPO.into());
+            cfg.policy.recover_auto_merge_queue = recovery;
+            let mut pr = fake.pulls[&470].clone();
+            if recovery {
+                pr["autoMergeRequest"] = json!({"enabledAt": "2026-10-12T00:00:00Z"});
+                pr["mergeStateStatus"] = json!("CLEAN");
+            }
             let dispatcher = Fake::default();
             let mut pass = Pass::new(&fake, &fake, &cfg, now());
             pass.apply = applying(&dispatcher);
             let got = pass.take(
                 REPO,
-                &fake.pulls[&470],
+                &pr,
                 &Checks {
                     every: true,
                     ..Checks::default()
@@ -18376,7 +18539,9 @@ mod tests {
                 &step("merge", "approved"),
                 None,
             );
-            if rules.is_array() {
+            if recovery {
+                assert!(got.unwrap().unwrap().contains(AUTO_MERGE_QUEUE_REQUIRED));
+            } else if rules.is_array() {
                 assert!(
                     got.unwrap()
                         .unwrap()
@@ -18387,6 +18552,161 @@ mod tests {
             }
             assert_eq!(pass.merged, 0);
             assert!(fake.writes.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn recover_auto_merge_queue_only_admits_eligible_prs() {
+        for case in [
+            "admit",
+            "off",
+            "preview",
+            "capped",
+            "no queue rule",
+            "already queued",
+            "unclean",
+            "draft",
+            "unapproved",
+            "pending check",
+            "blocked repository",
+            "operator approval required",
+            "late queue entry",
+            "late cancellation",
+            "late loss of approval",
+            "late description edit",
+            "late pending check",
+        ] {
+            let mut fake = github();
+            if case != "no queue rule" {
+                fake.rest
+                    .get_mut(&format!("{API_ROOT}repos/{REPO}/rules/branches/main"))
+                    .unwrap()
+                    .3
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type": "merge_queue"}));
+            }
+            let mut cfg = config();
+            cfg.policy = PollPolicy::from_json(&if case == "off" {
+                json!({})
+            } else {
+                json!({"recoverAutoMergeQueue": true})
+            })
+            .unwrap();
+            let p = fake.pulls.get_mut(&470).unwrap();
+            p["autoMergeRequest"] = json!({"enabledAt": "2026-10-12T00:00:00Z"});
+            p["mergeStateStatus"] = json!("CLEAN");
+            p["timelineItems"] = json!({"nodes": []});
+            let mut pending = p["commits"].clone();
+            let check = &mut pending
+                .pointer_mut("/nodes/0/commit/statusCheckRollup/contexts/nodes")
+                .unwrap()[0];
+            check["isRequired"] = true.into();
+            check["status"] = "IN_PROGRESS".into();
+            check["conclusion"] = Value::Null;
+            match case {
+                "already queued" => p["mergeQueueEntry"] = json!({"state": "QUEUED"}),
+                "unclean" => p["mergeStateStatus"] = json!("BLOCKED"),
+                "draft" => p["isDraft"] = true.into(),
+                "unapproved" => p["reviews"]["nodes"] = json!([]),
+                "pending check" => p["commits"] = pending,
+                "blocked repository" => cfg.policy.no_merge.push(REPO.into()),
+                "operator approval required" => {
+                    p["labels"]["nodes"] = json!([{"name": OPERATOR_APPROVAL_LABEL}])
+                }
+                "late queue entry" => {
+                    fake.late_pull_fields = Some(json!({"mergeQueueEntry": {"state": "QUEUED"}}))
+                }
+                "late cancellation" => {
+                    fake.late_pull_fields = Some(json!({"autoMergeRequest": null}))
+                }
+                "late loss of approval" => {
+                    fake.late_pull_fields = Some(
+                        json!({"reviews": {"nodes": [], "pageInfo": {"hasPreviousPage": false}}}),
+                    )
+                }
+                "late pending check" => fake.late_pull_fields = Some(json!({"commits": pending})),
+                "late description edit" => {
+                    fake.late_pull_fields = Some(json!({"body": PARTIAL_BODY_PREFIX}));
+                }
+                _ => {}
+            }
+            let dispatcher = Fake::default();
+            let caps = caps::Caps::new(caps::Limits {
+                writes: Some(usize::from(case != "capped")),
+                ..caps::Limits::default()
+            });
+            let outcome = run_capped(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                (&[], &[REPO.into()]),
+                if case == "preview" {
+                    None
+                } else {
+                    applying(&dispatcher)
+                },
+                Some(&caps),
+                now(),
+            )
+            .unwrap();
+            assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+            assert_eq!(
+                outcome.merged,
+                usize::from(case == "admit"),
+                "{case}: {:?}",
+                outcome.lines
+            );
+            if case == "preview" {
+                assert!(
+                    outcome.lines.iter().any(|l| l.contains(
+                        "merge: review approved and checks green; auto-merge has not queued it"
+                    )),
+                    "{:?}",
+                    outcome.lines
+                );
+            }
+            assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+            if case == "admit" {
+                assert_eq!(
+                    fake.writes.borrow().as_slice(),
+                    [(
+                        ENQUEUE.into(),
+                        json!({"id": fake.pulls[&470]["id"], "head": HEAD})
+                    )]
+                );
+                assert!(
+                    outcome.lines.iter().any(
+                        |l| l.contains("added to the merge queue after auto-merge left it out")
+                    )
+                );
+                fake.writes.borrow_mut().clear();
+                let p = fake.pulls.get_mut(&470).unwrap();
+                // The merge group failed, but the unchanged PR is still
+                // CLEAN and auto-merge is still enabled on GitHub.
+                p["timelineItems"] = json!({"nodes": [{
+                    "id": "R1", "reason": "failed_checks", "createdAt": "2026-10-12T01:30:00Z",
+                    "beforeCommit": {"oid": "merge-group-commit"}
+                }]});
+                let next = run(
+                    &fake,
+                    &fake,
+                    &cfg,
+                    State::default(),
+                    &[],
+                    &[REPO.into()],
+                    applying(&dispatcher),
+                    now(),
+                )
+                .unwrap();
+                assert_eq!(next.errors, 0, "{:?}", next.lines);
+                assert_eq!(next.merged, 0);
+                assert!(fake.writes.borrow().is_empty());
+            } else {
+                let writes = fake.writes.borrow();
+                assert!(writes.is_empty(), "{case}: {writes:?}");
+            }
         }
     }
 

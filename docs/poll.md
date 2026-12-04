@@ -1352,10 +1352,19 @@ poll limit and the pass's stage share and `--max-writes` still bound each run.
 This does not establish exclusive authority over other credentials. Configure
 GitHub's default-branch rules to require the queue without bypass, and retire
 other callers' direct-merge/auto-merge paths before deployment as the sole merge
-manager. Existing auto-merge requests are still skipped, not cancelled or repaired;
+manager. This option does not cancel or repair existing auto-merge requests;
 all-author discovery, attribution of incompatible auto-merge requests, conflict
 ordering and a dedicated workflow remain follow-up work. `mergeQueue` below is
 the separate existing bounded recovery policy, not enabled by this option.
+
+`recoverAutoMergeQueue: true` (pass: `pr.recoverAutoMergeQueue`) is off by
+default. It addresses a PR that auto-merge never queued after approval arrived.
+For followed own-space PRs with auto-merge on, `CLEAN` merge state and no queue
+entry, the poll uses its normal approval, check and hold gates. It rechecks the
+PR before writing and enqueues the approved head only while the base has a queue
+rule. A removal since auto-merge was enabled is not a missed admission and this
+option does not retry it. Recovery never falls back to direct merge or toggles
+auto-merge. The same request, queue and write limits apply, and preview does not write.
 
 `mergeQueue` (absent by default, which leaves a removed pull request to be
 enqueued again like any other) has the poll own the merge queue
