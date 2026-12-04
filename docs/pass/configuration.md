@@ -290,6 +290,7 @@ remain open; this inventory is not an implementation claim for proposed behavior
 | `pr.toilFixPool`, `pr.conflictFixPool` | Special fix pools; absent uses ordinary fix choice |
 | `pr.mergeAuthors` | Extra authors eligible for existing green-check merge path; `[]` |
 | `pr.queueOnlyRepository` | One exact followed `OWNER/REPO` whose ready PRs may only be enqueued; missing queue rules hold rather than falling back to direct merge; absent/null off; see [queue-only admission](../poll.md#queue-only-repository-admission) |
+| `pr.recoverAutoMergeQueue` | Enqueue approved, clean own-space PRs that auto-merge did not queue; off by default; see [queue-only admission](../poll.md#queue-only-repository-admission) |
 | `pr.headOwners` | Logins whose head repositories the bot may push to, making its PRs there its own for fixes, rebases and merges; only the operator's review counts there; the fix bounds must admit those repositories and branches too; `[]`, the bot's fork alone |
 | `pr.noMerge` | Exact `OWNER/REPO` base repositories never directly merged, enqueued or re-enqueued by the pass, while authorized rounds continue; no globs; `[]` |
 | `pr.maintainers` | Exact `OWNER/REPO` base repositories whose PR follow-up is handed to another maintainer; `[]` (no handover), at most 50, GitHub only |
