@@ -149,6 +149,27 @@ Deployment requires tracker `.github/pass.json` key `pr.stopReasons` set to
 `true`; no caller configuration is changed here. There is no `pr.blockedRounds`
 key: the pass rejects its configuration with it.
 
+### Failed rounds count (#1294)
+
+The concrete failure prevented is a pull request parked on the operator after
+one bad round. On 2026-12-03, 57 open pull requests were held this way and
+passes dispatched almost nothing. A fix round the poll started whose run failed,
+timed out or pushed no new head is counted toward `fixRounds`. The next fix
+round then starts on the same head instead of a stop. This is the default; no
+setting turns it on. Rebase rounds keep their own rules.
+
+The poll still stops when the budget is spent, after the diagnostic round, on
+a cancelled run (a person's way to stop one), and on a round an operator's
+answer or comments started. A dispatch whose run never got an ID still times
+out to a stop. [`holdMissingData`](#missing-data-recovery-holds) still holds a run
+that handed back missing data before any of this; without it, such a run is
+counted like any other. Reruns and broker-outage refunds come first, as before. A round that started
+stays bounded by the fix scope, caps and pacing checks of any fix round.
+
+Pull requests already parked by the old rule are not released: their label or
+review request is a hold the poll does not lift (agent-board#1294). A review job run that fails
+again after its rerun still stops for the operator.
+
 ### Review run failures (#1119)
 
 The concrete failure prevented is a fix round charged to the branch when only

@@ -96,8 +96,10 @@ cancelled too.
   pushed no new head for SHA, so its failed jobs run once more (why) ->
   re-run`. That is a dispatch within `--max-dispatch` and `wip`, so it
   takes a WIP slot from stages 3 and 4. A round a broker outage
-  failed is still given back first; one that failed again is `needs-human`
-  (`… ended (failure) again after a rerun …`).
+  failed is still given back first; one that failed again is counted and the
+  next round starts while the budget has room, as any
+  [failed round](../poll.md#failed-rounds-count-1294) is, and the last one is
+  `needs-human` (`… ended (failure) again after a rerun …`).
 * **Triage and implement runs, stage 4.** Stage 4 lists the caller
   workflow's runs created in the last day that failed, the newest page (one
   request). A candidate with no person's hold or run in

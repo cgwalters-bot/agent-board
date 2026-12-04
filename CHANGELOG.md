@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- A fix round the poll started whose run failed or pushed no new head is
+  counted toward `fixRounds` and the next fix round starts, instead of
+  stopping for the operator. A spent budget, the diagnostic round, a cancelled
+  run and an operator-directed round still stop (agent-board#1294).
+
 - With `pr.agentRecovery`, a draft still checkpointed at its continuation cap
   goes to re-planning triage rather than getting a fresh continuation budget.
   Prior rounds still count toward the checkpoint cap after a recovery grant

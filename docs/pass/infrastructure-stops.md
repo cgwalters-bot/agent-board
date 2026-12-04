@@ -9,7 +9,8 @@ infrastructure stops to `needs-infra-fix` (not the dependency hold's
 `needs-supervisor`, which keeps its own meaning); it is off by default. The standalone
 poll reads `supervisorHolds` at top level. Existing pass write/request caps apply.
 Exhausted conflict-only rebase rounds and completed rounds that leave no new head
-go to the supervisor. So does an automated approval invalidated by a dated base
+go to the supervisor; a fix round with budget left after it is
+[counted instead](../poll.md#failed-rounds-count-1294). So does an automated approval invalidated by a dated base
 change, if the poll cannot take its normal branch-refresh step. Stale operator
 approvals, unreadable base change timestamps and upstream posting stay human.
 The hold does not make an old approval valid again, and a fresh approval does

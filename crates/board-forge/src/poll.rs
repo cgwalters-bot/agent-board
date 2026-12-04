@@ -5248,6 +5248,45 @@ fn recoverable_auto_merge(config: &Config, pull: &Value) -> bool {
         && !text(pull, "/headRefOid").is_empty()
 }
 
+/// A fix round the poll started whose run failed or pushed no new head is
+/// charged to the fix budget and followed by the next fix round rather than
+/// stopped for the operator (agent-board#1294): the failure is usually
+/// mechanical, such as a hand-back its check refused. Only a spent budget
+/// stops, as do the diagnostic round, a round an operator directed, whose
+/// empty result is theirs to judge, and a cancelled run, as cancelling is how
+/// a person stops one. Rebase rounds keep their own rules.
+fn next_round(
+    config: &Config,
+    marker: &Marker,
+    fix_run: Option<&Value>,
+    decision: Decision,
+) -> Decision {
+    let round = marker.rounds + 1;
+    let rounds = config.policy.fix_rounds();
+    if decision.action != "needs-human"
+        || !decision.empty_run
+        || fix_run.is_none_or(|run| run["conclusion"] == "cancelled")
+        || marker.rebasing
+        || marker.diagnosed
+        || marker.answering
+        || marker.continuing
+        || !marker.comments.is_empty()
+        || round > rounds
+    {
+        return decision;
+    }
+    Decision {
+        round: Some(round),
+        ..step(
+            "fix",
+            format!(
+                "{}; counted, so fix round {round} of {rounds}",
+                decision.reason
+            ),
+        )
+    }
+}
+
 /// The one step for a pull request, as poll.cjs's `decide`, except that the
 /// verdict is the review of the head rather than a status and a comment.
 /// `fix_run` is the marker's run when the marker names one for this head;
@@ -5490,7 +5529,8 @@ fn decide_followup(
             return step("skip", format!("{why}; {not_ours}"));
         }
         if marker.sha.as_deref() == Some(head) {
-            return started(config, marker, (fix_run, outages), head, &why, now);
+            let decision = started(config, marker, (fix_run, outages), head, &why, now);
+            return next_round(config, marker, fix_run, decision);
         }
         // A conflict alone is mechanical, even before review. Keep it out of
         // the review-fix budget, but never retry beyond its own bounded budget.
@@ -14012,6 +14052,15 @@ mod tests {
                 None,
             ),
             (
+                "a failed rebase round is not counted as a fix round",
+                "pull-470",
+                json!({"mergeable": CONFLICTING, "contexts": ci_failed.clone(), "policy": rebase.clone()}),
+                json!({"rounds": 0, "rebased": 1, "rebasing": true, "sha": HEAD, "run": 7}),
+                failed_run.clone(),
+                "needs-human",
+                None,
+            ),
+            (
                 "the bot's release-train conflict is rebased as a dispatch one is",
                 "pull-470",
                 json!({"mergeable": CONFLICTING, "headRefName": "release-train/v1.2.3", "policy": rebase.clone()}),
@@ -14321,19 +14370,46 @@ mod tests {
                 None,
             ),
             (
-                "a fix that succeeded without a push goes to a human",
+                "a fix that succeeded without a push is counted and the next round starts",
                 "pull-470",
                 json!({"contexts": changes}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
+                json!({"status": "completed", "conclusion": "success", "updated_at": "2026-10-12T01:00:00Z"}),
+                "fix",
+                Some(2),
+            ),
+            (
+                "the last fix round that succeeded without a push goes to a human",
+                "pull-470",
+                json!({"contexts": changes}),
+                json!({"rounds": FIX_ROUNDS, "sha": HEAD, "run": 7}),
                 json!({"status": "completed", "conclusion": "success", "updated_at": "2026-10-12T01:00:00Z"}),
                 "needs-human",
                 None,
             ),
             (
-                "a fix run that just failed is blocked at once, with a round left",
+                "a fix run that just failed is counted at once, with a round left",
                 "pull-470",
                 json!({"contexts": changes}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
+                failed_run.clone(),
+                "fix",
+                Some(2),
+            ),
+            (
+                "a failed fix run with no round left goes to a human",
+                "pull-470",
+                json!({"contexts": changes}),
+                json!({"rounds": FIX_ROUNDS, "sha": HEAD, "run": 7}),
+                failed_run.clone(),
+                "needs-human",
+                None,
+            ),
+            (
+                "a failed diagnostic round goes to a human",
+                "pull-470",
+                json!({"contexts": changes}),
+                json!({"rounds": 1, "diagnosed": true, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
                 "needs-human",
                 None,
@@ -15259,8 +15335,8 @@ mod tests {
                 json!({"contexts": changes, "policy": outage(0), "outage": [issue("2026-10-12T01:59:50Z", None)]}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "a fix run that failed outside every broker outage is charged",
@@ -15268,8 +15344,8 @@ mod tests {
                 json!({"contexts": changes, "policy": outage(600), "outage": [issue("2026-10-12T01:00:00Z", Some("2026-10-12T01:30:00Z"))]}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "an outage closed before the recent period is not read as one",
@@ -15277,8 +15353,8 @@ mod tests {
                 json!({"contexts": changes, "policy": outage(600), "outage": [issue("2026-10-09T00:00:00Z", Some("2026-10-09T01:00:00Z"))]}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 json!({"status": "completed", "conclusion": "failure", "updated_at": "2026-10-09T00:30:00Z"}),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "an outage issue someone else opened gives nothing back",
@@ -15286,8 +15362,8 @@ mod tests {
                 json!({"contexts": changes, "policy": outage(600), "outage": [changed("user", json!({"login": "someone"}))]}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "an outage issue without tracker's marker line gives nothing back",
@@ -15295,8 +15371,8 @@ mod tests {
                 json!({"contexts": changes, "policy": outage(600), "outage": [changed("body", json!("Broker unreachable."))]}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "an outage issue is not read without brokerOutage",
@@ -15304,8 +15380,8 @@ mod tests {
                 json!({"contexts": changes, "outage": [closed]}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "outages that could not be read give nothing back",
@@ -15313,8 +15389,8 @@ mod tests {
                 json!({"contexts": changes, "policy": outage(600), "outage": "more than 30 outage issues"}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 failed_run.clone(),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "a run that succeeded without a push is charged during an outage too",
@@ -15322,8 +15398,8 @@ mod tests {
                 json!({"contexts": changes, "policy": outage(600), "outage": [open]}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 json!({"status": "completed", "conclusion": "success", "updated_at": "2026-10-12T01:52:00Z"}),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "a round with no run id times out to a human during an outage too",
@@ -15385,8 +15461,8 @@ mod tests {
                     &json!({"status": "completed", "conclusion": "failure", "created_at": "2026-10-11T01:00:00Z", "updated_at": "2026-10-11T01:59:30Z"}),
                     1,
                 ),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             // Re-run, it would run a workflow over a day old.
             (
@@ -15398,8 +15474,8 @@ mod tests {
                     &json!({"status": "completed", "conclusion": "failure", "created_at": "2026-10-11T01:59:59Z", "updated_at": "2026-10-12T01:59:30Z"}),
                     1,
                 ),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "a round's run created just within a day is re-run",
@@ -15414,13 +15490,13 @@ mod tests {
                 None,
             ),
             (
-                "a round's run that failed again after its rerun goes to a human",
+                "a round's run that failed again after its rerun is counted",
                 "pull-470",
                 json!({"contexts": changes, "reruns": true}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 attempt(&failed_run, 2),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
                 "a round's run that timed out is not re-run",
@@ -15431,15 +15507,24 @@ mod tests {
                     &json!({"status": "completed", "conclusion": "timed_out", "updated_at": "2026-10-12T01:59:30Z"}),
                     1,
                 ),
-                "needs-human",
-                None,
+                "fix",
+                Some(2),
             ),
             (
-                "without reruns a round's failed run goes to a human",
+                "without reruns a round's failed run is counted",
                 "pull-470",
                 json!({"contexts": changes}),
                 json!({"rounds": 1, "sha": HEAD, "run": 7}),
                 attempt(&failed_run, 1),
+                "fix",
+                Some(2),
+            ),
+            (
+                "a last round's run that failed again after its rerun goes to a human",
+                "pull-470",
+                json!({"contexts": changes, "reruns": true}),
+                json!({"rounds": FIX_ROUNDS, "sha": HEAD, "run": 7}),
+                attempt(&failed_run, 2),
                 "needs-human",
                 None,
             ),
@@ -16578,28 +16663,42 @@ mod tests {
             json!({"contexts": {"review": {"state": "FAILURE"}}}),
         );
         let run = json!({"status": "completed", "conclusion": "failure", "updated_at": "2026-10-12T01:59:30Z"});
-        let got = decide(
-            &config(),
-            &p,
-            &classify_checks(&p, &required()),
-            &marker(json!({"rounds": 1, "sha": HEAD, "run": 7})),
-            (Some(&run), review_run(&p).as_ref()),
-            &Outages::Off,
-            now(),
-        );
-        assert_eq!(got.action, "needs-human");
-        assert!(
-            got.reason.starts_with("fix round 1 is blocked: "),
-            "{}",
-            got.reason
-        );
-        assert!(
-            got.reason.contains(
-                "https://github.com/cgwalters-forge/tracker/actions/runs/7 ended (failure)"
-            ),
-            "{}",
-            got.reason
-        );
+        // A round left counts the run and starts the next; the last stops.
+        for (rounds, action, end) in [
+            (1, "fix", Some("; counted, so fix round 2 of 2")),
+            (FIX_ROUNDS, "needs-human", None),
+        ] {
+            let got = decide(
+                &config(),
+                &p,
+                &classify_checks(&p, &required()),
+                &marker(json!({"rounds": rounds, "sha": HEAD, "run": 7})),
+                (Some(&run), review_run(&p).as_ref()),
+                &Outages::Off,
+                now(),
+            );
+            assert_eq!(got.action, action, "{}", got.reason);
+            assert_eq!(got.empty_run, end.is_none(), "{}", got.reason);
+            assert!(
+                got.reason
+                    .starts_with(&format!("fix round {rounds} is blocked: ")),
+                "{}",
+                got.reason
+            );
+            assert!(
+                got.reason.contains(
+                    "https://github.com/cgwalters-forge/tracker/actions/runs/7 ended (failure)"
+                ),
+                "{}",
+                got.reason
+            );
+            assert_eq!(
+                end.is_some_and(|end| got.reason.ends_with(end)),
+                end.is_some(),
+                "{}",
+                got.reason
+            );
+        }
     }
 
     #[test]
@@ -19386,8 +19485,14 @@ mod tests {
                 false,
                 false,
             ),
-            // Failing checks keep their recovery path, as without the option.
-            ("conflicted round", "fix round 1 is blocked", false, false),
+            // Failing checks keep their recovery path, as without the option:
+            // the failed round is counted and the next one starts.
+            (
+                "conflicted round",
+                "counted, so fix round 2 of 2",
+                false,
+                true,
+            ),
             (
                 "deleted run",
                 "previous head has no readable run",
@@ -19409,7 +19514,6 @@ mod tests {
                     | "failed previous round"
                     | "failed current round"
                     | "deleted run"
-                    | "conflicted round"
                     | "orphaned claim"
             );
             let mut fake = github();
@@ -19601,7 +19705,11 @@ mod tests {
                 );
                 if !matches!(
                     case,
-                    "checkpoint" | "placeholder" | "off" | "malformed checkpoint"
+                    "checkpoint"
+                        | "placeholder"
+                        | "off"
+                        | "malformed checkpoint"
+                        | "conflicted round"
                 ) && !handoff
                 {
                     assert!(writes.is_empty(), "{case}: {writes:?}");
@@ -25855,7 +25963,8 @@ mod tests {
                     ..PollPolicy::default()
                 },
                 change,
-                json!({"rounds":1,"sha":HEAD,"at":"2026-10-01T00:00:00Z","run":run,"answering":operator}),
+                // The last round: an earlier one's empty run starts the next.
+                json!({"rounds":FIX_ROUNDS,"sha":HEAD,"at":"2026-10-01T00:00:00Z","run":run,"answering":operator}),
                 git_ref,
             );
             assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
@@ -28492,17 +28601,18 @@ mod tests {
                 );
             }
             assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
-            assert_eq!(
-                outcome
-                    .steps
-                    .iter()
-                    .any(|s| s.action == "needs-human" && s.ran),
-                !recovered,
-                "{case}: {:?}",
-                outcome.lines
-            );
+            // With a round left, the empty run is counted and the next starts.
+            let counted = case == "earlier round pushed nothing";
+            for (action, ran) in [("needs-human", !recovered && !counted), ("fix", counted)] {
+                assert_eq!(
+                    outcome.steps.iter().any(|s| s.action == action && s.ran),
+                    ran,
+                    "{case}: {:?}",
+                    outcome.lines
+                );
+            }
             assert_eq!(fake.writes.borrow().is_empty(), recovered, "{case}");
-            assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+            assert_eq!(dispatcher.writes.borrow().is_empty(), !counted, "{case}");
             if partial {
                 assert!(
                     outcome
@@ -31844,7 +31954,7 @@ mod tests {
             (
                 "a page that reaches its bound is charged, and says so",
                 json!([outage]), Some(format!("{closed}&page=2")), vec![],
-                "the broker outages could not be read (more than 30 outage issues) -> labelled needs-human".into(),
+                "the broker outages could not be read (more than 30 outage issues); counted, so fix round 2 of 2 -> run started".into(),
             ),
         ];
         for (name, page, next, late, line) in cases {
@@ -31967,7 +32077,7 @@ mod tests {
                 .lines
                 .last()
                 .unwrap()
-                .ends_with("-> labelled needs-human"),
+                .ends_with("counted, so fix round 2 of 2 -> run started"),
             "{:?}",
             outcome.lines
         );
