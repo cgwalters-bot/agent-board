@@ -6632,7 +6632,7 @@ impl Forge {
         if method == "DELETE" && (path.ends_with("/assignees") || path.contains("/labels/")) {
             return Ok((200, json!({})));
         }
-        if method == "POST" && path.ends_with("/rerun-failed-jobs") {
+        if method == "POST" && (path.ends_with("/rerun-failed-jobs") || path.ends_with("/rerun")) {
             return Ok((201, json!({})));
         }
         if method == "POST" && path.ends_with("/issues") {
@@ -31760,8 +31760,7 @@ fn review_steps(forge: &Forge, report: &Report) -> (Vec<String>, Vec<String>) {
                     .join("/");
                 Some(format!("start {repo}#{}", text(body, "/inputs/pr")))
             } else {
-                path.ends_with("/rerun-failed-jobs")
-                    .then(|| format!("rerun {path}"))
+                path.ends_with("/rerun").then(|| format!("rerun {path}"))
             }
         })
         .collect();
@@ -31882,10 +31881,10 @@ fn apply_starts_reviews_by_priority_within_wip() {
             vec![
                 start(agentic, "held by --max-dispatch"),
                 format!(
-                    "review rerun {tracker} abc: the review job's run https://github.com/cgwalters-forge/tracker/actions/runs/77 ended (failure) with no review of the head, so its failed jobs run once more -> re-run"
+                    "review rerun {tracker} abc: the review job's run https://github.com/cgwalters-forge/tracker/actions/runs/77 ended (failure) with no review of the head, so all its jobs run once more -> re-run"
                 ),
             ],
-            vec!["rerun repos/cgwalters-forge/tracker/actions/runs/77/rerun-failed-jobs"],
+            vec!["rerun repos/cgwalters-forge/tracker/actions/runs/77/rerun"],
         ),
         (
             "and a slot of wip",
@@ -31898,10 +31897,10 @@ fn apply_starts_reviews_by_priority_within_wip() {
                     &format!("not started: wip: {0} of {0} runs active", WIP_BASE + 1),
                 ),
                 format!(
-                    "review rerun {tracker} abc: the review job's run https://github.com/cgwalters-forge/tracker/actions/runs/77 ended (failure) with no review of the head, so its failed jobs run once more -> re-run"
+                    "review rerun {tracker} abc: the review job's run https://github.com/cgwalters-forge/tracker/actions/runs/77 ended (failure) with no review of the head, so all its jobs run once more -> re-run"
                 ),
             ],
-            vec!["rerun repos/cgwalters-forge/tracker/actions/runs/77/rerun-failed-jobs"],
+            vec!["rerun repos/cgwalters-forge/tracker/actions/runs/77/rerun"],
         ),
     ];
     for (name, wip, cap, runs, lines, writes) in cases {

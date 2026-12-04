@@ -4378,7 +4378,9 @@ impl<C: Rest> Rest for Budget<'_, C> {
                 }
             }
             if method == "POST"
-                && (url.ends_with("/dispatches") || url.ends_with("/rerun-failed-jobs"))
+                && (url.ends_with("/dispatches")
+                    || url.ends_with("/rerun-failed-jobs")
+                    || url.ends_with("/rerun"))
             {
                 let context = self.bounds.start_kind.borrow();
                 let kind = if context.is_empty() {

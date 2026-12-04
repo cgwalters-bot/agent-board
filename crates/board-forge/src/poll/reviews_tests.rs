@@ -234,7 +234,7 @@ fn ordinary_review_duplicate_push_retry_and_lost_response() {
             fake.writes
                 .borrow()
                 .iter()
-                .all(|(url, _)| url.ends_with("/rerun-failed-jobs"))
+                .all(|(url, _)| url.ends_with("/rerun"))
         );
     }
 }

@@ -257,6 +257,25 @@ const CHECK_RERUN_START_SECONDS: i64 = 10 * 60;
 /// The review job's runs of one head read, newest first, for whether one
 /// was re-run already ([`Pass::review_rerun`]).
 const REVIEW_RUN_READS: u64 = 10;
+
+/// Which jobs of a run a rerun asks for. A review run reruns all of them, as
+/// its registration job mints a single-use key for the agent job (#1296).
+#[derive(Clone, Copy)]
+enum RerunJobs {
+    All,
+    Failed,
+}
+
+impl RerunJobs {
+    /// The Actions API endpoint under `runs/ID/` that asks for these jobs.
+    fn endpoint(self) -> &'static str {
+        match self {
+            Self::All => "rerun",
+            Self::Failed => "rerun-failed-jobs",
+        }
+    }
+}
+
 /// The step that re-runs the review job's failed run ([`Pass::review_rerun`]).
 const REVIEW_RERUN: &str = "review rerun";
 /// The step that starts the review job for a head ([`Pass::review_start`]).
@@ -280,7 +299,7 @@ const CHECK_RERUN: &str = "check rerun";
 
 /// The step that re-runs a round's failed run ([`started`]).
 const RUN_RERUN: &str = "run rerun";
-/// What a rerun's line ends with once its failed jobs were asked for again.
+/// What a rerun's line ends with once its jobs were asked for again.
 const RE_RUN: &str = "re-run";
 /// Why a head with no verdict waits, which [`Pass::review_rerun`] looks behind.
 const NO_REVIEW: &str = "no approving review of the head yet";
@@ -956,9 +975,9 @@ pub struct PollPolicy {
     /// many days, gets a fix round or is closed ([`stale`]). 0 (the default)
     /// leaves it labelled for good, as before.
     pub stale_days: u64,
-    /// The pass's `reruns`: failed checks once per head, and the failed jobs
-    /// of a round's failed run or the review job's run with no review, run
-    /// once more before a person is asked. Off by default.
+    /// The pass's `reruns`: failed checks once per head, the failed jobs of
+    /// a round's failed run, and all jobs of the review job's run with no
+    /// review, run once more before a person is asked. Off by default.
     pub reruns: bool,
     /// The pass's `pr.checkReruns`: only the pre-fix check retry and its
     /// recovery wait. Off by default; legacy `reruns` also enables this path.
@@ -8320,7 +8339,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else if window {
             step(
                 REVIEW_RERUN,
-                format!("{ended} with no review of the head, so its failed jobs run once more"),
+                format!("{ended} with no review of the head, so all its jobs run once more"),
             )
         } else if self.config.policy.unstall {
             // Too old to re-run, it would otherwise wait for good, unseen
@@ -8724,7 +8743,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     .clone()
                     .context("a review rerun without its run")?;
                 let (rest, pools) = (self.rest, self.config.policy.review_pools.clone());
-                let done = self.rerun(rest, (repo, run), pool, &pools);
+                let done = self.rerun(rest, (repo, run), pool, &pools, RerunJobs::All);
                 // Counted once asked for, as a start is: an answer lost on
                 // the way may still have re-run it.
                 let asked = match &done {
@@ -8825,7 +8844,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         Ok(format!("started on {pool}"))
     }
 
-    /// Runs the failed jobs of `repo`'s run `id` once more as `client`, paced
+    /// Reruns `repo`'s run `id` as `client`, paced
     /// as a round on `pool`, or where it names none, on the fix pools. A
     /// refusal, such as of a run too old to re-run, is said on its line and
     /// asked again only within [`RERUN_WINDOW_SECONDS`].
@@ -8835,6 +8854,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         (repo, id): (&str, u64),
         pool: Option<String>,
         fix: &[String],
+        jobs: RerunJobs,
     ) -> Result<String> {
         let candidates = match &pool {
             Some(pool) => vec![pool.clone()],
@@ -8852,7 +8872,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         self.writable(&format!("repos/{repo}/"))?;
         self.spend_write()?;
-        let url = format!("{API_ROOT}repos/{repo}/actions/runs/{id}/rerun-failed-jobs");
+        let url = format!(
+            "{API_ROOT}repos/{repo}/actions/runs/{id}/{}",
+            jobs.endpoint()
+        );
         if let Some(pool) = &pool {
             self.rest.preview_pool_start(pool);
         }
@@ -11552,7 +11575,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             (Some(apply), None, _) if decision.action == REVIEW_RERUN => {
                 let (rest, pools) = (self.rest, apply.pools.clone());
                 let (run, pool) = review_rerun.context("a review rerun without its run")?;
-                self.rerun(rest, (repo, run), pool, &pools).map(Some)
+                self.rerun(rest, (repo, run), pool, &pools, RerunJobs::All)
+                    .map(Some)
             }
             (Some(_), None, _) if decision.action == REVIEW => {
                 bail!("a review start without reviewPools")
@@ -11581,7 +11605,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 if let Err(why) = self.admits() {
                     Ok(Some(format!("not re-run: {why}")))
                 } else {
-                    let done = self.rerun(dispatcher, (&caller, run), pool, &fix)?;
+                    let done =
+                        self.rerun(dispatcher, (&caller, run), pool, &fix, RerunJobs::Failed)?;
                     if done == RE_RUN {
                         self.dispatched += 1;
                         self.repair_started(repo, number, Some(head_branch(&pull)));
@@ -22468,61 +22493,74 @@ mod tests {
 
     #[test]
     fn check_reruns_share_run_reads_and_posts_for_failed_matrix_jobs() {
-        let mut fake = failed_check_github();
-        let contexts = &mut fake.pulls.get_mut(&470).unwrap()["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
-            ["contexts"]["nodes"];
-        let template = contexts[0].clone();
-        *contexts = (0..50)
-            .map(|i| {
-                let mut check = template.clone();
-                check["name"] = format!("matrix-{i}").into();
-                check
-            })
-            .collect();
-        let mut cfg = config();
-        cfg.policy.reruns = true;
-        let dispatcher = Fake::default();
-        let outcome = run(
-            &fake,
-            &fake,
-            &cfg,
-            State::default(),
-            &[],
-            &[REPO.to_owned()],
-            applying(&dispatcher),
-            now(),
-        )
-        .unwrap();
-        assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
-        assert_eq!(
-            fake.sent
-                .borrow()
-                .iter()
-                .filter(|(url, _)| url.ends_with("/actions/runs/77"))
-                .count(),
-            1
-        );
-        assert_eq!(
-            fake.writes
-                .borrow()
-                .iter()
-                .filter(|(url, _)| url.ends_with("/rerun-failed-jobs"))
-                .count(),
-            1
-        );
-        let writes = fake.writes.borrow();
-        let body = writes
-            .iter()
-            .find(|(w, _)| w.starts_with("PATCH") && w.ends_with("/comments/99"))
-            .unwrap()
-            .1["body"]
-            .as_str()
+        // Only the review rerun path reruns all of a review run's jobs; a
+        // check retry must not replay its successful review or publication.
+        for review in [false, true] {
+            let mut fake = failed_check_github();
+            let contexts = &mut fake.pulls.get_mut(&470).unwrap()["commits"]["nodes"][0]["commit"]
+                ["statusCheckRollup"]["contexts"]["nodes"];
+            let template = contexts[0].clone();
+            *contexts = (0..50)
+                .map(|i| {
+                    let mut check = template.clone();
+                    check["name"] = format!("matrix-{i}").into();
+                    check
+                })
+                .collect();
+            if review {
+                let url = format!("{API_ROOT}repos/{REPO}/actions/runs/77");
+                let run = &mut fake.rest.get_mut(&url).unwrap().3;
+                run["path"] = ".github/workflows/review.yml".into();
+                run["event"] = "pull_request_target".into();
+            }
+            let mut cfg = config();
+            cfg.policy.reruns = true;
+            let dispatcher = Fake::default();
+            let outcome = run(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                &[],
+                &[REPO.to_owned()],
+                applying(&dispatcher),
+                now(),
+            )
             .unwrap();
-        assert_eq!(
-            nodes(&parse_marker(MARKER, body).unwrap(), "/checks_keys").len(),
-            50
-        );
-        assert!(dispatcher.writes.borrow().is_empty());
+            assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+            assert_eq!(
+                fake.sent
+                    .borrow()
+                    .iter()
+                    .filter(|(url, _)| url.ends_with("/actions/runs/77"))
+                    .count(),
+                1
+            );
+            let reruns: Vec<String> = written(&fake.writes)
+                .into_iter()
+                .filter(|w| w.contains("/actions/runs/"))
+                .collect();
+            assert_eq!(
+                reruns,
+                [format!(
+                    "POST repos/{REPO}/actions/runs/77/rerun-failed-jobs"
+                )],
+                "review {review}"
+            );
+            let writes = fake.writes.borrow();
+            let body = writes
+                .iter()
+                .find(|(w, _)| w.starts_with("PATCH") && w.ends_with("/comments/99"))
+                .unwrap()
+                .1["body"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                nodes(&parse_marker(MARKER, body).unwrap(), "/checks_keys").len(),
+                50
+            );
+            assert!(dispatcher.writes.borrow().is_empty());
+        }
     }
 
     #[test]
@@ -22595,6 +22633,14 @@ mod tests {
                 false,
             ),
             ("old marker still counts", true, json!({}), BOT, HEAD, false),
+            (
+                "the review workflow's run is retried too",
+                true,
+                json!({"path": ".github/workflows/review.yml", "event": "pull_request_target"}),
+                BOT,
+                "older",
+                true,
+            ),
             (
                 "visitor marker ignored",
                 true,
@@ -22705,7 +22751,7 @@ mod tests {
         let runs = format!(
             "repos/{REPO}/actions/workflows/review.yml/runs?head_sha={head}&event=pull_request_target&per_page={REVIEW_RUN_READS}"
         );
-        let rerun = format!("POST repos/{REPO}/actions/runs/77/rerun-failed-jobs");
+        let rerun = format!("POST repos/{REPO}/actions/runs/77/rerun");
         let labelled = vec![
             format!("POST repos/{REPO}/labels"),
             format!("POST repos/{REPO}/issues/470/labels"),
@@ -22713,7 +22759,7 @@ mod tests {
         ];
         let ended = |conclusion: &str, done: &str| {
             format!(
-                "review rerun {REPO}#470 {}: the review job's run https://github.com/{REPO}/actions/runs/77 ended ({conclusion}) with no review of the head, so its failed jobs run once more -> {done}",
+                "review rerun {REPO}#470 {}: the review job's run https://github.com/{REPO}/actions/runs/77 ended ({conclusion}) with no review of the head, so all its jobs run once more -> {done}",
                 short(&head)
             )
         };
@@ -22804,7 +22850,7 @@ mod tests {
                 if fields.as_object_mut().unwrap().remove("refused").is_some() {
                     let message = json!({"message": "Unable to retry this workflow run"});
                     fake.answers.borrow_mut().insert(
-                        format!("{API_ROOT}repos/{REPO}/actions/runs/77/rerun-failed-jobs"),
+                        format!("{API_ROOT}repos/{REPO}/actions/runs/77/rerun"),
                         vec![(403, message)],
                     );
                 }
@@ -22917,7 +22963,7 @@ mod tests {
         let runs = format!(
             "repos/{REPO}/actions/workflows/review.yml/runs?head_sha={head}&event=pull_request_target&per_page={REVIEW_RUN_READS}"
         );
-        let rerun = format!("POST repos/{REPO}/actions/runs/{RUN}/rerun-failed-jobs");
+        let rerun = format!("POST repos/{REPO}/actions/runs/{RUN}/rerun");
         let labelled = vec![
             format!("POST repos/{REPO}/labels"),
             format!("POST repos/{REPO}/issues/470/labels"),
@@ -22970,7 +23016,7 @@ mod tests {
                 json!({"policy / policy": {"databaseId": 2, "conclusion": "FAILURE",
                     "checkSuite": review_suite(WORKFLOW, REVIEW_EVENT, Some(format!("/{REPO}/actions/runs/{}", RUN + 1)))}}),
                 json!({"newer": {}}), json!({"older_check": true}), rerun_step.into(),
-                vec![format!("POST repos/{REPO}/actions/runs/{}/rerun-failed-jobs", RUN + 1)]),
+                vec![format!("POST repos/{REPO}/actions/runs/{}/rerun", RUN + 1)]),
             ("failures split between runs do not bind the newest", true,
                 json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT, review_path())),
                     "policy / activate": failed(review_suite(WORKFLOW, REVIEW_EVENT, Some(format!("/{REPO}/actions/runs/{}", RUN + 1))))}),
@@ -23061,7 +23107,7 @@ mod tests {
                     let newer = fields.remove("newer");
                     if fields.remove("refused").is_some() {
                         fake.answers.borrow_mut().insert(
-                            format!("{API_ROOT}repos/{REPO}/actions/runs/{RUN}/rerun-failed-jobs"),
+                            format!("{API_ROOT}repos/{REPO}/actions/runs/{RUN}/rerun"),
                             vec![(403, json!({"message": "Unable to retry this workflow run"}))],
                         );
                     }
@@ -23130,7 +23176,7 @@ mod tests {
                     assert!(
                         written(&fake.writes)
                             .iter()
-                            .all(|write| !write.ends_with("/rerun-failed-jobs")),
+                            .all(|write| !write.contains("/actions/runs/")),
                         "{name} (apply {apply})"
                     );
                 }
@@ -23163,7 +23209,7 @@ mod tests {
             format!("POST repos/{REPO}/issues/470/labels"),
             format!("POST repos/{REPO}/issues/470/comments"),
         ];
-        let rerun = format!("POST repos/{REPO}/actions/runs/77/rerun-failed-jobs");
+        let rerun = format!("POST repos/{REPO}/actions/runs/77/rerun");
         // The bot's comment on the pull request, from `at`.
         let reserved = |at: &str| {
             let state = json!({"rounds": 0, "review_head": head, "review_at": at});
@@ -23214,7 +23260,7 @@ mod tests {
             ("a run that ended is not started again", false, json!([{"conclusion": "success"}]), Value::Null, Value::Null, wait(NO_REVIEW), vec![], 0),
             ("a failed one waits without reruns", false, json!([{}]), Value::Null, Value::Null, wait(NO_REVIEW), vec![], 0),
             ("and is re-run once with them", true, json!([{}]), Value::Null, Value::Null,
-                format!("review rerun {REPO}#470 {}: the review job's run https://github.com/{REPO}/actions/runs/77 ended (failure) with no review of the head, so its failed jobs run once more -> re-run", short(&head)),
+                format!("review rerun {REPO}#470 {}: the review job's run https://github.com/{REPO}/actions/runs/77 ended (failure) with no review of the head, so all its jobs run once more -> re-run", short(&head)),
                 vec![rerun], 0),
             ("runs not all read start none", false, json!("unread"), Value::Null, Value::Null,
                 wait(&format!("{NO_REVIEW}, and the review job has more runs since yesterday than the {REVIEW_DISPATCH_READS} read")), vec![], 0),
@@ -23329,7 +23375,7 @@ mod tests {
             }
             // A rerun is a dispatch too, as its run takes a slot.
             let started = writes.iter().any(|w| w.ends_with("/dispatches"));
-            let rerun = writes.iter().any(|w| w.ends_with("/rerun-failed-jobs"));
+            let rerun = writes.iter().any(|w| w.ends_with("/rerun"));
             assert_eq!(outcome.dispatched, usize::from(started || rerun), "{name}");
             if started {
                 let pool = if line.ends_with("openai") {
