@@ -19,8 +19,12 @@ required for three hours, and two failed triage runs waited 17 hours for the
 operator's “Rerun failed jobs” (agent-board#396). With `reruns: true` (off
 unless set), the pass asks GitHub to run a failed run's failed jobs once
 more (`POST …/actions/runs/ID/rerun-failed-jobs`): the same run, inputs and
-event. It does not tell an outage from the agent's own failure, so it does
-this once, on the run's first attempt (`run_attempt` 1). For agent and review
+event. The review job's rerun below runs all its jobs once more instead
+(`POST …/actions/runs/ID/rerun`), so its registration job mints a fresh
+single-use key (#1296); a required-check retry of a review run reruns only
+its failed jobs, so it does not replay a successful review or its
+publication. It does not tell an outage from the agent's own failure, so it
+does this once, on the run's first attempt (`run_attempt` 1). For agent and review
 runs a second failure is a person's; the attempt number on the forge records
 their rerun. Required-check reruns also record the head in the PR's
 `tracker-poll` marker, as described below. Only
@@ -42,7 +46,7 @@ cancelled too.
   changed (re-run, an older one would run the old base's workflow), it is
   re-run as the bot:
   `review rerun OWNER/REPO#N SHA: the review job's run URL ended (failure)
-  with no review of the head, so its failed jobs run once more -> re-run`.
+  with no review of the head, so all its jobs run once more -> re-run`.
   That is a write step within `--max-writes`, paced as a fix round on the fix
   pools (`-> not re-run: why`). Once a head: where any run read was re-run
   already, it is `needs-human: the review job's run URL ended (failure) again

@@ -174,8 +174,9 @@ branch's own failure is never hidden. A job of the review workflow that fails
 because of the head itself is treated as the review's failure too: it is re-run
 once and then goes to a person, not to a fix round.
 
-Such a head then takes the existing review rerun path: the newest run's failed
-jobs run once more within a day of its creation, as a write step. While the
+Such a head then takes the existing review rerun path: all the newest run's
+jobs run once more within a day of its creation, as a write step, so its
+registration job mints a fresh single-use tailnet key (#1296). While the
 newest run is still going the head waits. A run that fails again after a rerun
 goes to a person without a fix round; a run too old to re-run does too with
 `unstall`, and otherwise keeps the fix round. GitHub's run attempt is the

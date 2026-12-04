@@ -210,7 +210,7 @@ one whose review job's verdict counts, whose head waits with no verdict
 title is `review OWNER/REPO#N HEAD` for the current head, optionally
 followed by ` (POOL)`. A run in flight is waited for (`wait: the review
 job's run URL reviews the head`). A run that ended with no review is not
-started again; with `reruns` its failed jobs run once more as
+started again; with `reruns` all its jobs run once more as
 in [reruns](reruns.md#reruns), paced on the pool its title names, else on
 `pr.reviewPools`. Where the runs fill more than a page the head waits,
 rather than get a second review. With no run for the head, it is due a
