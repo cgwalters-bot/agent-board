@@ -5927,14 +5927,15 @@ struct BudgetStop {
     free: usize,
 }
 
-/// Stage 4's terminal constraint and the candidates it did not get to read.
+/// Stage 4's terminal constraint and the candidates deferred by it, separate
+/// from candidates considered without enough facts to make a decision.
 #[derive(Default)]
 struct ScheduleScan {
     reason: Option<String>,
     capped: bool,
-    budget_deferred: bool,
     deferred: usize,
     first_deferred: Option<String>,
+    discovery_deferred: Option<(usize, String)>,
 }
 
 impl ScheduleScan {
@@ -7493,20 +7494,23 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             Err(error) => format!("{error:#}"),
             Ok(Some(why)) => why.clone(),
             Ok(None) if capped => "a start was held by a dispatch or write cap".into(),
-            Ok(None) => scan.reason.unwrap_or_else(|| {
+            Ok(None) => scan.reason.clone().unwrap_or_else(|| {
                 let holds = (self.report.not_ready.iter())
                     .filter(|(kind, _)| {
                         *kind != HoldKind::Unreadable.name() && *kind != NOT_READY_ERROR
                     })
                     .map(|(kind, count)| format!("{count} {kind}"))
                     .collect::<Vec<_>>();
-                match holds.is_empty() {
-                    true => "no eligible candidate found".into(),
-                    false => format!("no candidate admitted (holds: {})", holds.join(", ")),
+                if !holds.is_empty() {
+                    format!("no candidate admitted (holds: {})", holds.join(", "))
+                } else if self.unread > 0 {
+                    "no candidate admitted".into()
+                } else {
+                    "no eligible candidate found".into()
                 }
             }),
         };
-        let unread = scan.deferred + self.unread;
+        let deferred = scan.deferred;
         let first = scan
             .first_deferred
             .map_or(String::new(), |item| format!(", first deferred {item}"));
@@ -7561,8 +7565,28 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     }
                     outcome
                 };
-                if started.is_empty() || scan.budget_deferred || self.unread > 0 {
-                    outcome.push_str(&format!("; {unread} candidate(s) unread{first}"));
+                if deferred > 0
+                    && let Some(why) = &scan.reason
+                    && (why != &reason
+                        || !started.is_empty()
+                        || !unconfirmed.is_empty()
+                        || !failed.is_empty())
+                {
+                    outcome.push_str(&format!("; scan stopped: {why}"));
+                }
+                if started.is_empty() || deferred > 0 || self.unread > 0 {
+                    outcome.push_str(&format!("; {deferred} candidate(s) deferred{first}"));
+                }
+                if let Some((count, first)) = &scan.discovery_deferred {
+                    outcome.push_str(&format!(
+                        "; discovery request budget: {count} candidate(s) deferred, first deferred {first}"
+                    ));
+                }
+                if self.unread > 0 {
+                    outcome.push_str(&format!(
+                        "; {} candidate decision(s) incomplete",
+                        self.unread
+                    ));
                 }
                 Some(format!("schedule: {pool} under pace; {outcome}"))
             })
@@ -7684,7 +7708,6 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             }
             if Instant::now() > self.client.bounds.admit_by {
                 self.unconsidered += left;
-                scan.budget_deferred = true;
                 scan.defer("time budget exhausted".into(), left, &facts.issue);
                 self.line(format!(
                     "time: the pass ran past {PASS_SECONDS_LIMIT} seconds; {left} candidate(s) deferred"
@@ -7785,7 +7808,6 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 }
                 Step::Stop(why, halt) => {
                     self.unconsidered += left;
-                    scan.budget_deferred |= matches!(halt, Halt::Budget | Halt::Time);
                     scan.defer(why.clone(), left, &facts.issue);
                     let read = match halt {
                         Halt::Budget if visited > 0 => {
@@ -8448,12 +8470,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 rank(&board.options, priority, facts.priority.as_deref(), facts),
             )
         }) {
-            scan.budget_deferred = true;
-            scan.defer(
-                "request budget exhausted during candidate discovery".into(),
-                deferred.len(),
-                &first.issue,
-            );
+            scan.discovery_deferred = Some((deferred.len(), first.issue.display()));
             self.candidates_deferred(deferred.len());
         }
         // Keep the same peer order until the scan completes. Re-shuffling

@@ -1341,6 +1341,16 @@ mod tests {
                     report.lines
                 );
                 assert!(
+                    report.lines.iter().any(|line| {
+                        line.starts_with("schedule: claude under pace; no start:")
+                            && line.ends_with(
+                                "; 0 candidate(s) deferred; 1 candidate decision(s) incomplete",
+                            )
+                    }),
+                    "{case}: {:#?}",
+                    report.lines
+                );
+                assert!(
                     !report
                         .lines
                         .iter()

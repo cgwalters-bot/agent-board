@@ -310,9 +310,12 @@ considered, starts included, for R requests`), to tell them from the stage's own
 reads: the board, run listings and leases (agent-board#789). After scheduling,
 each pool with positive paced headroom gets one `schedule: POOL under pace;`
 outcome. It lists the items started (or proposed in preview), or says why
-none started on that pool. If the scan stops early, the outcome reports how
-many candidates remain unread and names the first deferred item; unread
-candidates are not counted as holds. Whenever no candidate started,
+none started on that pool. If the scan stops early, the outcome reports why,
+how many candidates were deferred and the first deferred item. Deferrals
+during discovery are reported separately from the ranked walk's stop. Candidates
+with incomplete decisions (for example, a promotion handoff that needs the
+supervisor) are counted separately: they do not mean the walk stopped early.
+Whenever no candidate started,
 stage 4 also says which candidate came first in its order and what became of
 it, and the first found ready, which only `--max-dispatch` leaves unstarted
 (`schedule: no candidate started; first candidate OWNER/REPO#N: held: …; first
