@@ -1633,7 +1633,7 @@ fn evaluate_noting(
         ensure!(ids.insert(id), "duplicate comment evidence");
         let created = at(&comment["created_at"])?;
         ensure!(
-            created <= now && previous.is_none_or(|p| created >= p),
+            previous.is_none_or(|p| created >= p),
             "out-of-order comments"
         );
         previous = Some(created);
@@ -1650,7 +1650,10 @@ fn evaluate_noting(
                 && observed.author.as_deref() == Some(author),
             "comment identity/edit evidence mismatch"
         );
-        if !author.eq_ignore_ascii_case(&config.operator) {
+        // Posted while this pass runs: select as of `now`, so a command posted
+        // since is ignored, even one superseding an earlier command; the next
+        // pass sees it. Receipt checks below still see every listed comment.
+        if created > now || !author.eq_ignore_ascii_case(&config.operator) {
             continue;
         }
         ensure!(

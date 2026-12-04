@@ -17,6 +17,8 @@ const BASE_SET: &str = "2026-10-22T03:25:47Z";
 /// After the head was pushed but before the approval and command.
 const STALE: &str = "2026-10-22T12:00:00Z";
 const COMMAND: &str = "2026-10-23T00:00:00Z";
+/// Later than the recording's `now`, as for a comment posted during the pass.
+const AFTER_NOW: &str = "2099-01-01T00:00:00Z";
 const POLICY_FIXTURE: &str =
     include_str!("../../../../fixtures/promote/policy-public-2026-11-04.json");
 const TRACKER: &str = "repos/cgwalters-forge/tracker";
@@ -5229,6 +5231,39 @@ fn recorded_scenarios() {
                 comments(r).as_array_mut().unwrap().push(old);
             },
             hold("out-of-order comments"),
+        ),
+        (
+            "comment posted during the pass",
+            |r| {
+                let mut late = comments(r)[0].clone();
+                late["id"] = json!(2);
+                late["created_at"] = json!(AFTER_NOW);
+                late["updated_at"] = json!(AFTER_NOW);
+                late["body"] = json!("/promote --human-text");
+                comments(r).as_array_mut().unwrap().push(late);
+            },
+            candidate(false),
+        ),
+        (
+            "other comment posted during the pass",
+            |r| {
+                let mut late = comments(r)[0].clone();
+                late["id"] = json!(2);
+                late["created_at"] = json!(AFTER_NOW);
+                late["updated_at"] = json!(AFTER_NOW);
+                late["user"]["login"] = json!("someone-else");
+                late["body"] = json!("LGTM");
+                comments(r).as_array_mut().unwrap().push(late);
+            },
+            candidate(false),
+        ),
+        (
+            "command posted during the pass",
+            |r| {
+                comments(r)[0]["created_at"] = json!(AFTER_NOW);
+                comments(r)[0]["updated_at"] = json!(AFTER_NOW);
+            },
+            hold(none),
         ),
         (
             "ambiguous command",
