@@ -1112,6 +1112,17 @@ run apply would refuse, after which the pull request was labelled
 the file is the head repository's own decision, made in a commit to its
 default branch; the poll never writes it.
 
+A repository whose default branch cannot carry the file, such as a fork kept
+equal to its upstream, can be accepted by the caller instead, as apply accepts
+it: the `--fix-bounds` file whose `repos` lists the pull request's repository
+and whose `branches` admit its head branch lists the head repository, as
+`owner/repo` or `owner/*`, in its `[github.outputs]` `own-branch-repos`
+(agentic-job#5300). Then the poll accepts the round without reading the file
+(agent-board#1305). Neither another file's list nor one admitting only by
+`own_author` counts, since the caller picks the run's file by its target
+repository. A glob in any other form is left out, so such a head's file is
+read as before; apply checks the list again and stays the check.
+
 With the pass's [`pr.ownSpaceOnly: true`](pass/configuration.md#one-configuration-file) (off
 by default; a standalone poll's `ownSpaceOnly`), the poll writes nothing in a
 followed repository outside our own space, the organization of `dispatchRepo`
