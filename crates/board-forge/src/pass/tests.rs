@@ -380,6 +380,220 @@ fn issue_intake_lookback_backfills_work_repositories_in_bounded_steps() {
     }
 }
 
+/// agent-board#1260's issue: enrolled, Todo, with no Priority or plan.
+const UPSTREAM_ISSUE: &str = "ostreedev/ostree#3703";
+
+/// The recorded board, whose ranked candidates take every WIP slot, with
+/// [`UPSTREAM_ISSUE`] on it, opened by `author` with `priority` and
+/// `comments`, in a followed repository that intake has listed.
+fn upstream_fixture(author: &str, priority: Option<&str>, comments: Vec<Value>) -> Replay {
+    let mut replay = without_epics(replay());
+    let node = json!({"content":{"__typename":"Issue","author":{"login":author},
+        "closedByPullRequestsReferences":{"nodes":[],"totalCount":0},
+        "createdAt":"2026-10-20T00:00:00Z","issueDependenciesSummary":{"blockedBy":0},
+        "labels":{"nodes":[],"totalCount":0},"number":3703,"parent":null,
+        "repository":{"nameWithOwner":"ostreedev/ostree"},"state":"OPEN"},
+        "priority":priority.map(|p| json!({"name":p})),"status":{"name":"Todo"}});
+    for entry in &mut replay.requests {
+        if let Some(nodes) = entry["answer"]
+            .pointer_mut("/data/repositoryOwner/projectV2/items/nodes")
+            .and_then(Value::as_array_mut)
+        {
+            nodes.push(node.clone());
+        }
+    }
+    let vars = json!({"owner":"ostreedev","name":"ostree","number":3703,"after":null});
+    replay
+        .requests
+        .push(json!({"request":graphql_key(plan::COMMENTS_QUERY, &vars),
+        "answer":{"data":{"repository":{"issue":{"comments":{"nodes":comments,
+            "pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}}));
+    let variables = json!({"owner":"ostreedev","name":"ostree",
+        "since": (replay.now - time::Duration::days(2)).format(&Rfc3339).unwrap()});
+    replay.requests.push(
+        json!({"request":graphql_key(&intake::query(false), &variables),
+        "answer":{"data":{"repository":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}),
+    );
+    for path in ["events?per_page=100", "pulls?state=open&per_page=100"] {
+        replay.requests.push(
+            json!({"request":{"get":format!("{API_ROOT}repos/ostreedev/ostree/{path}")},
+            "answer":{"status":200,"body":[],"link":null}}),
+        );
+    }
+    rest_comment_pages(&mut replay);
+    replay
+}
+
+/// `config` following [`UPSTREAM_ISSUE`]'s repository with intake, as a work
+/// repository, with `operatorIntakeFirst` set to `first`.
+fn upstream_config(first: bool) -> Config {
+    let mut work: Vec<Value> = serde_json::from_str::<Value>(CONFIG).unwrap()["workRepositories"]
+        .as_array()
+        .unwrap()
+        .clone();
+    work.push(json!("ostreedev/ostree"));
+    config(
+        json!({"issueIntake":true,"state":"state.json","follow":["ostreedev/ostree"],
+        "workRepositories":work,"pr":{"fixPools":["claude"]},"operatorIntakeFirst":first}),
+    )
+}
+
+/// agent-board#1260: an operator-opened upstream issue with no Priority or
+/// plan, behind candidates that take every slot, is never reached; with
+/// `operatorIntakeFirst` it is considered first, named on a line of its
+/// own, and starts its triage where nothing holds it.
+#[test]
+fn operator_intake_first_reaches_an_unranked_upstream_issue() {
+    let named = format!(
+        "schedule: operatorIntakeFirst: 1 operator-opened upstream issue(s) without a Priority considered first: {UPSTREAM_ISSUE}"
+    );
+    let start = format!("start triage {UPSTREAM_ISSUE} pool=claude");
+    let capped = format!("held by --max-dispatch: {start}");
+    let planned = comments_468(&mut replay()).clone();
+    let triage = json!({"id": 7, "display_title": format!("triage {UPSTREAM_ISSUE} (claude)"),
+        "html_url": "https://github.com/cgwalters-forge/tracker/actions/runs/7"});
+    // (case, operatorIntakeFirst, author, Priority, comments, runs in
+    // flight, --max-dispatch, named first, the line about it)
+    for (name, first, author, priority, comments, runs, dispatch, first_line, line) in [
+        (
+            "off",
+            false,
+            "cgwalters",
+            None,
+            vec![],
+            None,
+            None,
+            false,
+            None,
+        ),
+        (
+            "on",
+            true,
+            "cgwalters",
+            None,
+            vec![],
+            None,
+            None,
+            true,
+            Some(start.as_str()),
+        ),
+        // Only the operator reorders work: a visitor's issue is no
+        // candidate at all, and the bot's keeps its rank.
+        (
+            "visitor",
+            true,
+            "visitor",
+            None,
+            vec![],
+            None,
+            None,
+            false,
+            None,
+        ),
+        (
+            "bot",
+            true,
+            "cgwalters-bot",
+            None,
+            vec![],
+            None,
+            None,
+            false,
+            None,
+        ),
+        // Once it has a Priority, that ranks it.
+        (
+            "ranked",
+            true,
+            "cgwalters",
+            Some("P3"),
+            vec![],
+            None,
+            None,
+            false,
+            None,
+        ),
+        // First, but not started twice.
+        (
+            "in flight",
+            true,
+            "cgwalters",
+            None,
+            vec![],
+            Some(triage.clone()),
+            None,
+            true,
+            Some("hold ostreedev/ostree#3703: a run is in flight"),
+        ),
+        (
+            "dispatched plan",
+            true,
+            "cgwalters",
+            None,
+            planned.clone(),
+            None,
+            None,
+            true,
+            Some(
+                "hold ostreedev/ostree#3703: plan 6332112108@2026-10-22T03:40:56Z was dispatched already",
+            ),
+        ),
+        // A spent cap still holds its start.
+        (
+            "capped",
+            true,
+            "cgwalters",
+            None,
+            vec![],
+            None,
+            Some(0),
+            true,
+            Some(capped.as_str()),
+        ),
+    ] {
+        let mut replay = upstream_fixture(author, priority, comments);
+        if let Some(run) = &runs {
+            in_flight(&mut replay, vec![run.clone()]);
+        }
+        let limits = Limits {
+            dispatch,
+            ..Limits::default()
+        };
+        let report = block(run(
+            &replay,
+            &replay,
+            &upstream_config(first),
+            State::default(),
+            (Mode::Preview, limits),
+            replay.now,
+        ))
+        .unwrap();
+        let lines = &report.lines;
+        assert_eq!(report.failures, 0, "{name}: {lines:#?}");
+        assert_eq!(lines.contains(&named), first_line, "{name}: {lines:#?}");
+        let about: Vec<_> = (lines.iter())
+            .filter(|l| l.contains(UPSTREAM_ISSUE) && !l.starts_with("schedule:"))
+            .collect();
+        match line {
+            Some(line) => assert!(
+                about.len() == 1 && about[0].starts_with(line),
+                "{name}: {lines:#?}"
+            ),
+            None => assert!(about.is_empty(), "{name}: {lines:#?}"),
+        }
+        // Whatever became of it, the rest of the ranked work still waits
+        // on the same WIP.
+        assert!(
+            lines.iter().any(|l| l.starts_with("wip: no slot left; ")),
+            "{name}: {lines:#?}"
+        );
+    }
+    let mut settings: Value = serde_json::from_str(CONFIG).unwrap();
+    settings["operatorIntakeFirst"] = json!(true);
+    let error = Config::parse(&settings.to_string()).unwrap_err();
+    assert!(format!("{error:#}").contains("operatorIntakeFirst needs issueIntake"));
+}
+
 /// Extend the existing applying forge with checked project-field receipts.
 struct IntakeForge {
     forge: Forge,
@@ -19530,7 +19744,7 @@ fn publication_memo_preserves_legacy_hold_scope() {
     // holds configured. Changing scheduling policy may intentionally rekey them.
     assert_eq!(
         hold_scope(&config(settings.clone()), "response-scope"),
-        "69af4673b43156d69ed74a586da35dfab1318147bb8cdc9d58562dd54bba95fc"
+        "4cbf61b1f827aec5ae17bb0b4afb22cc20a354541eec3897c4b300edd6e8a794"
     );
     settings["holds"] =
         json!({"repository": "cgwalters-forge/tracker", "issue": 1, "needsYou": true});
@@ -19541,7 +19755,7 @@ fn publication_memo_preserves_legacy_hold_scope() {
         let config = config(settings.clone());
         assert_eq!(
             hold_scope(&config, "response-scope"),
-            "e17943bc5f3c39e2c07959d9b72bf68fceb40340e7aa6183147fcf65f29f224a",
+            "c018bb312fb18afe672030e80658a78451a37bd1e884287631bdbbea484bd7f1",
             "memoEpicActivity: {memo:?}"
         );
         assert_eq!(

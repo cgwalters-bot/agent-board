@@ -80,7 +80,23 @@ caps still apply; intake cannot promise a start while those gates hold it.
 Followed repositories outside `workRepositories` can be enrolled, but this does
 not grant permission to start work there.
 
+An issue with no Priority ranks last, and until something triages it nothing
+gives it one: behind candidates that take every WIP slot it is never reached,
+and only counted in the `wip: no slot left` line ([#1260](https://github.com/cgwalters-forge/agent-board/issues/1260)).
+`operatorIntakeFirst: true` (off by default, needs `issueIntake`) orders such
+an issue ahead of the ranked candidates when the operator opened it, it is
+unparented, Todo with no Priority, and in a followed work repository outside
+our own space; a `schedule: operatorIntakeFirst: …` line names each one. Due
+sessions, the focus epic's children and a scan resumed after a budget stop
+still come before it. Only the operator's issues qualify, so that no one else,
+the bot included, can put work ahead of what the board ranks; until someone
+gives the issue a Priority it stays ordered first, its plan included. It only
+reorders: holds, dispatch records, runs in flight, WIP, pacing and caps decide
+as for any candidate, and its triage runs through the existing checked plan
+path.
+
 Caller activation: in `cgwalters-forge/tracker`, `.github/pass.json`, set
 `issueIntake` to `true` after updating the agent-board revision, and
-`intakeLookbackDays` to backfill on its first pass. No deployed configuration
+`intakeLookbackDays` to backfill on its first pass, and `operatorIntakeFirst`
+to `true` for the operator's upstream issues. No deployed configuration
 is changed here.

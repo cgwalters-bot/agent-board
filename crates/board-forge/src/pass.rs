@@ -291,6 +291,9 @@ const EDITED_SINCE: &str = "the issue was edited after this verdict";
 /// Why [`TriageScope::Epics`] starts no triage run on an issue outside
 /// every live epic.
 const OUTSIDE_EPICS: &str = "outside every live epic, so not triaged (triage scope epics)";
+/// The board Status of work ready to start, which
+/// [`Config::operator_intake_first`] reads.
+const TODO_STATUS: &str = "Todo";
 
 /// What a triage plan posted again by [`Scheduler::follow_up`] says first.
 const AGAIN: &str = "The board pass asks a triage run to plan this issue again.";
@@ -654,6 +657,12 @@ pub struct Config {
     /// back this many days instead of two, enrolling older open issues
     /// ([`intake`]).
     pub intake_lookback_days: Option<u16>,
+    /// Off by default: stage 4 orders an operator-opened Todo issue of an
+    /// intake-followed repository outside our own space, with no Priority,
+    /// ahead of the ranked candidates (focus children and sessions still go
+    /// first), so that it gets its triage ([`Self::intake_first`]).
+    #[serde(default)]
+    pub operator_intake_first: bool,
     /// Off unless set: stage 2 also follows up to this many repositories a
     /// pass where the bot has an open pull request, besides those the live
     /// epics name, which it follows first, and never merges in those it
@@ -1533,6 +1542,21 @@ impl Config {
                 .any(|r| r.eq_ignore_ascii_case(repository))
     }
 
+    /// With [`Self::operator_intake_first`], whether `facts` goes ahead of the
+    /// ranked candidates: unparented, opened by the operator, Todo with no
+    /// Priority, in an intake-followed repository outside our own space.
+    /// Only the operator's issues, as only the operator may reorder work
+    /// ahead of what the board ranks; once it has a Priority, that ranks it.
+    fn intake_first(&self, facts: &Facts) -> bool {
+        self.operator_intake_first
+            && facts.parent.is_none()
+            && facts.priority.is_none()
+            && facts.status.as_deref() == Some(TODO_STATUS)
+            && is(facts.author.as_deref(), &[self.operator.as_str()])
+            && self.intakes(&facts.issue.repository)
+            && !poll::our_space(&self.dispatch_repo, &self.bot, &facts.issue.repository)
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
         let config = Self::parse_sources(text)?;
         ensure!(
@@ -1741,6 +1765,10 @@ impl Config {
                 intake::MAX_LOOKBACK_DAYS
             );
         }
+        ensure!(
+            !self.operator_intake_first || self.issue_intake,
+            "operatorIntakeFirst needs issueIntake"
+        );
         if let Some(board) = self.forgejo_board() {
             board.validate()?;
             ensure!(
@@ -8490,6 +8518,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         self.scan_order = seed;
         ranked.sort_by_cached_key(|(rank, facts)| {
             (
+                !config.intake_first(facts),
                 schedule_tier(rank, facts, board, config.top_down),
                 seed.map(|seed| shuffle_key(seed, &rank.3, Some(rank.4))),
                 rank.clone(),
@@ -8498,6 +8527,19 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         self.report.tally.1.candidates = Some(ranked.len());
         let line = candidates_line(config, ranked.len(), (visitors, outside.len(), unparented));
         self.line(line);
+        // Named, so that one a cap or a full WIP defers is still in the
+        // pass's output, not only counted.
+        let first: Vec<String> = (ranked.iter())
+            .filter(|(_, facts)| config.intake_first(facts))
+            .map(|(_, facts)| facts.issue.display())
+            .collect();
+        if !first.is_empty() {
+            self.line(format!(
+                "schedule: operatorIntakeFirst: {} operator-opened upstream issue(s) without a Priority considered first: {}",
+                first.len(),
+                first.join(", ")
+            ));
+        }
         for entry in outside {
             self.record(entry);
         }
