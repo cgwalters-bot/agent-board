@@ -4,13 +4,13 @@
 //! pass workflow again unless a newer applying run will. Every name, input
 //! and interval is the caller's.
 use crate::github::API_ROOT;
-use crate::poll::{Rest, validate_repository};
+use crate::poll::{Rest, next_link, validate_repository};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::time::Duration;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 /// Tries of each GitHub call: one 5xx must not end the chain.
 pub const TRIES: u32 = 4;
@@ -29,8 +29,7 @@ pub const MAX_RETRY_WAIT: Duration = Duration::from_secs(120);
 /// Runs a page of the run listing holds, GitHub's most.
 pub const RUN_PAGE: usize = 100;
 
-/// Pages of the pass workflow's runs read for this run, newest first: the
-/// listing must reach back to it, else a newer run may be unseen.
+/// Pages allowed for the complete listing of possible newer owners.
 pub const RUN_PAGES: usize = 2;
 
 /// The longest pass interval: a GitHub-hosted job runs at most six hours, so
@@ -181,40 +180,37 @@ fn newest_auxiliary_run(runs: &[Value], ignore_comments: bool) -> Result<Option<
     Ok(None)
 }
 
-/// The newest run in `runs` other than `settings.run` that continues the
+/// The newest run on this page that continues the
 /// chain: an applying pass run on the branch, still to finish, and created
-/// after this run (by ID within the same second). `runs` must hold this run,
-/// else a newer one may be unlisted.
-pub fn newer_run(runs: &[Value], settings: &Settings) -> Result<Option<u64>> {
-    let me = runs
-        .iter()
-        .find(|run| run["id"].as_u64() == Some(settings.run))
-        .with_context(|| {
-            format!(
-                "run {} is not among the newest {} runs of {}",
-                settings.run,
-                RUN_PAGE * RUN_PAGES,
-                settings.pass.file
-            )
-        })?;
-    let me = (created(me)?, settings.run);
+/// after this run (by ID within the same second).
+fn newer_run(
+    runs: &[Value],
+    current: (OffsetDateTime, u64),
+    settings: &Settings,
+) -> Result<Option<u64>> {
+    let mut newest = current;
     for run in runs {
-        let id = run["id"].as_u64().context("a run without an id")?;
+        let id = run_id(run)?;
+        if id == current.1 {
+            continue;
+        }
         let applying = match text(run, "event")? {
             SCHEDULE_EVENT => true,
             DISPATCH_EVENT => text(run, "display_title")? == settings.apply_title,
             _ => false,
         };
-        if id != settings.run
+        if applying
             && text(run, "head_branch")? == settings.branch
             && UNFINISHED.contains(&text(run, "status")?)
-            && applying
-            && (created(run)?, id) > me
         {
-            return Ok(Some(id));
+            newest = newest.max((created(run)?, id));
         }
     }
-    Ok(None)
+    Ok((newest > current).then_some(newest.1))
+}
+
+fn run_id(run: &Value) -> Result<u64> {
+    run["id"].as_u64().context("a run without an id")
 }
 
 fn text<'a>(run: &'a Value, field: &str) -> Result<&'a str> {
@@ -251,13 +247,38 @@ pub fn run(
         "repos/{}/actions/runs/{}",
         settings.repository, settings.run
     );
-    let started = next.tries(err, &format!("GET {path}"), || {
-        let at = get(rest, &path)?["run_started_at"]
-            .as_str()
-            .map(str::to_owned)
-            .with_context(|| format!("no start time for run {}", settings.run))?;
-        OffsetDateTime::parse(&at, &Rfc3339).with_context(|| format!("run_started_at {at:?}"))
+    let (started, current, workflow_id) = next.tries(err, &format!("GET {path}"), || {
+        let run = get(rest, &path)?;
+        let id = run_id(&run)?;
+        ensure!(
+            id == settings.run,
+            "expected run {}, got {id}",
+            settings.run
+        );
+        let branch = text(&run, "head_branch")?;
+        ensure!(
+            branch == settings.branch,
+            "run {id}: expected branch {:?}, got {branch:?}",
+            settings.branch
+        );
+        let workflow_id = run["workflow_id"]
+            .as_u64()
+            .filter(|id| *id != 0)
+            .with_context(|| format!("run {id}: missing or invalid workflow_id"))?;
+        let at = text(&run, "run_started_at")?;
+        let started = OffsetDateTime::parse(at, &Rfc3339)
+            .with_context(|| format!("run_started_at {at:?}"))?;
+        Ok((started, (created(&run)?, id), workflow_id))
     })?;
+    // The current run need not be in the branch/workflow listing. Verify
+    // its scope directly before waiting or making any dispatch decisions.
+    let expected_workflow_id = next.pass_workflow_id(err)?;
+    ensure!(
+        workflow_id == expected_workflow_id,
+        "run {}: expected workflow {:?} (ID {expected_workflow_id}), got ID {workflow_id}",
+        settings.run,
+        settings.pass.file
+    );
     let wait = wait_for(started, clock.now(), settings.interval);
     if settings.dry_run {
         writeln!(out, "would wait {}s", wait.as_secs())?;
@@ -284,10 +305,7 @@ pub fn run(
         if attempt > 1 {
             clock.sleep(retry_wait(attempt));
         }
-        match next
-            .pass_runs(err)
-            .and_then(|runs| newer_run(&runs, settings))
-        {
+        match next.pass_owner(err, current) {
             Ok(Some(id)) => {
                 writeln!(out, "run {id} continues the chain; not starting another")?;
                 return Ok(());
@@ -340,41 +358,109 @@ impl<R: Rest, C: Clock> Next<'_, R, C> {
         }
     }
 
+    /// Resolve a workflow filename to the ID reported in the run metadata.
+    fn pass_workflow_id(&self, err: &mut impl Write) -> Result<u64> {
+        let file = &self.settings.pass.file;
+        if let Ok(id) = file.parse::<u64>() {
+            return Ok(id);
+        }
+        let path = format!(
+            "repos/{}/actions/workflows/{file}",
+            self.settings.repository
+        );
+        self.tries(err, &format!("GET {path}"), || {
+            get(self.rest, &path)?["id"]
+                .as_u64()
+                .filter(|id| *id != 0)
+                .with_context(|| format!("GET {path}: missing or invalid workflow ID"))
+        })
+    }
+
     /// Page `page` of `workflow`'s runs on the branch, newest first.
-    fn runs_page(&self, err: &mut impl Write, workflow: &str, page: usize) -> Result<Vec<Value>> {
+    fn runs_page(
+        &self,
+        err: &mut impl Write,
+        workflow: &str,
+        created_filter: &str,
+        page: usize,
+    ) -> Result<(Vec<Value>, Option<u64>, bool)> {
         let Settings {
             repository, branch, ..
         } = self.settings;
         let branch: String = url::form_urlencoded::byte_serialize(branch.as_bytes()).collect();
         let path = format!(
-            "repos/{repository}/actions/workflows/{workflow}/runs?branch={branch}&exclude_pull_requests=true&per_page={RUN_PAGE}&page={page}"
+            "repos/{repository}/actions/workflows/{workflow}/runs?branch={branch}&exclude_pull_requests=true{created_filter}&per_page={RUN_PAGE}&page={page}"
         );
         self.tries(err, &format!("GET {path}"), || {
-            let body = get(self.rest, &path)?;
-            body["workflow_runs"]
+            let response = self.rest.get(&format!("{API_ROOT}{path}"), None)?;
+            ensure!(
+                response.status == 200,
+                "GET {path}: HTTP {}",
+                response.status
+            );
+            let runs = response.body["workflow_runs"]
                 .as_array()
                 .cloned()
-                .with_context(|| format!("GET {path}: no workflow_runs"))
+                .with_context(|| format!("GET {path}: no workflow_runs"))?;
+            let has_next = response.link.as_deref().and_then(next_link).is_some();
+            Ok((runs, response.body["total_count"].as_u64(), has_next))
         })
     }
 
-    /// The pass workflow's newest runs, back to this run if [`RUN_PAGES`]
-    /// reach it.
-    fn pass_runs(&self, err: &mut impl Write) -> Result<Vec<Value>> {
-        let mut runs = Vec::new();
+    /// A newer owner is enough to defer; only dispatch needs complete coverage.
+    fn pass_owner(
+        &self,
+        err: &mut impl Write,
+        current: (OffsetDateTime, u64),
+    ) -> Result<Option<u64>> {
+        let since = current.0.to_offset(UtcOffset::UTC).format(&Rfc3339)?;
+        let filter: String =
+            url::form_urlencoded::byte_serialize(format!(">={since}").as_bytes()).collect();
+        let filter = format!("&created={filter}");
+        let mut seen = BTreeSet::new();
+        let mut expected = None;
         for page in 1..=RUN_PAGES {
-            let listed = self.runs_page(err, &self.settings.pass.file, page)?;
-            let full = listed.len() >= RUN_PAGE;
-            runs.extend(listed);
-            if !full
-                || runs
-                    .iter()
-                    .any(|r| r["id"].as_u64() == Some(self.settings.run))
-            {
-                break;
+            let (listed, total, has_next) =
+                self.runs_page(err, &self.settings.pass.file, &filter, page)?;
+            if let Some(owner) = newer_run(&listed, current, self.settings)? {
+                return Ok(Some(owner));
+            }
+            let total = total.context("pass run listing has no total_count")?;
+            ensure!(
+                expected.is_none_or(|expected| expected == total),
+                "pass run listing total_count changed across pages"
+            );
+            expected = Some(total);
+            ensure!(
+                total <= (RUN_PAGE * RUN_PAGES) as u64,
+                "pass run listing total_count {total} exceeds {RUN_PAGES} pages"
+            );
+            let has_more = total > (page * RUN_PAGE) as u64;
+            // Compare both signals, but keep building requests from the scoped query.
+            ensure!(
+                has_more == has_next,
+                "pass run listing page {page}: total_count {total} disagrees with Link"
+            );
+            // A short interior page leaves a gap at the API's next page offset.
+            ensure!(
+                listed.len() <= RUN_PAGE && (!has_more || listed.len() == RUN_PAGE),
+                "pass run listing page {page} has an invalid size ({})",
+                listed.len()
+            );
+            for run in &listed {
+                let id = run_id(run)?;
+                ensure!(seen.insert(id), "pass run listing has duplicate run {id}");
+            }
+            if !has_more {
+                ensure!(
+                    seen.len() as u64 == total,
+                    "pass run listing total_count {total} disagrees with {} unique runs read",
+                    seen.len()
+                );
+                return Ok(None);
             }
         }
-        Ok(runs)
+        bail!("pass run listing exceeds {RUN_PAGES} pages")
     }
 
     /// Start an auxiliary workflow when its newest run that counts is stale. An
@@ -387,7 +473,8 @@ impl<R: Rest, C: Clock> Next<'_, R, C> {
         err: &mut impl Write,
     ) -> Result<()> {
         let file = &supervisor.workflow.file;
-        let newest = newest_auxiliary_run(&self.runs_page(err, file, 1)?, ignore_comments)?;
+        let (runs, ..) = self.runs_page(err, file, "", 1)?;
+        let newest = newest_auxiliary_run(&runs, ignore_comments)?;
         let now = self.clock.now();
         if !supervisor_due(newest, now, supervisor.stale) {
             let age = newest.map_or(0, |created| (now - created).whole_minutes());
