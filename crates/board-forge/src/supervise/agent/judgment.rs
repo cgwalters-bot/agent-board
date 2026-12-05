@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 mod infrastructure;
+mod unstick;
 
 pub const ACTIONS: &[&str] = &[
     "comment",
@@ -21,6 +22,7 @@ pub const ACTIONS: &[&str] = &[
     "clear_needs_human",
     "release_listed",
     "supervisor_hold",
+    "review",
     "replace_state",
     "status_update",
 ];
@@ -271,6 +273,12 @@ pub enum Write {
         repository: String,
         item: u64,
     },
+    /// Releases the pass's stop on a pull request whose review run failed or
+    /// was cancelled, so that the pass starts a fresh one ([`unstick`]).
+    Review {
+        repository: String,
+        item: u64,
+    },
     ReplaceState {
         body: String,
     },
@@ -388,17 +396,27 @@ pub fn parse_batch(source: &str, policy: &Policy) -> Result<Vec<Checked>> {
     }
     // Every target is checked before the first write, so a dispatch could not
     // see a comment posted earlier in its own batch; the run would read it.
+    let key = |(repo, item): (&str, u64)| (repo.to_ascii_lowercase(), item);
     let commented: BTreeSet<_> = requests
         .iter()
         .filter(|r| r.action() == "comment")
         .filter_map(Checked::issue)
-        .map(|(repo, item)| (repo.to_ascii_lowercase(), item))
+        .map(key)
         .collect();
     ensure!(
-        !requests.iter().any(|r| matches!(r, Checked::Dispatch(d)
-            if commented.contains(&(d.repository.to_ascii_lowercase(), d.item)))),
+        !requests
+            .iter()
+            .any(|r| r.starts_run() && r.issue().is_some_and(|i| commented.contains(&key(i)))),
         "A comment and a dispatch on one item"
     );
+    // Each releases the pass's stop, so a second finds none.
+    let mut stopped = BTreeSet::new();
+    for r in &requests {
+        if unstick::ACTIONS.contains(&r.action()) {
+            let item = r.issue().map(key).context("A stop action names no item")?;
+            ensure!(stopped.insert(item), "Two stop actions on one pull request");
+        }
+    }
     Ok(requests)
 }
 
@@ -488,10 +506,17 @@ impl Checked {
                 Write::ClearNeedsHuman { .. } => "clear_needs_human",
                 Write::ReleaseListed { .. } => "release_listed",
                 Write::SupervisorHold { .. } => "supervisor_hold",
+                Write::Review { .. } => "review",
                 Write::ReplaceState { .. } => "replace_state",
                 Write::StatusUpdate { .. } => "status_update",
             },
         }
+    }
+
+    /// Whether the request starts a run that reads its item, or has the pass
+    /// start one.
+    fn starts_run(&self) -> bool {
+        matches!(self, Self::Dispatch(_) | Self::Write(Write::Review { .. }))
     }
 
     fn issue(&self) -> Option<(&str, u64)> {
@@ -511,7 +536,8 @@ impl Checked {
                 }
                 | Write::ClearNeedsHuman {
                     repository, item, ..
-                },
+                }
+                | Write::Review { repository, item },
             ) => Some((repository, *item)),
             _ => None,
         }
@@ -619,6 +645,10 @@ impl Checked {
                     ensure!(*triage_comment > 0, "Missing triage receipt");
                 }
                 Write::RemoveNeedsHuman { .. } => (),
+                Write::Review { .. } => ensure!(
+                    p.agent.pass_config.is_some(),
+                    "No configured pass configuration"
+                ),
                 Write::ReleaseListed { repository, item } => ensure!(
                     listed(p, repository, *item).is_some(),
                     "The item is not on the release list"
@@ -720,6 +750,9 @@ impl Checked {
         if let Self::Write(Write::PlanEpic { epic, .. }) = self {
             return plan_epic_ready(api, p, *epic, now);
         }
+        if let Self::Write(w @ Write::Review { .. }) = self {
+            return unstick::ready(api, p, w);
+        }
         if let Self::Write(Write::StatusUpdate {
             summary,
             notes,
@@ -753,10 +786,17 @@ impl Checked {
             match this {
                 // Later dispatches refuse the conversation once the note is in
                 // it; a run already started would read it unchecked.
-                Self::Write(Write::Comment { .. }) => ensure!(
-                    !super::in_flight(api, p, repo, item)?,
-                    "The item has a run in flight"
-                ),
+                Self::Write(Write::Comment { .. }) => {
+                    ensure!(
+                        !super::in_flight(api, p, repo, item)?,
+                        "The item has a run in flight"
+                    );
+                    ensure!(
+                        !(issue["pull_request"].is_object()
+                            && unstick::reviewing(api, p, repo, item)?),
+                        "The pass has a review pending on the pull request"
+                    );
+                }
                 Self::Write(Write::Close {
                     triage_run,
                     triage_comment,
@@ -874,6 +914,7 @@ impl Checked {
                 } => {
                     return infrastructure::apply(api, p, repository, *item, owner, *fix);
                 }
+                Write::Review { .. } => return unstick::apply(api, p, w),
                 Write::PlanEpic {
                     epic,
                     reason: PlanReason::NoRunnableWork,
@@ -1737,11 +1778,14 @@ const LAST_EDITED: &str = r#"query($owner:String!,$name:String!,$number:Int!){
 }"#;
 
 pub(super) fn paged(api: &dyn Api, repo: &str, item: u64, resource: &str) -> Result<Vec<Value>> {
+    pages(api, &format!("/repos/{repo}/issues/{item}/{resource}"))
+}
+
+/// Every page of the list at `path`, failing closed past [`COMMENT_PAGES`].
+fn pages(api: &dyn Api, path: &str) -> Result<Vec<Value>> {
     let mut all = vec![];
     for page in 1..=COMMENT_PAGES {
-        let values = api.get(&format!(
-            "/repos/{repo}/issues/{item}/{resource}?per_page=100&page={page}"
-        ))?;
+        let values = api.get(&format!("{path}?per_page=100&page={page}"))?;
         let values = values.as_array().context("Incomplete issue evidence")?;
         all.extend(values.iter().cloned());
         if values.len() < 100 {

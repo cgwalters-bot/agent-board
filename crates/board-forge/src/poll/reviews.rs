@@ -69,6 +69,35 @@ pub(super) fn review_reserves(marker: &Value, pull: &Value) -> bool {
                 .is_some_and(|s| s.starts_with('/')))
 }
 
+/// A stop on `head` that a person or the supervisor released (`marker`,
+/// the bot's newest in `comments`, is still a stop) asks for a fresh review
+/// of the head, as a `/review` command does: keyed by the stop's comment, so
+/// that the runs, reservations and claims from before it no longer count.
+/// The marker that reserves that review's start ([`Pass::review_start`])
+/// keeps the request until a newer one follows.
+pub(super) fn released_request(marker: &Marker, comments: &[Value], head: &str) -> Option<Value> {
+    let id = marker.id?;
+    let newest = comments
+        .iter()
+        .find(|c| c["id"].as_u64() == Some(id))
+        .and_then(|c| parse_marker(MARKER, text(c, "/body")));
+    let reserved = newest.as_ref().map_or("", |m| text(m, "/review_head"));
+    // A reservation from before resets copied the stop's `stopped` along
+    // with it, under the plain head key that still reserves its start.
+    if marker.stopped && reserved.is_empty() {
+        // The run reads the conversation: the supervisor agent's text there
+        // would brief it around the closed brief, as a dispatch refuses.
+        let noted = (comments.iter()).any(|c| crate::input::is_supervisor_note(text(c, "/body")));
+        return (marker.sha.as_deref() == Some(head) && !noted).then(|| json!({"id": id}));
+    }
+    let stop = reserved
+        .strip_prefix(head)?
+        .strip_prefix('/')?
+        .parse::<u64>()
+        .ok()?;
+    Some(json!({"id": stop, "reserved_at": newest?["review_at"]}))
+}
+
 pub(super) fn after_request(pull: &Value, run: &Value) -> bool {
     pull["reviewRequest"].is_null()
         || timestamp(pull["reviewRequest"]["reserved_at"].as_str())
