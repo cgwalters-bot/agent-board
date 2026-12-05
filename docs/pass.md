@@ -29,7 +29,9 @@ and the [drop list](pass/drop-list.md).
 [GraphQL item reuse](pass/graphql-reuse.md), [pool routing](pass/pools.md),
 [usage pacing](pass/usage.md), [the weekly budget](pass/budget.md) and budget tree,
 [leases](pass/leases.md), [reserving the operator](pass/reserve-operator.md),
-[overdue dispatch runs](pass/overdue-runs.md), [repository guidance](pass/repository-guidance.md)
+[overdue dispatch runs](pass/overdue-runs.md), [repository guidance](pass/repository-guidance.md),
+[multi-item group previews](job-plans.md#group-previews) (`memberGroups`, off; nothing starts a group
+until its caller dependency lands)
 and the [prompt and policy migration audit](#prompt-and-policy-migration-audit) below.
 
 ## Holds and stops

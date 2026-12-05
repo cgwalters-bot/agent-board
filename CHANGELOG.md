@@ -11,6 +11,13 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- A job plan's `pull` member may pin the head it supersedes,
+  `{"pull": N, "head": "SHA"}`. With the GitHub pass's `memberGroups`
+  (off by default), a plan with members is held with a preview of its
+  group's verdict instead of the generic hold, and an item a group claimed is
+  not started on its own. A ready group still waits on its caller and nothing
+  starts it (agent-board#1082).
+
 - A fix round the poll started whose run failed or pushed no new head is
   counted toward `fixRounds` and the next fix round starts, instead of
   stopping for the operator. A spent budget, the diagnostic round, a cancelled

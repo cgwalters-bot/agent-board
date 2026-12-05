@@ -1,0 +1,733 @@
+{
+  "commits complete": {
+    "publication": "commits",
+    "expect": "complete:900",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "series complete": {
+    "publication": "series",
+    "expect": "complete:901,902,903",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "series",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-1",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 902,
+          "branch": "dispatch/446-2",
+          "base": "dispatch/446-1",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 903,
+          "branch": "dispatch/446-3",
+          "base": "dispatch/446-2",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "commits partial": {
+    "publication": "commits",
+    "expect": "partial:2,3:pull:3817",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "failed"
+        }
+      ]
+    }
+  },
+  "series partial": {
+    "publication": "series",
+    "expect": "partial:1,2:issue:447",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "series",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-1",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "failed"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "unpublished"
+        }
+      ]
+    }
+  },
+  "nothing published": {
+    "publication": "commits",
+    "expect": "unpublished",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "failed"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "unpublished"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "unpublished"
+        }
+      ]
+    }
+  },
+  "steps reordered": {
+    "publication": "commits",
+    "expect": "error:steps out of order",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "step missing": {
+    "publication": "commits",
+    "expect": "error:2 steps for 3 requested",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    }
+  },
+  "published after a failure": {
+    "publication": "series",
+    "expect": "error:published after a step that was not",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "series",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-1",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "failed"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 903,
+          "branch": "dispatch/446-3",
+          "base": "dispatch/446-2",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "commits in two pull requests": {
+    "publication": "commits",
+    "expect": "error:more than one pull request",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "series not stacked": {
+    "publication": "series",
+    "expect": "error:not based on the step before",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "series",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-1",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 902,
+          "branch": "dispatch/446-2",
+          "base": "dispatch/446-1",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 903,
+          "branch": "dispatch/446-3",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "series in one pull request": {
+    "publication": "series",
+    "expect": "error:series repeats a pull request",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "series",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-1",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-2",
+          "base": "dispatch/446-1",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 903,
+          "branch": "dispatch/446-3",
+          "base": "dispatch/446-2",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "series returning to a pull request": {
+    "publication": "series",
+    "expect": "error:series repeats a pull request",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "series",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-1",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 902,
+          "branch": "dispatch/446-2",
+          "base": "dispatch/446-1",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 901,
+          "branch": "dispatch/446-3",
+          "base": "dispatch/446-2",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "uppercase commit": {
+    "publication": "commits",
+    "expect": "error:lowercase commit",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+        }
+      ]
+    }
+  },
+  "stale plan revision": {
+    "publication": "commits",
+    "expect": "error:another plan revision",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T11:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "other publication": {
+    "publication": "series",
+    "expect": "error:publication is not series",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "unknown receipt field": {
+    "publication": "commits",
+    "expect": "error:unknown field \"closes\"",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "closes": [
+        3817
+      ]
+    }
+  },
+  "unknown step field": {
+    "publication": "commits",
+    "expect": "error:unknown field \"closed\"",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "closed": true
+        }
+      ]
+    }
+  },
+  "null field": {
+    "publication": "commits",
+    "expect": "error:field \"pull\" is null",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": null,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "failed step with a pull request": {
+    "publication": "commits",
+    "expect": "error:is not published but has pull",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "failed",
+          "pull": 900
+        }
+      ]
+    }
+  },
+  "repeated commit": {
+    "publication": "commits",
+    "expect": "error:repeats a commit",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  },
+  "unknown status": {
+    "publication": "commits",
+    "expect": "error:is not published, failed or unpublished",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "skipped"
+        }
+      ]
+    }
+  },
+  "bad commit": {
+    "publication": "commits",
+    "expect": "error:lowercase commit",
+    "receipt": {
+      "schema": "agent-board/group-receipt/v0",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "publication": "commits",
+      "steps": [
+        {
+          "id": "1:issue:446",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "id": "2:issue:447",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "id": "3:pull:3817",
+          "status": "published",
+          "pull": 900,
+          "branch": "dispatch/446-group",
+          "base": "main",
+          "commit": "c"
+        }
+      ]
+    }
+  }
+}

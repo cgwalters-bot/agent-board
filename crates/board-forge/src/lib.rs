@@ -20,6 +20,7 @@ pub mod epic_apply;
 pub mod forgejo;
 pub mod github;
 pub mod gitlab;
+pub mod group;
 pub mod input;
 pub mod items;
 pub mod org_status;

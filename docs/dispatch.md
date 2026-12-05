@@ -200,6 +200,22 @@ rounds keep using their PR as the item. This repository does not deploy the
 tracker workflow; the caller change and live checkout/draft-PR smoke remain
 deployment prerequisites.
 
+### Multi-item group caller contract (not deployed)
+
+A plan with `members` is never sent: `agent-board dispatch` refuses it, the
+pass holds it, and no path sends it as an ordinary one-item run, which would
+drop its members. The caller is to take the draft request and return the
+receipt described in [caller contract](job-plans.md#caller-contract-draft):
+ordered step identities, each step validated and published on its own, a
+partial publication kept as a published prefix, and the rest resumed only as
+a group. Its publication mode, one pull request of ordered commits or a
+series, is a caller capability of its own, not something read from a
+stack-steps bound or `create_pull_request.max`. No workflow input carries it
+yet. This needs [agentic-job#3438](https://github.com/cgwalters-forge/agentic-job/issues/3438),
+the receiving tracker workflow and tracker's implement bounds, followed by a
+reviewed capability setting. Until then, the pass's `memberGroups` is only a
+preview.
+
 ### Heavy model caller contract
 
 The concrete threat is a plan choosing an arbitrary model, escaping a pool's

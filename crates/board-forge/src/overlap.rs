@@ -308,7 +308,7 @@ fn timestamp(value: &Value) -> Option<OffsetDateTime> {
         .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
 }
 
-fn oid(value: &str) -> bool {
+pub(crate) fn oid(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

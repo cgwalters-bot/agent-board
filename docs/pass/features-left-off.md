@@ -17,7 +17,7 @@ opt-ins, not every optional key. The GitHub catalog consists of:
 
 - Boolean switches: `notifications`, `issueIntake`, `reserveScheduling`,
   `poolHeadroom`, `publicState`, `skipActiveWork`, `idleReplan`, `existingChildPlans`,
-  `researchPlans`, `fixPlans`, `sessionPlans`, `stackHeld`, `ciRepair`, `triageClose`, `replanInvalid`, `replanClosedTarget`,
+  `researchPlans`, `fixPlans`, `sessionPlans`, `stackHeld`, `ciRepair`, `memberGroups`, `triageClose`, `replanInvalid`, `replanClosedTarget`,
   `operatorQuestionsOnly`,
   `reserveOperator`, `assignHolds`, `readFreeHolds`, `scheduleRestReads`, `leanReads`, `bodyPlans`, `leases`,
   `reruns`, `reapOverdueRuns`, `cleanupHistory`, `topDown`, `usage.probe`,

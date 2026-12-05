@@ -747,6 +747,12 @@ pub struct Config {
     /// request ([`ci_repair`], agent-board#1173).
     #[serde(default)]
     pub ci_repair: bool,
+    /// Off unless set: an implement plan with `members` is held with a
+    /// preview of its group's verdict rather than the generic hold, and an
+    /// item a group claimed this pass is not started on its own
+    /// ([`group`], agent-board#1082). Nothing starts a group yet.
+    #[serde(default)]
+    pub member_groups: bool,
     /// Off unless set: a triage verdict of [`CLOSE_VERDICTS`] closes the
     /// issue rather than asking the operator; needs `triageFollowUpDays`.
     #[serde(default)]
@@ -5093,11 +5099,11 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
 fn hold_scope(config: &Config, response_scope: &str) -> String {
     // The v1 format predates the separation of publication-only settings and
     // diagnostics; HoldsAt and features::Off preserve their legacy inputs.
+    // `memberGroups` holds items, so it rekeys the scope only where it is on.
+    let config = format!("{config:?}").replacen(", member_groups: false", "", 1);
     format!(
         "{:x}",
-        Sha256::digest(format!(
-            "agent-board/holds/v1\0{response_scope}\0{config:?}"
-        ))
+        Sha256::digest(format!("agent-board/holds/v1\0{response_scope}\0{config}"))
     )
 }
 
@@ -5419,6 +5425,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         overlap: None,
         stepped: Vec::new(),
         blocking: RefCell::default(),
+        groups: RefCell::default(),
         blocked: BTreeSet::new(),
         flights: RefCell::default(),
         focus_read: None,
@@ -6208,6 +6215,8 @@ struct Scheduler<'a, C> {
     /// The pull requests stage 4's overlap holds named, and the items each
     /// holds ([`Self::blockers`]).
     blocking: RefCell<blockers::Blocking>,
+    /// The items `memberGroups` previews claimed this pass ([`groups`]).
+    groups: RefCell<crate::group::Claims>,
     /// The items of the blockers [`Self::blockers`] saw move or wait on a
     /// person, `OWNER/REPO#N`, which raise no stall alarm of their own.
     blocked: BTreeSet<String>,
@@ -9476,8 +9485,20 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         drop(records);
         // Accepted, so triage does not plan it again, but never started.
         if !plan.members.is_empty() {
+            if config.member_groups {
+                return Ok(Step::Hold(self.member_group(
+                    (issue, &id, &plan),
+                    board,
+                    busy,
+                )));
+            }
             let why = format!("plan {id}: {}", plan::MEMBERS_UNSUPPORTED);
             return Ok(Step::Hold(Hold::new(HoldKind::NeedsOperator, why)));
+        }
+        if config.member_groups
+            && let Some(held) = self.grouped_hold(issue)
+        {
+            return Ok(Step::Hold(held));
         }
         let past = self.past_cap(&facts, board, &plan);
         let past = match self.pr_pressure((&dest.repository, &plan.kind), past.as_deref()) {
@@ -12108,6 +12129,7 @@ mod cost;
 mod diagnosis;
 pub(crate) mod epics;
 mod focus;
+mod groups;
 pub mod guidance;
 pub mod holds;
 

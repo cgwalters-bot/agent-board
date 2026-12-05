@@ -19553,6 +19553,18 @@ fn publication_memo_preserves_legacy_hold_scope() {
     }
 }
 
+/// `memberGroups` off keeps the hold scope; on, it holds items, so it rekeys.
+#[test]
+fn member_groups_rekeys_hold_scope_only_when_on() {
+    let mut settings = json!({"state": "pass-state.json", "leanReads": true});
+    let scope = hold_scope(&config(settings.clone()), "response-scope");
+    for (value, same) in [(false, true), (true, false)] {
+        settings["memberGroups"] = json!(value);
+        let other = hold_scope(&config(settings.clone()), "response-scope");
+        assert_eq!(other == scope, same, "memberGroups: {value}");
+    }
+}
+
 #[test]
 fn promotion_retry_setting_preserves_hold_scope() {
     let mut settings = json!({"promote": {}});
@@ -20202,16 +20214,154 @@ fn ci_repair_binds_edited_pull_on_next_pass_when_lease_binding_fails() {
 }
 
 /// A multi-item implement plan (agent-board#1082) is held for the operator,
-/// never started as a one-item run that would drop its members.
+/// never started as a one-item run that would drop its members. With
+/// `memberGroups` its hold previews the group's verdict instead, the
+/// member issue the group claimed is not started on its own, and a ready
+/// group still waits on its caller.
 #[test]
 fn members_plan_is_held_not_started() {
-    for members in [None, Some(r#"[{"pull":3817},{"issue":12}]"#)] {
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+    let pinned = format!(r#"[{{"issue":459}},{{"pull":900,"head":"{HEAD}"}}]"#);
+    let unpinned = r#"[{"issue":459},{"pull":900}]"#.to_owned();
+    let pull = || {
+        json!({"number": 900, "state": "OPEN", "isCrossRepository": true,
+            "headRefName": "dispatch/446-1", "headRefOid": HEAD, "baseRefName": "main",
+            "author": {"login": "cgwalters-bot"}, "headRepositoryOwner": {"login": "cgwalters-bot"},
+            "headRepository": {"nameWithOwner": "cgwalters-bot/tracker"},
+            "baseRepository": {"nameWithOwner": "cgwalters-forge/tracker"},
+            "labels": {"nodes": [], "pageInfo": {"hasNextPage": false}}})
+    };
+    let ready = "group 1:issue:446, 2:issue:459, 3:pull:900 is ready; no caller publishes";
+    let member =
+        "hold cgwalters-forge/tracker#459: it is a member of cgwalters-forge/tracker#446's group";
+    // Name, memberGroups, members, #459's plan's pool (none: no plan), the
+    // pull member as read (none: unrecorded), #446's hold, #459's hold.
+    type Case<'a> = (
+        &'a str,
+        bool,
+        Option<String>,
+        Option<&'a str>,
+        Option<Value>,
+        &'a str,
+        Option<&'a str>,
+    );
+    let cases: Vec<Case> = vec![
+        ("one item", false, None, None, None, "", None),
+        (
+            "off",
+            false,
+            Some(pinned.clone()),
+            Some(""),
+            Some(pull()),
+            plan::MEMBERS_UNSUPPORTED,
+            None,
+        ),
+        (
+            "ready",
+            true,
+            Some(pinned.clone()),
+            Some(""),
+            Some(pull()),
+            ready,
+            Some(member),
+        ),
+        (
+            "member without a plan",
+            true,
+            Some(pinned.clone()),
+            None,
+            Some(pull()),
+            "group: member #459 has no accepted plan of its own",
+            // Triage may still plan it; its plan then waits on the group.
+            None,
+        ),
+        (
+            "mixed pool",
+            true,
+            Some(pinned.clone()),
+            Some("gpt5"),
+            Some(pull()),
+            "group: member #459 asks for another runner, pool or effort",
+            Some(member),
+        ),
+        (
+            "unpinned pull",
+            true,
+            Some(unpinned),
+            Some(""),
+            Some(pull()),
+            "group: member #900 names no head",
+            Some(member),
+        ),
+        (
+            "moved pull",
+            true,
+            Some(pinned.clone()),
+            Some(""),
+            Some({
+                let mut p = pull();
+                p["headRefOid"] = json!("2222222222222222222222222222222222222222");
+                p
+            }),
+            "group: member #900 moved from 1111",
+            Some(member),
+        ),
+        (
+            "someone else's pull",
+            true,
+            Some(pinned.clone()),
+            Some(""),
+            Some({
+                let mut p = pull();
+                p["author"]["login"] = json!("visitor");
+                p
+            }),
+            "group: member #900 is not the bot's pull request",
+            Some(member),
+        ),
+        (
+            "parked pull",
+            true,
+            Some(pinned.clone()),
+            Some(""),
+            Some({
+                let mut p = pull();
+                p["labels"]["nodes"] = json!([{"name": "hold"}]);
+                p
+            }),
+            "group waits: member #900 waits: it is labelled hold",
+            Some(member),
+        ),
+        (
+            "unreadable pull",
+            true,
+            Some(pinned.clone()),
+            Some(""),
+            None,
+            "group waits: member #900 could not be read",
+            Some(member),
+        ),
+        // GitHub's answer for an issue's number, or none at all.
+        (
+            "pull member is no pull request",
+            true,
+            Some(pinned),
+            Some(""),
+            Some(json!({"error": "GitHub GraphQL: NOT_FOUND: Could not resolve to a PullRequest"})),
+            "group: member #900 is not a pull request",
+            Some(member),
+        ),
+    ];
+    for (name, on, members, own, read, held_446, held_459) in cases {
         let mut forge = Forge::new(None, false);
         let replay = &mut forge.replay;
-        only(replay, &["cgwalters-forge/tracker#446"]);
+        only(
+            replay,
+            &["cgwalters-forge/tracker#446", "cgwalters-forge/tracker#459"],
+        );
         job_plan(replay, ("implement", 446), "cgwalters", None);
         unpathed(replay);
-        if let Some(members) = members {
+        if let Some(members) = &members {
             let comments = &mut answer(replay, r#""name":"tracker","number":446"#)["data"]["repository"]
                 ["issue"]["comments"]["nodes"];
             let comment = comments.as_array_mut().unwrap().last_mut().unwrap();
@@ -20221,20 +20371,57 @@ fn members_plan_is_held_not_started() {
             );
             comment["body"] = body.into();
         }
-        let report = preview(&config(json!({"wip": 3})), &forge.replay);
-        assert_eq!(report.failures, 0, "{members:?}: {:#?}", report.lines);
-        let started = (report.lines.iter())
-            .any(|l| l.starts_with("start implement cgwalters-forge/tracker#446 "));
+        if let Some(pool) = own {
+            let comments = &mut answer(replay, r#""name":"tracker","number":459"#)["data"]["repository"]
+                ["issue"]["comments"]["nodes"];
+            let mut own = json!({"schema": JOB_PLAN_SCHEMA, "repo": "cgwalters-forge/tracker",
+                "item": 459, "kind": "implement", "runner": "hosted", "brief": "Do #459."});
+            if !pool.is_empty() {
+                own["pool"] = json!(pool);
+            }
+            comments.as_array_mut().unwrap().push(json!({
+                "url": "https://github.com/cgwalters-forge/tracker/issues/459#issuecomment-10",
+                "body": format!("```{PLAN_FENCE}\n{own}\n```"),
+                "createdAt": "2026-10-23T00:00:00Z", "lastEditedAt": null,
+                "author": {"login": "cgwalters"}, "editor": null,
+            }));
+        }
+        if let Some(pull) = read {
+            let variables = json!({"owner": "cgwalters-forge", "name": "tracker", "number": 900});
+            let answered = match pull.get("error") {
+                Some(_) => pull,
+                None => json!({"data": {"repository": {"pullRequest": pull}}}),
+            };
+            replay.requests.push(json!({
+                "request": graphql_key(groups::MEMBER_PULL_QUERY, &variables),
+                "answer": answered}));
+        }
+        let report = preview(
+            &config(json!({"wip": 3, "memberGroups": on})),
+            &forge.replay,
+        );
+        assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+        let started = |n: u64| {
+            (report.lines.iter())
+                .any(|l| l.starts_with(&format!("start implement cgwalters-forge/tracker#{n} ")))
+        };
         let held = (report.lines.iter()).any(|l| {
-            l.starts_with("hold cgwalters-forge/tracker#446: plan ")
-                && l.contains(plan::MEMBERS_UNSUPPORTED)
+            l.starts_with("hold cgwalters-forge/tracker#446: plan ") && l.contains(held_446)
         });
         assert_eq!(
-            (started, held),
+            (started(446), held),
             (members.is_none(), members.is_some()),
-            "{members:?}: {:#?}",
+            "{name}: {:#?}",
             report.lines
         );
+        if let Some(line) = held_459 {
+            assert!(!started(459), "{name}: {:#?}", report.lines);
+            assert!(
+                report.lines.iter().any(|l| l.starts_with(line)),
+                "{name}: {:#?}",
+                report.lines
+            );
+        }
     }
 }
 

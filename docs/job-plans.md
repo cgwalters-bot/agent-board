@@ -47,7 +47,7 @@ start of a line, holding one JSON object:
 | `stacks_on` | no | Another issue number in `repo` whose pull request this implement run builds on ([stacking](#stacking)) |
 | `past_cap` | no | Why this implement plan starts although its repository is at the pass's [`openPrCap`](pass/pr-backpressure.md#repository-pr-backpressure): one line of at most 200 characters, which the start line records |
 | `ci_repair` | no | Only `true`: this implement plan repairs its repository's red CI, and with the pass's `ciRepair` starts only under that repository's one [CI repair claim](#ci-repair-claims). Not with `target_repo` or `stacks_on` |
-| `members` | no | 1 to 5 more items of one implement run, in order: `{"issue": N}` or `{"pull": N}` in `repo` ([multi-item plans](#multi-item-plans)). Not with `target_repo`, `stacks_on` or `ci_repair`; no caller takes one yet, so it is held |
+| `members` | no | 1 to 5 more items of one implement run, in order: `{"issue": N}` or `{"pull": N, "head": "SHA"}` in `repo` ([multi-item plans](#multi-item-plans)). Not with `target_repo`, `stacks_on` or `ci_repair`; no caller takes one yet, so it is held |
 
 Every field but `schema`, `past_cap`, `ci_repair` and `members` maps onto one input of the caller's dispatch workflow
 ([dispatch](dispatch.md#the-request); `brief` is `task`; `stacks_on` becomes
@@ -125,22 +125,101 @@ next ([agent-board#1082](https://github.com/cgwalters-forge/agent-board/issues/1
 `members` names them after the plan's own `item`: issues the run also does
 and pull requests it supersedes, six items in all at most, each number once.
 Unlike [batching](#batching), the plan names its items itself, and they need
-not be small siblings of one epic. Only the contract exists so far.
-Without a caller that takes such a run, starting it as an ordinary run would
+not be small siblings of one epic. Only the plan contract, a
+[preview](#group-previews) and a draft [caller contract](#caller-contract-draft)
+exist so far. Without a caller that takes such a run, starting it as an ordinary run would
 drop its members. So the pass holds the plan for the operator, the Forgejo pass
 holds it too, and every other reader of an issue's newest plan, such as
 `agent-board dispatch`, batching and promotion's stack gate, refuses it as it
 would an invalid plan. Epic and session plans may
-not name members, since their lowering would drop them. Nothing yet checks
-that a `pull` member is a pull request or that its head is the bot's.
+not name members, since their lowering would drop them.
 
-Naming a pull request grants nothing: grouping ready items into one run,
-waiving the overlap with the pull requests it supersedes and closing them
-once its work merges are left to later slices and
-[agent-board#1081](https://github.com/cgwalters-forge/agent-board/issues/1081).
-They depend on a caller that preserves the run's ordered commits or publishes
-a series. [agentic-job#3438](https://github.com/cgwalters-forge/agentic-job/issues/3438)
-proved offline checking and receipt replay, not caller integration or publication.
+An issue member is work and context for the run: the run gets its brief, and
+the issue is closed only by its own linkage, such as the run's pull request
+closing it, never by agent-board because it was a member. A pull member is
+superseded: `head` is the commit the plan saw, and naming it is the plan's
+explicit intent. A `Supersedes` line or other thread text is not.
+
+#### Group previews
+
+The concrete threat is a group run that touches or supersedes work nobody
+accepted for it: an issue without its own accepted plan, another person's
+pull request, a pull request pushed to since the plan saw it, or an item two
+groups take, or a group and its own single run. With the GitHub pass's
+`memberGroups` (off by default), an accepted plan with members is held with
+its group's verdict rather than the generic hold, at the point where it would
+otherwise start: after work and write admission, and before `openPrCap`,
+pools, pacing and every other start check, none of which it bypasses. The
+pass first claims the plan's issue and members for the pass. An item another
+group already claimed, directly or through a chain or cycle of plans, makes
+membership ambiguous and refuses the plan. It then reads every member fresh,
+within the pass's request budget:
+
+* An issue member needs no hold of its own (closed, parked, blocked, open
+  dependencies, a run in flight), not counting its open pull requests the group
+  supersedes. It also needs its own newest accepted implement plan, not yet
+  dispatched, that names itself in the same repository with the primary's
+  runner, pool and effort, and no `members`, `target_repo`, `stacks_on` or
+  `ci_repair`.
+* A pull member needs a pinned `head`. It must be open, the bot's from a head
+  it may push to, merge into the plan's repository, have no run in flight and
+  no `hold` or `needs-human` label, and still be at that head.
+* All briefs together fit the batch task limit of 32,000 characters.
+
+A plan or member that is wrong is the operator's (`needs-operator`). A
+member's own hold waits (`waiting-on`), and a failed read is retried
+(`unreadable`). The whole group waits; no member is dropped. A ready group is
+held too, on its caller: `plan ID's group 1:issue:N, 2:issue:M, 3:pull:P is
+ready; no caller publishes a multi-item implement run yet`. While the
+pass holds a group, an item the group claimed whose own plan has no members is
+held as its member rather than started on its own. Triage may still plan such
+an item. The claims last one pass and are kept nowhere, so a member taken
+earlier in the same pass is not held, and only the later of two groups that
+share an item is refused. A primary held by its own open pull request is held
+`pr-open` before the preview, even when the group supersedes that pull request.
+Members are also not run through the primary's epic, active-work and stale-plan
+checks. The dispatch slice must claim every member in the existing plan record,
+across all candidates, before it starts a group, and must close these gaps. Grouping comes only
+from plans' explicit `members`; the pass does not infer it from shared paths.
+`agent-board dispatch` and batching still refuse a plan with members, and no
+manual or automatic path sends one as an ordinary one-item run.
+
+The shared check for waiving overlap ([`group::Group::supersedes`](../crates/board-forge/src/group.rs))
+waives only an admitted pull member still at the checked head with no run in
+flight, never an unrelated pull request or work in flight. Nothing calls it
+yet: the group never starts, and
+[agent-board#1081](https://github.com/cgwalters-forge/agent-board/issues/1081)'s
+recovery is to use the same check. Nothing closes a superseded pull request.
+No agent output closes source pull requests, and post-merge cleanup is left to
+#1081's trusted recovery linkage.
+
+#### Caller contract (draft)
+
+A caller that runs a group is to take the draft request
+`agent-board/group-request/v0` and return the receipt
+`agent-board/group-receipt/v0`, both in [`crate::group`](../crates/board-forge/src/group.rs)
+and its [fixtures](../fixtures/group/). Neither is a deployed workflow input.
+The request names the plan revision, runner, pool, effort and ordered steps,
+each `INDEX:KIND:NUMBER` (`1:issue:446`). An issue step carries its plan
+revision and brief; a pull step carries the head repository, branch, head and
+base it supersedes. Publication is a capability of its own: `commits`, one
+replacement pull request with one commit per step in order, or `series`, a
+pull request per step based on the one before. Neither is inferred from an
+experimental stack-steps bound or from `create_pull_request.max` above one.
+
+The receipt repeats the plan revision, the publication and every step in
+order, each `published` with its pull request, branch, base and commit, or
+`failed` or `unpublished`. Unknown and null fields are refused, and no step is
+published after one that was not. A partial receipt keeps its published prefix
+as ordinary pull requests under their usual review and fix rounds. The group
+stays claimed, and the rest resumes only as a group run of the plan, restacked
+on the last published branch, never member by member. A fix round on a series
+step restacks the steps above it.
+
+Until [agentic-job#3438](https://github.com/cgwalters-forge/agentic-job/issues/3438)
+and the receiving tracker workflow implement and verify this contract, there
+is no capability to configure. `memberGroups` is only a preview, and a ready
+group is never started.
 
 ### Issues staged outside the work repository
 

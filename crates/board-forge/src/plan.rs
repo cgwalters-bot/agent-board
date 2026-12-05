@@ -190,39 +190,52 @@ pub struct JobPlan {
     pub members: Vec<Member>,
 }
 
-/// One more item of a multi-item implement plan, written
-/// `{"issue": N}` or `{"pull": N}`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One more item of a multi-item implement plan, written `{"issue": N}`
+/// or `{"pull": N, "head": "SHA"}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Member {
-    /// An issue this run also does.
+    /// An issue this run also does, with its own accepted plan. Its brief
+    /// is context for the run; nothing closes the issue but its own
+    /// linkage ([`crate::group`]).
     Issue(u64),
-    /// A pull request this run supersedes. Naming it authorizes nothing:
-    /// closing it and waiving its overlap are left to agent-board#1081.
-    Pull(u64),
+    /// A pull request this run supersedes, at the head its plan saw: the
+    /// plan's explicit intent, which `memberGroups` requires
+    /// ([`crate::group`]). Naming it authorizes nothing more: closing it is
+    /// left to agent-board#1081's trusted recovery linkage.
+    Pull { number: u64, head: Option<String> },
 }
 
 impl Member {
-    pub fn number(self) -> u64 {
+    pub fn number(&self) -> u64 {
         match self {
-            Self::Issue(n) | Self::Pull(n) => n,
+            Self::Issue(n) | Self::Pull { number: n, .. } => *n,
         }
     }
 
     fn from_json(value: &Value) -> Result<Self> {
-        let only = value
-            .as_object()
-            .filter(|o| o.len() == 1)
-            .and_then(|o| o.iter().next());
-        let Some((key, number)) = only else {
-            bail!("plan member must be one {{\"issue\": N}} or {{\"pull\": N}}");
+        let must = "plan member must be one {\"issue\": N} or {\"pull\": N}";
+        let object = value.as_object().context(must)?;
+        let head = match object.get("head") {
+            None => None,
+            Some(head) => Some(
+                head.as_str()
+                    .filter(|h| overlap::oid(h) && !h.bytes().any(|b| b.is_ascii_uppercase()))
+                    .context("plan member head is not a 40-character lowercase commit")?
+                    .to_owned(),
+            ),
+        };
+        let rest: Vec<_> = object.iter().filter(|(k, _)| *k != "head").collect();
+        let [(key, number)] = rest[..] else {
+            bail!("{must}");
         };
         let number = number
             .as_u64()
             .filter(|n| (1..1 << 53).contains(n))
             .with_context(|| format!("plan member {key:?} is not a positive number"))?;
         match key.as_str() {
-            "issue" => Ok(Self::Issue(number)),
-            "pull" => Ok(Self::Pull(number)),
+            "issue" if head.is_none() => Ok(Self::Issue(number)),
+            "issue" => bail!("plan member head names a pull request's head, not an issue's"),
+            "pull" => Ok(Self::Pull { number, head }),
             _ => bail!("plan member {key:?} is not issue or pull"),
         }
     }
@@ -2081,6 +2094,36 @@ mod tests {
             ("members", json!([{"pr": 1}]), "is not issue or pull"),
             (
                 "members",
+                json!([{"head": "0123456789abcdef0123456789abcdef01234567"}]),
+                "must be one",
+            ),
+            (
+                "members",
+                json!([{"issue": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]),
+                "not an issue's",
+            ),
+            (
+                "members",
+                json!([{"pull": 1, "head": null}]),
+                "lowercase commit",
+            ),
+            (
+                "members",
+                json!([{"pull": 1, "head": "abc"}]),
+                "lowercase commit",
+            ),
+            (
+                "members",
+                json!([{"pull": 1, "head": "0123456789ABCDEF0123456789abcdef01234567"}]),
+                "lowercase commit",
+            ),
+            (
+                "members",
+                json!([{"pull": 1, "head": "0123456789abcdef0123456789abcdef01234567", "base": "main"}]),
+                "must be one",
+            ),
+            (
+                "members",
                 json!([{"pull": null}]),
                 "is not a positive number",
             ),
@@ -2131,11 +2174,22 @@ mod tests {
         // as an ordinary one-item run.
         assert!(JobPlan::from_json(&plan()).unwrap().members.is_empty());
         let mut group = plan();
-        group["members"] = json!([{"pull": 3817}, {"issue": 12}, {"pull": 3835}]);
+        let head = "0123456789abcdef0123456789abcdef01234567";
+        group["members"] = json!([{"pull": 3817}, {"issue": 12}, {"pull": 3835, "head": head}]);
         let parsed = JobPlan::from_json(&group).unwrap();
         assert_eq!(
             parsed.members,
-            [Member::Pull(3817), Member::Issue(12), Member::Pull(3835)]
+            [
+                Member::Pull {
+                    number: 3817,
+                    head: None
+                },
+                Member::Issue(12),
+                Member::Pull {
+                    number: 3835,
+                    head: Some(head.into())
+                }
+            ]
         );
         let message = format!(
             "{:#}",
@@ -2546,7 +2600,13 @@ mod tests {
             assert!(error.contains("plan names members"), "{error}");
         }
         let (admitted, _) = newest_plan_with_members(&grouped, &[OPERATOR, PLANNER]).unwrap();
-        assert_eq!(admitted.members, [Member::Pull(9)]);
+        assert_eq!(
+            admitted.members,
+            [Member::Pull {
+                number: 9,
+                head: None
+            }]
+        );
         // Only the operator: the planner's plan no longer counts.
         assert!(newest_plan(&[planned()], &[OPERATOR]).is_err());
         assert!(newest_plan(&[planned()], &["bad login"]).is_err());

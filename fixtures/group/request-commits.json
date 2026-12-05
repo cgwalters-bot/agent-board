@@ -1,0 +1,29 @@
+{
+  "schema": "agent-board/group-request/v0",
+  "repo": "cgwalters-forge/tracker",
+  "plan": "4460001@2026-12-01T10:00:00Z",
+  "publication": "commits",
+  "runner": "hosted",
+  "pool": "claude",
+  "steps": [
+    {
+      "id": "1:issue:446",
+      "plan": "4460001@2026-12-01T10:00:00Z",
+      "brief": "Do #446."
+    },
+    {
+      "id": "2:issue:447",
+      "plan": "4470001@2026-12-01T09:00:00Z",
+      "brief": "Do #447."
+    },
+    {
+      "id": "3:pull:3817",
+      "supersedes": {
+        "repository": "cgwalters-bot/tracker",
+        "branch": "dispatch/446-1",
+        "head": "1111111111111111111111111111111111111111",
+        "base": "main"
+      }
+    }
+  ]
+}
