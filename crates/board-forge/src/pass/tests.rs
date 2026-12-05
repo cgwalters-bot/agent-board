@@ -19554,6 +19554,19 @@ fn publication_memo_preserves_legacy_hold_scope() {
 }
 
 #[test]
+fn promotion_retry_setting_preserves_hold_scope() {
+    let mut settings = json!({"promote": {}});
+    let scope = hold_scope(&config(settings.clone()), "response-scope");
+    for retry in [false, true] {
+        settings["promote"]["retryTransport"] = json!(retry);
+        assert_eq!(
+            hold_scope(&config(settings.clone()), "response-scope"),
+            scope
+        );
+    }
+}
+
+#[test]
 fn lean_reads_preview_rereads_when_the_hold_scope_changes_or_is_unverified() {
     let (mut forge, mut cfg) = capped_forge(
         (Some(2), Some(2), "implement"),
@@ -26795,6 +26808,127 @@ fn promotion_view_is_read_only_and_budgeted() {
                 )],
                 "{case}"
             ),
+        }
+    }
+}
+
+#[test]
+fn promotion_view_retries_transient_candidate_reads() {
+    use crate::github::{AuthenticationRequired, TransientTransport};
+    use crate::promote::tests::{awaiting_scenario, discovery};
+
+    struct Fault<'a> {
+        replay: &'a Replay,
+        attempts: Cell<usize>,
+        failures: usize,
+        hard: bool,
+        path: &'static str,
+    }
+
+    impl Rest for Fault<'_> {
+        fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
+            if url.ends_with(self.path) {
+                let attempt = self.attempts.get() + 1;
+                self.attempts.set(attempt);
+                if attempt <= self.failures {
+                    return Err(if self.hard {
+                        AuthenticationRequired.into()
+                    } else {
+                        anyhow::Error::from(TransientTransport).context("read candidate")
+                    });
+                }
+            }
+            // Both candidates have the same gate facts and upstream. Only
+            // the PR-scoped request paths and the pull number differ.
+            let mapped = url
+                .replace("/pulls/33", "/pulls/34")
+                .replace("/issues/33", "/issues/34");
+            let mut response = self.replay.get(&mapped, validator)?;
+            if url.ends_with("/pulls/33") {
+                response.body["number"] = json!(33);
+            }
+            Ok(response)
+        }
+
+        fn send(&self, _: &str, _: &str, _: &Value) -> Result<(u16, Value)> {
+            panic!("the promotion view must not write")
+        }
+    }
+
+    impl Transport for Fault<'_> {
+        fn graphql(&self, query: &str, mut variables: Value) -> Result<Value> {
+            let first = variables["number"] == 33;
+            if first {
+                variables["number"] = json!(34);
+            }
+            let mut data = self.replay.graphql(query, variables)?;
+            if first && data["repository"]["pullRequest"]["number"] == 34 {
+                data["repository"]["pullRequest"]["number"] = json!(33);
+            }
+            Ok(data)
+        }
+    }
+
+    for (case, attempts, errors, incomplete) in [
+        ("default off", 1, 1, true),
+        ("recovers", 2, 0, false),
+        ("exhausts retries", 4, 0, true),
+        ("hard failure", 1, 1, true),
+        ("write reserve", 1, 0, true),
+    ] {
+        let (mut replay, mut cfg) = awaiting_scenario();
+        if case != "default off" {
+            cfg.promote.as_mut().unwrap().retry_transport = true;
+        }
+        // Exhaust the retries on #33's policy read; #34 must not inherit it.
+        let path = if case == "exhausts retries" {
+            discovery(&mut replay, &cfg, |d| {
+                let pulls = d["repository"]["pullRequests"]["nodes"]
+                    .as_array_mut()
+                    .unwrap();
+                let mut first = pulls[0].clone();
+                first["number"] = json!(33);
+                pulls.insert(0, first);
+            });
+            "/contents/upstream-policy/composefs/composefs-rs.md"
+        } else {
+            "/pulls/34"
+        };
+        let client = Fault {
+            replay: &replay,
+            attempts: Cell::new(0),
+            failures: match case {
+                "recovers" => 1,
+                "exhausts retries" => 3,
+                _ => usize::MAX,
+            },
+            hard: case == "hard failure",
+            path,
+        };
+        let limit = if case == "write reserve" {
+            WRITE_RESERVE + 3 // target lookup, discovery, first candidate read
+        } else {
+            PASS_REQUEST_LIMIT
+        };
+        let bounds = Bounds::new(limit, Instant::now() + Duration::from_secs(60));
+        let budget = Budget {
+            inner: &client,
+            bounds: &bounds,
+        };
+        let (lines, failures, holds) = promote::view(&budget, &cfg, replay.now);
+        assert_eq!(client.attempts.get(), attempts, "{case}: {lines:?}");
+        assert_eq!(failures, errors, "{case}: {lines:?}");
+        assert_eq!(holds.unwrap().incomplete, incomplete, "{case}: {lines:?}");
+        assert_eq!(bounds.writes.get(), 0, "{case}");
+        let prefix = match case {
+            "exhausts retries" => "promote skipped cgwalters-forge/composefs-rs#33:",
+            "write reserve" => "promote skipped cgwalters-forge/composefs-rs#34:",
+            "recovers" => "promote awaiting cgwalters-forge/composefs-rs#34:",
+            _ => "promote error: cgwalters-forge/composefs-rs#34:",
+        };
+        assert!(lines[0].starts_with(prefix), "{case}: {lines:?}");
+        if case == "exhausts retries" {
+            assert!(lines[1].starts_with("promote awaiting cgwalters-forge/composefs-rs#34:"));
         }
     }
 }

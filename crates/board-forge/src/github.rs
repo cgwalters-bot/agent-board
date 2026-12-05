@@ -178,6 +178,19 @@ impl std::fmt::Display for NotFound {
 
 impl std::error::Error for NotFound {}
 
+/// A connection loss or timeout that may clear on a later read. Keep the
+/// diagnostic redacted, as with other request transport errors.
+#[derive(Debug)]
+pub(crate) struct TransientTransport;
+
+impl std::fmt::Display for TransientTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub transport failed")
+    }
+}
+
+impl std::error::Error for TransientTransport {}
+
 /// GitHub refused a request under a rate limit, primary or secondary, and
 /// it was not waited out ([`Backoff`]); or a pass stopped by one did not
 /// send it. It says why.
@@ -1185,6 +1198,23 @@ fn select_token_or_else(
     select_token(Some(token), None)
 }
 
+fn transient_transport(error: &ureq::Error) -> bool {
+    use std::io::ErrorKind;
+    match error {
+        ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => true,
+        ureq::Error::Io(e) => matches!(
+            e.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::ConnectionRefused
+                | ErrorKind::BrokenPipe
+                | ErrorKind::TimedOut
+                | ErrorKind::UnexpectedEof
+        ),
+        _ => false,
+    }
+}
+
 fn transport_error(error: ureq::Error) -> anyhow::Error {
     match error {
         ureq::Error::StatusCode(401) => AuthenticationRequired.into(),
@@ -1192,8 +1222,25 @@ fn transport_error(error: ureq::Error) -> anyhow::Error {
             "GitHub denied access: check Organization Projects read/write permission, repository Issues read/write permission, organization approval and rate limits"
         ),
         ureq::Error::StatusCode(code) => anyhow::anyhow!("GitHub HTTP status {code}"),
+        error if transient_transport(&error) => TransientTransport.into(),
         _ => anyhow::anyhow!("GitHub transport failed"),
     }
+}
+
+fn response_json(body: &mut ureq::Body) -> Result<Value> {
+    body.read_json().map_err(|error| {
+        // Streaming JSON can wrap the reader's I/O error. A syntactically
+        // incomplete JSON document from a complete body is not a disconnect.
+        let error = match error {
+            ureq::Error::Json(e) if e.is_io() => ureq::Error::from(std::io::Error::from(e)),
+            error => error,
+        };
+        if transient_transport(&error) {
+            TransientTransport.into()
+        } else {
+            error.into()
+        }
+    })
 }
 
 pub(crate) fn response_data(response: Value) -> Result<Value> {
@@ -1260,7 +1307,7 @@ impl Transport for Client {
             self.api.observe_headers(response.headers());
             let status = response.status().as_u16();
             let limits = Limits::of(response.headers());
-            let body: Value = match response.body_mut().read_json() {
+            let body = match response_json(response.body_mut()) {
                 Ok(body) => body,
                 Err(_) if !(200..300).contains(&status) => json!({}),
                 Err(error) => return Err(error).context("decode GitHub GraphQL response"),
@@ -1446,10 +1493,9 @@ impl crate::poll::Rest for Client {
         let link = header("link");
         let body = match status {
             304 => Value::Null,
-            200..300 => response
-                .body_mut()
-                .read_json()
-                .with_context(|| format!("decode GET {path}"))?,
+            200..300 => {
+                response_json(response.body_mut()).with_context(|| format!("decode GET {path}"))?
+            }
             401 => {
                 return Err(anyhow::Error::from(AuthenticationRequired)
                     .context(format!("GET {path}: GitHub HTTP status 401")));
@@ -3237,6 +3283,63 @@ mod tests {
                 assert_eq!(variables[4]["since"], "2026-10-02T00:00:00Z");
                 assert_eq!(variables[5]["body"], body);
             }
+        }
+    }
+
+    #[test]
+    fn transient_transport_error_table() {
+        use std::io::{Error, ErrorKind};
+        for (error, transient) in [
+            (ureq::Error::HostNotFound, true),
+            (ureq::Error::Io(ErrorKind::ConnectionReset.into()), true),
+            (ureq::Error::Io(ErrorKind::TimedOut.into()), true),
+            (ureq::Error::Io(ErrorKind::InvalidData.into()), false),
+            (ureq::Error::Tls("verification failed"), false),
+            (ureq::Error::StatusCode(503), false),
+        ] {
+            let error = transport_error(error);
+            assert_eq!(error.is::<TransientTransport>(), transient, "{error:#}");
+        }
+        let reset = Error::new(ErrorKind::ConnectionReset, "internal transport details");
+        assert_eq!(
+            transport_error(ureq::Error::Io(reset)).to_string(),
+            "GitHub transport failed"
+        );
+    }
+
+    #[test]
+    fn truncated_http_body_is_transient_but_truncated_json_is_not() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        for (length, transient) in [(10, true), (1, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let serve = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut input = BufReader::new(&mut stream);
+                let mut line = String::new();
+                while input.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                    line.clear();
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{{"
+                )
+                .unwrap();
+            });
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
+                .into();
+            let mut response = agent.get(format!("http://{addr}")).call().unwrap();
+            let error = response_json(response.body_mut()).unwrap_err();
+            serve.join().unwrap();
+            assert_eq!(error.is::<TransientTransport>(), transient, "{error:#}");
         }
     }
 
