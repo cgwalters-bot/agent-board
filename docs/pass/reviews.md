@@ -216,6 +216,21 @@ in [reruns](reruns.md#reruns), paced on the pool its title names, else on
 rather than get a second review. With no run for the head, it is due a
 start, unless one was reserved for it already (below).
 
+A stop on the current head released after the supervisor's
+[`review` action](../supervisor-requests.md#unsticking-parked-pull-requests)
+posted its retry receipt (the bot's comment opening with
+`<!-- agent-board-review-retry: {"stop":ID} -->`, ID the stop's comment; the
+bot's newest marker is still the stop, its review request or label gone)
+asks for a fresh review of the head, as a `/review` command does:
+keyed `HEAD/STOP_ID`, so that the head's completed runs from before the
+start's reservation, and its earlier claims and reservations, no longer
+count, and it is due a start, unless the conversation holds a supervisor note,
+which that run would read. That reservation is written with the fresh
+counts, not as a stop, and keeps the request until a newer marker follows.
+A stop released without the receipt, such as a person's release of one on
+an ambiguous start, asks for none: the head's runs, claims and reservations
+still count.
+
 Starts and reruns are taken after every followed pull request is decided,
 in the board's Priority order: a pull request takes the best rank of the
 board issues it closes (`closingIssuesReferences`, the first 10), by the

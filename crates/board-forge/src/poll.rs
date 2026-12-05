@@ -261,6 +261,15 @@ const REVIEW_RUN_READS: u64 = 10;
 const REVIEW_RERUN: &str = "review rerun";
 /// The step that starts the review job for a head ([`Pass::review_start`]).
 const REVIEW: &str = "review";
+/// How a stop comment's text starts, before its reason ([`Pass::stop`]).
+pub(crate) const STOPPED: &str = "The poll stopped following this pull request: ";
+/// How the reason of a stop on a review run that ended with no review starts
+/// ([`Pass::review_rerun_of`]).
+pub(crate) const REVIEW_RUN_ENDED: &str = "the review job's run ";
+/// The bot's receipt, `{"stop": ID}`, of the supervisor's `review` action
+/// on its stop comment ID: once that stop is released, the pass starts a
+/// fresh review of its head ([`reviews::released_request`]).
+pub(crate) const REVIEW_RETRY: &str = "agent-board-review-retry";
 /// The review job's runs the pass started, read newest first since the start
 /// of the previous day (UTC), one page: a head with none of them is due one.
 const REVIEW_DISPATCH_READS: u64 = 100;
@@ -3825,7 +3834,9 @@ impl Marker {
         if !self.pending.is_empty() {
             state["pending"] = self.pending.iter().map(|c| plain(c)).collect();
         }
-        if self.rebased > 0 {
+        // On every stop, which tells one that kept its counts from one
+        // written before stops did ([`stop_counted`]).
+        if self.rebased > 0 || self.stopped {
             state["rebased"] = self.rebased.into();
         }
         if self.rebasing {
@@ -3895,6 +3906,19 @@ impl Marker {
         }
     }
 
+    /// Whether a release of this stop gives nothing back: [`Self::reset`]
+    /// loses only the stop itself, not counts it spent.
+    pub(crate) fn fresh(&self) -> bool {
+        let stop = Marker {
+            id: None,
+            sha: None,
+            at: None,
+            stopped: false,
+            ..self.clone()
+        };
+        stop == self.reset()
+    }
+
     /// The round of the run the marker names, as a decision line says it.
     fn round_name(&self) -> String {
         if self.continuing {
@@ -3940,6 +3964,20 @@ fn parse_marker(tag: &str, body: &str) -> Option<Value> {
         .then(|| line.find("} -->"))
         .flatten()?;
     serde_json::from_str(&line[..=end]).ok()
+}
+
+/// The fresh review a released stop on `head` asks the pass for, with
+/// `reserved_at` once its start is reserved ([`reviews::released_request`]):
+/// that run reads the conversation as it is when it runs.
+pub(crate) fn released_review(comments: &[Value], bot: &str, head: &str) -> Option<Value> {
+    reviews::released_request(&find_marker(comments, bot), comments, bot, head)
+}
+
+/// Whether the stop marker comment `body` kept every count its pass spent:
+/// one written before stops did lost its rebase and continuation counts, so
+/// [`Marker::fresh`] cannot tell from it what a release would reset.
+pub(crate) fn stop_counted(body: &str) -> bool {
+    parse_marker(MARKER, body).is_some_and(|state| state["rebased"].is_u64())
 }
 
 /// The poll's newest round/stop marker by creation id, not update time,
@@ -4104,7 +4142,7 @@ fn labelled(pull: &Value) -> bool {
 
 /// Whether `labels`, GraphQL's nodes or the REST list, carry [`HOLD_LABEL`].
 /// GitHub's label names are case-insensitive.
-fn holds(labels: &[Value]) -> bool {
+pub(crate) fn holds(labels: &[Value]) -> bool {
     labels.iter().any(|l| {
         l["name"].as_str().is_some_and(|n| {
             n.eq_ignore_ascii_case(HOLD_LABEL)
@@ -7216,8 +7254,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // A reset starts afresh. Keep the stopped head as evidence for the
         // supervisor's conflict-only hold removal, not as a running round.
         // Of the queue keep only the removal, which a reset does not redo.
+        // Keep every count spent, which only a release gives back, so that
+        // the supervisor sees what a release would reset ([`Marker::fresh`]).
         let mut stop = Marker {
             rounds: marker.rounds,
+            diagnosed: marker.diagnosed,
+            continued: marker.continued,
+            continued_before_grant: marker.continued_before_grant,
+            raised: marker.raised,
+            rebased: marker.rebased,
             checks_rerun: marker.checks_rerun.clone(),
             checks_runs: marker.checks_runs.clone(),
             checks_at: marker.checks_at.clone(),
@@ -7265,11 +7310,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             // Below the release instructions, so that the run's text cannot
             // stand in for or run into them.
             (None, Some(run_reason)) => format!(
-                "The poll stopped following this pull request: {reason}. {release}\n\nThe run reported (unverified): {run_reason}"
+                "{STOPPED}{reason}. {release}\n\nThe run reported (unverified): {run_reason}"
             ),
-            (None, None) => {
-                format!("The poll stopped following this pull request: {reason}. {release}")
-            }
+            (None, None) => format!("{STOPPED}{reason}. {release}"),
         };
         // CI output, fenced so that nothing in it renders, mentions or links;
         // without its backticks, it cannot close the fence either, and
@@ -8412,7 +8455,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             return Ok(None);
         }
         let url = format!("https://github.com/{repo}/actions/runs/{id}");
-        let ended = format!("the review job's run {url} ended ({conclusion})");
+        let ended = format!("{REVIEW_RUN_ENDED}{url} ended ({conclusion})");
         let unread = !whole;
         let window = rerun_window(self.now, run);
         let decision = if rerun_before {
@@ -8905,10 +8948,17 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 ));
             }
         };
+        // After a reset, the counts start again as decide read them, and
+        // the reservation, no stop, keeps a released stop's review request
+        // ([`reviews::released_request`]).
         let mut reserved = Marker {
             review_head: Some(review_key(pull)),
             review_at: Some(self.now.format(&Rfc3339)?),
-            ..marker.clone()
+            ..if marker.stopped {
+                marker.reset()
+            } else {
+                marker.clone()
+            }
         };
         let text = format!(
             "Review: the review job starts for this head on {pool}; no later pass starts it again."
@@ -10843,7 +10893,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             self.head_checks(&pull, base_required, *queued)
         };
-        let head = text(&pull, "/headRefOid");
+        // Owned, as a released stop's review request is added to `pull`.
+        let head = text(&pull, "/headRefOid").to_owned();
+        let head = head.as_str();
         // Keep the head's CI evidence separate from later synthetic failures
         // (such as merge-group failures), which are not in the head rollup.
         let head_failures = if !promoted
@@ -11168,6 +11220,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && decision.reason == NO_REVIEW
             && from_fork(&pull, &self.config.bot);
         let review_step = if unreviewed && !self.config.policy.review_pools.is_empty() {
+            // Carried to the start, which reserves it under the request.
+            if let Some(request) =
+                reviews::released_request(&marker, &comments, &self.config.bot, head)
+            {
+                pull["reviewRequest"] = request;
+            }
             self.review_dispatch(repo, &pull, &comments)?
         } else if unreviewed && (self.config.policy.reruns || self.config.policy.unstall) {
             self.review_rerun(repo, &pull)?
@@ -23506,6 +23564,15 @@ mod tests {
                 "body": format!("<!-- {CLAIM}: {claim} -->\n{REVIEW_START}: claimed.")}])
         };
         let (recent, old) = ("2026-10-12T01:55:00Z", "2026-10-12T01:00:00Z");
+        // A stop on the head, released: still the newest marker, unlabelled.
+        let stop = json!({"id": 95, "user": {"login": BOT}, "created_at": "2026-10-12T01:40:00Z",
+            "body": marker_body(&json!({"rounds": 0, "sha": head, "stopped": true}), "Stopped.")});
+        // The supervisor's `review` action's receipt of it.
+        let receipt = json!({"id": 97, "user": {"login": BOT}, "created_at": "2026-10-12T01:45:00Z",
+            "body": format!("<!-- {REVIEW_RETRY}: {{\"stop\":95}} -->\nReview.")});
+        let reserved_from_stop = json!({"id": 98, "user": {"login": BOT}, "created_at": recent,
+            "body": marker_body(&json!({"rounds": 0, "review_head": format!("{head}/95"),
+                "review_at": recent}), "Reserved.")});
         let person = |why: &str| {
             format!(
                 "{REPO}#470 {} needs-human: {why} -> labelled {LABEL}",
@@ -23557,6 +23624,28 @@ mod tests {
             ("and then is a person's", false, json!([]), Value::Null, claimed(old),
                 person(&format!("a review start for {} was claimed and never recorded; inspect the review job's runs before starting another", short(&head))),
                 stopped.clone(), 0),
+            // As the supervisor's `review` action asks: the old runs, claims and
+            // reservations no longer count.
+            ("a released stop starts a fresh review over its failed run", true, json!([{"run_attempt": 2}]), Value::Null,
+                json!([stop.clone(), receipt.clone(), claimed(old)[0].clone()]), start("started on claude"), started.clone(), 0),
+            // A person's release, as of a stop on an ambiguous start, asks
+            // for no fresh review: the head's claim still counts.
+            ("but a release without the receipt keeps the head's claim", false, json!([]), Value::Null,
+                json!([stop.clone(), claimed(old)[0].clone()]),
+                person(&format!("a review start for {} was claimed and never recorded; inspect the review job's runs before starting another", short(&head))),
+                stopped.clone(), 0),
+            // That run would read the supervisor agent's text.
+            ("and none over a supervisor note, whose failed run still counts", false, json!([{}]), Value::Null,
+                json!([{"id": 96, "user": {"login": BOT}, "created_at": old,
+                    "body": format!("Look here.\n\n{}", crate::input::SUPERVISOR_NOTE)}, stop.clone(), receipt.clone()]),
+                wait(NO_REVIEW), vec![], 0),
+            ("which is reserved under the stop and never sent again", true, json!([{"run_attempt": 2}]), Value::Null,
+                json!([stop.clone(), receipt, reserved_from_stop]), wait(REVIEW_RESERVED), vec![], 1),
+            ("as is one reserved before resets, which kept the stop's flag", true, json!([]), Value::Null,
+                json!([stop, {"id": 98, "user": {"login": BOT}, "created_at": recent,
+                    "body": marker_body(&json!({"rounds": 0, "sha": head, "stopped": true,
+                        "review_head": head, "review_at": recent}), "Reserved.")}]),
+                wait(REVIEW_RESERVED), vec![], 1),
         ];
         for (name, reruns, listed, usage, comments, line, writes, reviewing) in cases {
             let mut fake = github();
@@ -23673,11 +23762,17 @@ mod tests {
                     json!({"ref": "main", "inputs": {"pr": "470", "head": head, "pool": pool}}),
                     "{name}"
                 );
-                // The claim names the head, and the reservation over it too.
+                // The claim names the head, or the head under a released
+                // stop, and the reservation over it too.
+                let key = match name.starts_with("a released stop") {
+                    true => format!("{head}/95"),
+                    false => head.clone(),
+                };
                 let claim = parse_marker(CLAIM, text(&writes[0].1, "/body")).unwrap();
-                assert_eq!(claim["from"], format!("review:{head}"), "{name}");
+                assert_eq!(claim["from"], format!("review:{key}"), "{name}");
                 let reserved = parse_marker(MARKER, text(&writes[1].1, "/body")).unwrap();
-                assert_eq!(reserved["review_head"], head, "{name}");
+                assert_eq!(reserved["review_head"], key, "{name}");
+                assert!(reserved["stopped"].is_null(), "{name}");
                 assert_eq!(reserved["review_at"], "2026-10-12T02:00:00Z", "{name}");
             }
         }
@@ -26032,7 +26127,7 @@ mod tests {
     }
 
     fn assign_holds_request_and_release(policy: PollPolicy) {
-        let state = json!({"rounds": FIX_ROUNDS, "sha": "older"});
+        let state = json!({"rounds": FIX_ROUNDS, "rebased": 1, "sha": "older"});
         let failed = json!({"contexts": {"ci": {"conclusion": "FAILURE"}}});
         let (outcome, fake, dispatcher) =
             applied_policy(github(), policy.clone(), failed.clone(), state);
@@ -26058,6 +26153,9 @@ mod tests {
         );
         let stopped = parse_marker(MARKER, stop).unwrap();
         assert_eq!(stopped["stopped"], true);
+        // The release gives back the rebase round too, so the stop says so.
+        assert_eq!(stopped["rebased"], 1);
+        assert!(stop_counted(stop), "{stop}");
         assert!(!stop.contains("It is labelled"), "{stop}");
         drop(writes);
 

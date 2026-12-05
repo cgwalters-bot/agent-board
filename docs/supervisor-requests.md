@@ -117,6 +117,57 @@ untouched. A closed bug alone is not proof of a landed fix. A concurrent re-hold
 with a different stop refuses. No credential, target bounds, spending, workflow
 permission or upstream posting authority is added.
 
+### Unsticking parked pull requests
+
+With `pr.assignHolds`, a pass stop requests the operator's review and the
+pass skips the pull request ("operator review pending") until that request
+goes. Many such stops are mechanical, such as a review run that failed or was
+cancelled (agent-board#1310). The `review` action lets the supervisor unstick
+those, off unless `agent.dailyCaps.review` (0–100) is set.
+
+`review` only posts a retry receipt naming the stop's comment and removes the
+request, on a stop on a review run that failed or was cancelled (`the review
+job's run URL ended (failure|cancelled)`), re-run or too old to re-run alike.
+The pass takes a stop on the current head released after its receipt as a
+request for a fresh review of it, as a `/review` command is one: the
+head's earlier review runs, claims and reservations no longer count, and the
+pass starts the review job itself when its own admission (`wip`, held pools,
+caps, holds) and pacing allow, claimed and reserved under the stop's comment
+so that it is never started twice. A release without the receipt, such as a
+person's, asks for none, so the head's earlier runs, claims and reservations
+keep counting there. The release also gives the pass fresh
+counts, as when the operator removes the request; that reset is the
+operator's, so `review` is refused on a stop that has spent any: a fix or
+continuation or rebase round, a checks rerun or a merge queue removal. A stop
+records every count it spent, writing `rebased` even at zero; one without it
+was written before stops kept rebase and continuation counts and is refused.
+Fix rounds stay the pass's alone to start.
+
+The concrete threat is a prompt-injected agent releasing a pull request the
+pass did not park, or one the operator has taken up. So `review`, at
+preflight and again just before it writes, requires: an open,
+non-draft pull request of the configured bot in `follow`, without a `hold` or
+supervisor hold label, in a repository confirmed public, as the pass admits a
+run; the bot's newest poll
+marker on it an unedited stop on the current head, not a missing-data stop
+(a person releases those); the operator's review
+requested, with the newest such request the bot's and no later than the stop;
+and no comment, inline review comment or submitted review by the operator
+since the stop, one in the stop's own second counting as since. It also
+refuses a conversation holding the supervisor note, which the review run would
+read; the pass starts no fresh review over one either, and the supervisor's
+`comment` is refused on the pull request while that review is due, until the
+stop is held again, or once reserved, until the review job reviews the head
+or a newer pass marker follows. That check reads the comments only on the
+bot's pull requests while `review` is enabled. It needs
+`agent.passConfig`: only where the pass starts the review job's runs itself
+(`pr.reviewPools` and `pr.reviewWorkflow` set, the repository not in
+`pr.reviewDispatchRepositories`) does a release get a fresh one. A batch holds
+at most one per pull request, and none beside a comment on it. It comments on
+and removes a review request in the pull request's repository, so the
+executor's token needs pull request write access in the followed repositories
+where it is enabled.
+
 ### Triggering the agent
 
 `supervise trigger` decides whether the agent
@@ -857,6 +908,7 @@ The examples below show all fields for each action; none accepts extra fields.
 {"type":"supervisor_action","action":"clear_needs_human","repository":"OWNER/repo","item":5,"evidence":"operator_comment","comment":901}
 {"type":"supervisor_action","action":"clear_needs_human","repository":"OWNER/repo","item":6,"evidence":"closed"}
 {"type":"supervisor_action","action":"release_listed","repository":"OWNER/repo","item":7}
+{"type":"supervisor_action","action":"review","repository":"OWNER/repo","item":8}
 {"type":"supervisor_action","action":"replace_state","body":"Arbitrary memory, including structured state."}
 {"type":"supervisor_action","action":"status_update","status":"on-track","summary":"What it means.","notes":{"OWNER/repo#1":"Why it matters."}}
 ```
