@@ -58,6 +58,12 @@ const SUPERSEDING_COMMITS: u64 = 10;
 /// The most `unreachedWorkflows` entries: a short list a person can review.
 const MAX_UNREACHED_WORKFLOWS: usize = 32;
 
+/// Most workspace member manifests a version bump reads, a request each.
+const MAX_CARGO_MEMBERS: usize = 64;
+
+/// Upper bound on work in Cargo's backtracking glob matcher per workspace.
+const MAX_CARGO_GLOB_WORK: usize = 32 * 1024 * 1024;
+
 fn image_pin(version: &str, digest: &str) -> Result<String> {
     if !digest.strip_prefix("sha256:").is_some_and(|s| {
         s.len() == 64
@@ -1056,24 +1062,332 @@ pub fn workspace_version(toml: &str) -> Option<&str> {
     })
 }
 
-/// Raises the workspace version in Cargo.toml and every path package (no
-/// `source`) in Cargo.lock from `from` to `to`, as the release
-/// repository's own version bumps change them.
-pub fn bump_cargo(toml: &str, lock: &str, from: &str, to: &str) -> Result<(String, String)> {
+/// The dependency tables of a manifest whose `path` entries Cargo follows
+/// to workspace members, at its top level and under each `target`.
+const DEPENDENCY_TABLES: [&str; 5] = [
+    "dependencies",
+    "dev-dependencies",
+    "build-dependencies",
+    "dev_dependencies",
+    "build_dependencies",
+];
+
+/// `path`, relative to repository directory `dir` (`""` for the root),
+/// as a repository path normalized as Cargo normalizes it: `.` and empty
+/// segments dropped, `..` removing the one before. `None` outside the
+/// repository, and so outside its workspace.
+fn normalize(dir: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        return None;
+    }
+    let mut parts = vec![];
+    for segment in dir.split('/').chain(path.split('/')) {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            segment => parts.push(segment),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Charge an upper bound on the matcher work. Distributing up to `len`
+/// bytes among `stars` wildcards has at most C(len + stars, stars) outcomes;
+/// bytes also bound Unicode characters and counting bracketed stars only
+/// overestimates. Include the partial assignments visited while backtracking.
+fn charge_glob(work: &mut usize, pattern: &str, stars: usize, len: usize) -> Result<()> {
+    let mut cost = pattern.len().saturating_mul(stars + 1);
+    for i in 1..=stars {
+        if cost > *work {
+            break;
+        }
+        cost = cost.checked_mul(len + i).map_or(usize::MAX, |n| n / i);
+    }
+    if cost > *work {
+        return stall("workspace member glob matching budget exhausted");
+    }
+    *work -= cost;
+    Ok(())
+}
+
+struct MemberGlob {
+    pattern: glob::Pattern,
+    stars: usize,
+}
+
+impl MemberGlob {
+    fn new(pattern: &str) -> Result<Self> {
+        match glob::Pattern::new(pattern) {
+            Ok(pattern) => Ok(Self {
+                stars: pattern.as_str().bytes().filter(|&b| b == b'*').count(),
+                pattern,
+            }),
+            Err(e) => stall(format!(
+                "invalid workspace members pattern {pattern:?}: {e}"
+            )),
+        }
+    }
+
+    fn matches(&self, path: &str, work: &mut usize) -> Result<bool> {
+        charge_glob(work, self.pattern.as_str(), self.stars, path.len())?;
+        Ok(self.pattern.matches_with(
+            path,
+            glob::MatchOptions {
+                require_literal_separator: true,
+                ..glob::MatchOptions::new()
+            },
+        ))
+    }
+}
+
+/// Whether `path` matches `components`, each a glob for one path component
+/// or `None` for `**`, any number of them. Matching component by component
+/// runs at most one glob per pair of pattern and path components, where
+/// whole-path backtracking grows exponentially with the wildcards.
+fn matches_member(components: &[Option<MemberGlob>], path: &str, work: &mut usize) -> Result<bool> {
+    let parts: Vec<&str> = path.split('/').collect();
+    // `matched[j]`: whether the components so far match `parts[..j]`.
+    let mut matched = vec![false; parts.len() + 1];
+    matched[0] = true;
+    for component in components {
+        let mut next = vec![false; parts.len() + 1];
+        for j in 0..=parts.len() {
+            next[j] = match component {
+                None => matched[j] || (j > 0 && next[j - 1]),
+                Some(glob) => j > 0 && matched[j - 1] && glob.matches(parts[j - 1], work)?,
+            };
+        }
+        matched = next;
+    }
+    Ok(matched[parts.len()])
+}
+
+/// The names of `repo`'s workspace members whose version is the
+/// workspace's, root manifest `toml` naming them in the repository `tree`
+/// (entries mapped to whether they are directories). Members are
+/// found as Cargo finds them: the directories `members` matches, then the
+/// root package and, transitively, every member's path dependencies
+/// inside the repository. Cargo applies literal `exclude` and `members`
+/// prefixes to manifest paths. An excluded path dependency is locked too,
+/// and inherits the version if its `package.workspace` names the root.
+/// `read` returns at most `MAX_CARGO_MEMBERS` distinct manifests other
+/// than the already-read root, all of them non-excluded members or path
+/// dependencies.
+fn inheriting_members(
+    repo: &str,
+    toml: &str,
+    tree: &BTreeMap<String, bool>,
+    mut read: impl FnMut(&str) -> Result<String>,
+) -> Result<BTreeSet<String>> {
+    let root: toml::Table = toml.parse().context("parsing Cargo.toml")?;
+    let workspace = root.get("workspace");
+    let paths = |key: &str| -> Result<BTreeSet<&str>> {
+        let list = workspace.and_then(|w| w.get(key));
+        let list = list.and_then(toml::Value::as_array).map(Vec::as_slice);
+        list.unwrap_or_default()
+            .iter()
+            .map(|p| match p.as_str() {
+                Some(p) => Ok(p),
+                None => stall(format!(
+                    "unsupported workspace {key} pattern {p} in Cargo.toml"
+                )),
+            })
+            .collect()
+    };
+    let (members, exclude) = (paths("members")?, paths("exclude")?);
+    // Join to a synthetic root just as Cargo joins to its workspace root.
+    // In particular, an initial `./` after the root isn't a path component.
+    let rooted = |p: &str| std::path::Path::new("/").join(p);
+    let member_prefixes: BTreeSet<_> = members.iter().map(|p| rooted(p)).collect();
+    let exclude_prefixes: BTreeSet<_> = exclude.iter().map(|p| rooted(p)).collect();
+    let excluded = |path: &str| {
+        let path = rooted(path);
+        path.ancestors().any(|p| exclude_prefixes.contains(p))
+            && !path.ancestors().any(|p| member_prefixes.contains(p))
+    };
+    let mut queue = BTreeSet::from([String::new()]);
+    let mut work = MAX_CARGO_GLOB_WORK;
+    for member in members {
+        // Cargo normalizes a literal path; a glob's `..` it would expand.
+        let literal = !member.contains(['*', '?', '[']);
+        let Some(pattern) =
+            normalize("", member).filter(|_| literal || !member.split('/').any(|s| s == ".."))
+        else {
+            return stall(format!(
+                "unsupported workspace members pattern {member:?} in Cargo.toml"
+            ));
+        };
+        let Some(start) = pattern.find(['*', '?', '[']) else {
+            if !excluded(&format!("{pattern}/Cargo.toml")) {
+                queue.insert(pattern);
+            }
+            continue;
+        };
+        let prefix_len = pattern[..start].rfind('/').map_or(0, |i| i + 1);
+        let (prefix, suffix) = pattern.split_at(prefix_len);
+        let components = suffix
+            .split('/')
+            .map(|part| match part {
+                "**" => Ok(None),
+                part => MemberGlob::new(part).map(Some),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let directories_only = member.ends_with('/') || suffix.rsplit('/').next() == Some("**");
+        let mut expanded = false;
+        for (path, &is_dir) in tree.range(prefix.to_owned()..) {
+            let Some(rest) = path.strip_prefix(prefix) else {
+                break;
+            };
+            charge_glob(&mut work, suffix, 0, 0)?;
+            if (!directories_only || is_dir) && matches_member(&components, rest, &mut work)? {
+                expanded = true;
+                if is_dir && !excluded(&format!("{path}/Cargo.toml")) {
+                    queue.insert(path.clone());
+                }
+            }
+        }
+        // Cargo attempts the original path when expansion finds nothing.
+        // Excluded paths and matched files still count as an expansion.
+        if !expanded && !excluded(&format!("{pattern}/Cargo.toml")) {
+            queue.insert(pattern);
+        }
+    }
+    let too_many = || {
+        stall(format!(
+            "{repo} has more than {MAX_CARGO_MEMBERS} workspace members, the most a version bump reads"
+        ))
+    };
+    // The queue is deduplicated and, except for the already-read root,
+    // contains only non-excluded candidates that would need reads.
+    if queue.len() - 1 > MAX_CARGO_MEMBERS {
+        return too_many();
+    }
+    let (mut seen, mut names, mut reads) = (BTreeSet::new(), BTreeSet::new(), 0);
+    while let Some(dir) = queue.pop_first() {
+        let path = if dir.is_empty() {
+            "Cargo.toml".to_owned()
+        } else {
+            format!("{dir}/Cargo.toml")
+        };
+        // An excluded path dependency is no member, but still locked.
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let manifest = match dir.as_str() {
+            "" => root.clone(),
+            _ => {
+                if tree.get(&path) != Some(&false) {
+                    return stall(format!("workspace member {dir} has no Cargo.toml"));
+                }
+                if reads == MAX_CARGO_MEMBERS {
+                    return too_many();
+                }
+                reads += 1;
+                read(&path)?
+                    .parse()
+                    .with_context(|| format!("parsing {path}"))?
+            }
+        };
+        // A virtual manifest has no dependencies of its own.
+        let Some(package) = package(&manifest) else {
+            continue;
+        };
+        // Cargo finds a package's workspace root by its explicit
+        // `package.workspace`, else its own `[workspace]`, else the
+        // nearest ancestor root not excluding it.
+        let in_workspace = match package.get("workspace") {
+            Some(root) => root.as_str().and_then(|p| normalize(&dir, p)).as_deref() == Some(""),
+            None => dir.is_empty() || !(manifest.contains_key("workspace") || excluded(&path)),
+        };
+        if in_workspace {
+            names.extend(inherits_version(&path, &manifest)?);
+        }
+        let targets = manifest.get("target").and_then(toml::Value::as_table);
+        let tables = std::iter::once(&manifest).chain(
+            targets
+                .into_iter()
+                .flat_map(|t| t.values().filter_map(toml::Value::as_table)),
+        );
+        for table in tables {
+            for kind in DEPENDENCY_TABLES {
+                let deps = table.get(kind).and_then(toml::Value::as_table);
+                for (key, dep) in deps.into_iter().flatten() {
+                    // An inherited dependency's path is relative to the root.
+                    let (base, dep) = match dep.get("workspace").and_then(toml::Value::as_bool) {
+                        Some(true) => ("", workspace.and_then(|w| w.get("dependencies")?.get(key))),
+                        _ => (dir.as_str(), Some(dep)),
+                    };
+                    let path = dep
+                        .and_then(|d| d.get("path"))
+                        .and_then(toml::Value::as_str);
+                    queue.extend(path.and_then(|p| normalize(base, p)));
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// The `[package]` table of `manifest`, or its older alias `[project]`,
+/// which Cargo reads only without the former.
+fn package(manifest: &toml::Table) -> Option<&toml::Value> {
+    manifest.get("package").or_else(|| manifest.get("project"))
+}
+
+/// The name of the package in `manifest` if its version is the
+/// workspace's: `version.workspace = true`.
+fn inherits_version(path: &str, manifest: &toml::Table) -> Result<Option<String>> {
+    let Some(package) = package(manifest) else {
+        return Ok(None);
+    };
+    let inherits = package
+        .get("version")
+        .and_then(|v| v.get("workspace"))
+        .and_then(toml::Value::as_bool)
+        == Some(true);
+    let name = package.get("name").and_then(toml::Value::as_str);
+    match (inherits, name) {
+        (false, _) => Ok(None),
+        (true, Some(name)) => Ok(Some(name.to_owned())),
+        (true, None) => stall(format!("{path} has no package name")),
+    }
+}
+
+/// Raises the workspace version in Cargo.toml from `from` to `to`, and in
+/// Cargo.lock the path packages (no `source`) named in `inheriting`, the
+/// members whose version is the workspace's. A package that pins its own
+/// version keeps it even when that equals `from`, as Cargo would.
+pub fn bump_cargo(
+    toml: &str,
+    lock: &str,
+    inheriting: &BTreeSet<String>,
+    from: &str,
+    to: &str,
+) -> Result<(String, String)> {
     let old = format!("version = \"{from}\"");
     let new = format!("version = \"{to}\"");
     let raised = workspace_lines(toml)
         .into_iter()
         .find(|&at| toml[at..].starts_with(&old))
         .map(|at| format!("{}{new}{}", &toml[..at], &toml[at + old.len()..]));
+    let mut unraised: BTreeSet<&str> = inheriting.iter().map(String::as_str).collect();
     let lock_raised = lock
         .split("\n\n")
         .map(|block| {
             let lines: Vec<&str> = block.split('\n').collect();
-            if !block.starts_with("[[package]]") || lines.iter().any(|l| l.starts_with("source = "))
+            let name = lines
+                .iter()
+                .find_map(|l| l.strip_prefix("name = \"")?.strip_suffix('"'));
+            if !block.starts_with("[[package]]")
+                || lines.iter().any(|l| l.starts_with("source = "))
+                || !name.is_some_and(|n| inheriting.contains(n))
+                || !lines.contains(&old.as_str())
             {
                 return block.to_owned();
             }
+            unraised.remove(name.unwrap_or_default());
             let mut done = false;
             let lines: Vec<&str> = lines
                 .into_iter()
@@ -1089,6 +1403,11 @@ pub fn bump_cargo(toml: &str, lock: &str, from: &str, to: &str) -> Result<(Strin
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    if let Some(name) = unraised.first() {
+        return stall(format!(
+            "Cargo.lock has no path package {name} {from} to raise"
+        ));
+    }
     match raised {
         Some(raised) if lock_raised != lock => Ok((raised, lock_raised)),
         _ => stall(format!("no workspace version {from} to raise")),
@@ -1573,17 +1892,30 @@ impl Pass<'_> {
             .and_then(|_| self.reads.0.get(&key))
             .filter(|e| crate::pass::cache::intact(e));
         let entry = self.api.discovery_get(path, previous)?;
+        self.charge_discovery(&entry)?;
         let body = entry["body"].clone();
-        self.read_bytes += entry.to_string().len();
-        ensure!(
-            self.read_bytes <= crate::pass::cache::LEGACY_MAX_BYTES,
-            "discovery response byte budget exhausted"
-        );
         self.reads
             .0
             .insert(key.clone(), crate::pass::cache::seal(entry));
         self.used_reads.insert(key);
         Ok(body)
+    }
+
+    fn charge_discovery(&mut self, response: &Value) -> Result<()> {
+        self.read_bytes += response.to_string().len();
+        ensure!(
+            self.read_bytes <= crate::pass::cache::LEGACY_MAX_BYTES,
+            "discovery response byte budget exhausted"
+        );
+        Ok(())
+    }
+
+    /// Discovery used to compute an edit still counts against the budget,
+    /// but is never served from or stored in the discovery cache.
+    fn fresh_discovery(&mut self, path: &str) -> Result<Value> {
+        let response = self.get(path)?;
+        self.charge_discovery(&response)?;
+        Ok(response)
     }
 
     /// REST inventories are not search results. A full page always requires
@@ -2144,22 +2476,30 @@ impl Pass<'_> {
         at: &str,
         paths: &[String],
     ) -> Result<Vec<(String, String)>> {
-        let mut files = vec![];
-        for path in paths {
-            let encoded: Vec<String> = path.split('/').map(encode).collect();
-            let file = self.get(&format!(
-                "/repos/{repo}/contents/{}?ref={}",
-                encoded.join("/"),
-                encode(at)
-            ))?;
-            if file["encoding"] != "base64" {
-                return stall(format!(
-                    "{repo}:{path} is too large to edit through the API"
-                ));
-            }
-            files.push((path.clone(), decode(&file["content"])?));
+        paths
+            .iter()
+            .map(|path| Ok((path.clone(), self.edit_contents(repo, at, path, Self::get)?)))
+            .collect()
+    }
+
+    fn edit_contents(
+        &mut self,
+        repo: &str,
+        at: &str,
+        path: &str,
+        get: fn(&mut Self, &str) -> Result<Value>,
+    ) -> Result<String> {
+        let encoded = path.split('/').map(encode).collect::<Vec<_>>().join("/");
+        let file = get(
+            self,
+            &format!("/repos/{repo}/contents/{encoded}?ref={}", encode(at)),
+        )?;
+        if file["encoding"] != "base64" {
+            return stall(format!(
+                "{repo}:{path} is too large to edit through the API"
+            ));
         }
-        Ok(files)
+        decode(&file["content"]).with_context(|| format!("decoding {repo}:{path}"))
     }
 
     /// The commit `tag` points at, which must be on the release
@@ -2370,6 +2710,30 @@ impl Pass<'_> {
         Ok(workspace_version(&decode(&toml["content"])?).map(str::to_owned))
     }
 
+    /// The names of `repo`'s workspace members at commit `sha` whose
+    /// version is the workspace's, read from their manifests, `toml` being
+    /// the root one: which lockfile entries a version bump raises.
+    fn inheriting(&mut self, repo: &str, sha: &str, toml: &str) -> Result<BTreeSet<String>> {
+        let tree = self.fresh_discovery(&format!("/repos/{repo}/git/trees/{sha}?recursive=1"))?;
+        ensure!(
+            tree["truncated"] == false,
+            "incomplete manifest discovery: truncated tree for {repo}"
+        );
+        let mut paths = BTreeMap::new();
+        for entry in list(&tree["tree"])? {
+            let path = string(entry, "/path")?;
+            match entry["type"].as_str() {
+                Some("tree") => paths.insert(path, true),
+                Some("blob" | "commit") => paths.insert(path, false),
+                _ => anyhow::bail!("invalid tree entry type for {repo}:{path}"),
+            };
+        }
+        inheriting_members(repo, toml, &paths, |path| {
+            validate_path(path)?;
+            self.edit_contents(repo, sha, path, Self::fresh_discovery)
+        })
+    }
+
     /// The PR that merged the version bump to `version` into the release
     /// repository's default branch, if its head carries `version` in
     /// Cargo.toml and Cargo.lock: another PR may carry the bump, closing the
@@ -2555,7 +2919,7 @@ impl Pass<'_> {
         branch: &str,
         text: &Text,
         paths: &[String],
-        edit: impl FnOnce(&mut Self, &[(String, String)]) -> Result<Vec<(String, String)>>,
+        edit: impl FnOnce(&mut Self, &str, &[(String, String)]) -> Result<Vec<(String, String)>>,
     ) -> Result<Option<String>> {
         let (repo, fork) = (&target.repository, &target.fork);
         let parent = self.get(&format!("/repos/{fork}"))?;
@@ -2566,7 +2930,7 @@ impl Pass<'_> {
         let head = self.get(&format!("/repos/{repo}/commits/{}", encode(&base)))?;
         let sha = string(&head, "/sha")?;
         let files = self.contents(repo, &sha, paths)?;
-        let changed = edit(self, &files)?;
+        let changed = edit(self, &sha, &files)?;
         if changed.is_empty() {
             self.log(&format!("{repo} is already current"))?;
             return Ok(None);
@@ -2989,8 +3353,11 @@ impl Pass<'_> {
                     body,
                 };
                 let paths = ["Cargo.toml".to_owned(), "Cargo.lock".to_owned()];
-                let url = self.open(&c.release, branch, &text, &paths, |_, files| {
-                    let (toml, lock) = bump_cargo(&files[0].1, &files[1].1, &p.current, version)?;
+                let repo = &c.release.repository;
+                let url = self.open(&c.release, branch, &text, &paths, |pass, sha, files| {
+                    let (toml, lock) = (&files[0].1, &files[1].1);
+                    let inheriting = pass.inheriting(repo, sha, toml)?;
+                    let (toml, lock) = bump_cargo(toml, lock, &inheriting, &p.current, version)?;
                     Ok(vec![(paths[0].clone(), toml), (paths[1].clone(), lock)])
                 })?;
                 let url = url.as_deref().unwrap_or("(dry run)");
@@ -3089,7 +3456,7 @@ impl Pass<'_> {
                     &format!("{branch}-secure-host"),
                     &text,
                     &target.files,
-                    |_, files| repin_image(files, &pin),
+                    |_, _, files| repin_image(files, &pin),
                 )?;
                 self.comment(
                     issue,
@@ -3149,7 +3516,7 @@ impl Pass<'_> {
                     branch,
                     &text,
                     &c.wrappers.files,
-                    |_, files| match &host {
+                    |_, _, files| match &host {
                         Some(merge) => {
                             let moved = repin_release(files, target, project, &to, false)?;
                             let moved = repin_host(&moved, merge, version)?;
@@ -3198,13 +3565,15 @@ impl Pass<'_> {
                         why,
                     };
                     let mut changed = false;
-                    let url = self.open(&caller, branch, &text, &caller.files, |pass, files| {
-                        let edits = repin_caller(files, &c.wrappers, project, &to, |path, pin| {
-                            pass.caller_pin_moves_forward(&to.pin, repo, path, pin)
+                    let url =
+                        self.open(&caller, branch, &text, &caller.files, |pass, _, files| {
+                            let edits =
+                                repin_caller(files, &c.wrappers, project, &to, |path, pin| {
+                                    pass.caller_pin_moves_forward(&to.pin, repo, path, pin)
+                                })?;
+                            changed = !edits.is_empty();
+                            Ok(edits)
                         })?;
-                        changed = !edits.is_empty();
-                        Ok(edits)
-                    })?;
                     if changed {
                         urls.push(url.unwrap_or_else(|| format!("(dry run on {repo})")));
                     }

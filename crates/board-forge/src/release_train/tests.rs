@@ -630,6 +630,35 @@ fn boundaries_hold_on_recorded_state() {
             .collect();
         json!({"total_count": total, "incomplete_results": incomplete, "items": items})
     };
+    // The member manifests a version bump reads, not recorded: the path
+    // packages in the recorded Cargo.lock, inheriting the workspace version.
+    let head = "/repos/cgwalters-forge/agentic-job/contents/{}?ref=d32f1ecea1a1fcc925f71a19d6eab7ab85e096c1";
+    let tree = "/repos/cgwalters-forge/agentic-job/git/trees/d32f1ecea1a1fcc925f71a19d6eab7ab85e096c1?recursive=1";
+    let mut paths = vec!["Cargo.toml".to_owned()];
+    let mut manifests = vec![];
+    for name in ["agentic-job", "secure-host"] {
+        let path = format!("crates/{name}/Cargo.toml");
+        let manifest = format!("[package]\nname = \"{name}\"\nversion.workspace = true\n");
+        let content = json!({"encoding": "base64", "content": base64(&manifest)});
+        manifests.push((head.replace("{}", &path), content));
+        paths.push(path);
+    }
+    let entries = workspace_tree_json(workspace_tree(paths.iter().map(String::as_str)));
+    manifests.push((tree.into(), json!({"truncated": false, "tree": entries})));
+    let bumpable = |edits: &[(&str, Value)]| {
+        let mut f = fixture("duplicate-882");
+        for (path, value) in &manifests {
+            f["responses"][path] = value.clone();
+        }
+        for (path, value) in edits {
+            f["responses"][*path] = value.clone();
+        }
+        f
+    };
+    let crowded: Vec<_> = (0..=MAX_CARGO_MEMBERS)
+        .map(|i| format!("crates/c{i}/Cargo.toml"))
+        .collect();
+    let crowded = workspace_tree_json(workspace_tree(crowded.iter().map(String::as_str)));
     // The recorded state edited, then a line the pass must print or its error.
     for (fixture, expected) in [
         // Anyone may open an issue with the train's title; only the bot's count.
@@ -649,13 +678,30 @@ fn boundaries_hold_on_recorded_state() {
         ),
         // A train is opened only when the listing without creator agrees
         // that none of the bot's is open.
+        (bumpable(&[(all, json!([]))]), Ok(opens.to_owned())),
         (
-            edited("duplicate-882", &[(all, json!([]))]),
+            bumpable(&[(all, json!([train("someone")]))]),
             Ok(opens.to_owned()),
         ),
+        // The bump reads every member manifest, a bounded number, or none.
         (
-            edited("duplicate-882", &[(all, json!([train("someone")]))]),
-            Ok(opens.to_owned()),
+            bumpable(&[
+                (all, json!([])),
+                (tree, json!({"truncated": true, "tree": []})),
+            ]),
+            Err("incomplete manifest discovery: truncated tree for cgwalters-forge/agentic-job"),
+        ),
+        (
+            bumpable(&[
+                (all, json!([])),
+                (tree, json!({"truncated": false, "tree": crowded})),
+            ]),
+            Ok(halted(
+                "(new tracking issue)",
+                &format!(
+                    "cgwalters-forge/agentic-job has more than {MAX_CARGO_MEMBERS} workspace members, the most a version bump reads"
+                ),
+            )),
         ),
         // A fork of another repository could take the branch but never be its PR.
         (
@@ -703,16 +749,13 @@ fn boundaries_hold_on_recorded_state() {
         ),
         // A dropped train's PR still open on the branch is not force-pushed.
         (
-            edited(
-                "duplicate-882",
-                &[
-                    (all, json!([])),
-                    (
-                        "/repos/cgwalters-forge/agentic-job/pulls?state=open&head=cgwalters-bot:release-train/v0.6.4&per_page=100",
-                        json!([{"html_url": "https://example/old"}]),
-                    ),
-                ],
-            ),
+            bumpable(&[
+                (all, json!([])),
+                (
+                    "/repos/cgwalters-forge/agentic-job/pulls?state=open&head=cgwalters-bot:release-train/v0.6.4&per_page=100",
+                    json!([{"html_url": "https://example/old"}]),
+                ),
+            ]),
             Ok(halted(
                 "(new tracking issue)",
                 "https://example/old from a dropped train is still open on release-train/v0.6.4; close it",
@@ -2999,33 +3042,405 @@ fn the_chain_runs_bump_release_wrappers_then_callers() {
     }
 }
 
-const TOML: &str = "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"0.5.2\"\nedition = \"2024\"\n\n[workspace.dependencies]\nfoo = { version = \"0.5.2\" }\n";
-const LOCK: &str = "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.5.2\"\ndependencies = [\n \"foo\",\n]\n\n[[package]]\nname = \"foo\"\nversion = \"0.5.2\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+const TOML: &str = "[workspace]\nmembers = [\"./crates/[pst]*/\"]\nexclude = [\"crates/skip/Cargo.toml\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"0.6.3\"\nedition = \"2021\"\n\n[workspace.dependencies]\nfoo = { version = \"=0.6.3\" }\nsupport = { path = \"support\" }\n";
+const LOCK: &str = "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"foo\"\nversion = \"0.6.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"pinned\"\nversion = \"0.6.3\"\n\n[[package]]\nname = \"support\"\nversion = \"0.6.3\"\n\n[[package]]\nname = \"tool\"\nversion = \"0.6.3\"\ndependencies = [\n \"foo\",\n \"pinned\",\n \"support\",\n]\n";
+
+/// A workspace at the recorded train's version with a member inheriting
+/// the workspace version, a path dependency `members` does not list
+/// inheriting it too, one pinning its own at the same version, an
+/// excluded crate, and a registry package at that version, vendored so
+/// that Cargo resolves it offline.
+const WORKSPACE: [(&str, &str); 13] = [
+    ("Cargo.toml", TOML),
+    ("Cargo.lock", LOCK),
+    (
+        "crates/tool/Cargo.toml",
+        "[package]\nname = \"tool\"\nversion.workspace = true\nedition.workspace = true\n\n[dependencies]\nfoo.workspace = true\npinned = { path = \"../pinned\" }\n\n[target.'cfg(unix)'.dependencies]\nsupport.workspace = true\n",
+    ),
+    (
+        "crates/pinned/Cargo.toml",
+        "[package]\nname = \"pinned\"\nversion = \"0.6.3\"\nedition = \"2021\"\n",
+    ),
+    (
+        "support/Cargo.toml",
+        "[package]\nname = \"support\"\nversion.workspace = true\nedition.workspace = true\n",
+    ),
+    (
+        "crates/skip/Cargo.toml",
+        "[package]\nname = \"skip\"\nversion.workspace = true\n",
+    ),
+    (
+        "vendor/foo/Cargo.toml",
+        "[package]\nname = \"foo\"\nversion = \"0.6.3\"\nedition = \"2021\"\n",
+    ),
+    (
+        "vendor/foo/.cargo-checksum.json",
+        "{\"files\":{},\"package\":null}",
+    ),
+    (
+        ".cargo/config.toml",
+        "[source.crates-io]\nreplace-with = \"vendored\"\n\n[source.vendored]\ndirectory = \"vendor\"\n",
+    ),
+    ("crates/tool/src/lib.rs", ""),
+    ("crates/pinned/src/lib.rs", ""),
+    ("support/src/lib.rs", ""),
+    ("crates/skip/src/lib.rs", ""),
+];
+
+fn workspace_tree<'a>(files: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, bool> {
+    let mut entries = BTreeMap::new();
+    for path in files {
+        entries.insert(path.to_owned(), false);
+        let mut parent = path;
+        while let Some((dir, _)) = parent.rsplit_once('/') {
+            entries.insert(dir.to_owned(), true);
+            parent = dir;
+        }
+    }
+    entries
+}
+
+fn workspace_tree_json(tree: BTreeMap<String, bool>) -> Vec<Value> {
+    tree.into_iter()
+        .map(|(path, is_dir)| json!({"path": path, "type": if is_dir { "tree" } else { "blob" }}))
+        .collect()
+}
+
+/// Writes `files` into a new directory and runs `cargo metadata --locked
+/// --offline` there, returning its stderr on failure.
+fn cargo_resolves(files: &[(&str, &str)]) -> std::result::Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, content) in files.iter().chain(&[("vendor/foo/src/lib.rs", "")]) {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = std::process::Command::new(cargo)
+        .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+    }
+}
 
 #[test]
-fn the_version_bump_raises_the_workspace_and_its_path_packages_only() {
-    assert_eq!(workspace_version(TOML), Some("0.5.2"));
+fn the_version_bump_raises_the_workspace_and_its_inheriting_members_only() {
+    assert_eq!(workspace_version(TOML), Some("0.6.3"));
     assert_eq!(
         workspace_version("[workspace.package]\nedition = \"2024\"\n[x]\nversion = \"1.0.0\"\n"),
         None
     );
-    let (toml, lock) = bump_cargo(TOML, LOCK, "0.5.2", "0.5.3").unwrap();
+    let paths = workspace_tree(WORKSPACE.iter().map(|(path, _)| *path));
+    let read = |path: &str| {
+        let file = WORKSPACE.iter().find(|(p, _)| *p == path);
+        Ok(file.with_context(|| format!("no {path}"))?.1.to_owned())
+    };
+    let workspace = |members: &str, exclude: &str| {
+        format!(
+            "[workspace]\nmembers = {members}\nexclude = {exclude}\n\n[workspace.dependencies]\nsupport = {{ path = \"./support/\" }}\n"
+        )
+    };
+    let root = "[package]\nname = \"root\"\nversion.workspace = true\n\n[dependencies]\nsupport = { path = \"support\" }\nup = { path = \"../up\" }\n\n[workspace]\n";
+    let found = |names: &[&str]| Ok(names.iter().map(|n| n.to_string()).collect());
+    let unsupported = |pattern: &str| {
+        Err(format!(
+            "unsupported workspace members pattern \"{pattern}\" in Cargo.toml"
+        ))
+    };
+    for (toml, expected) in [
+        // support is tool's path dependency, inherited from the workspace.
+        (TOML.to_owned(), found(&["support", "tool"])),
+        (
+            workspace("[\"crates/*\"]", "[\"crates/skip/Cargo.toml\"]"),
+            found(&["support", "tool"]),
+        ),
+        (
+            workspace("[\"crates/tool\"]", "[]"),
+            found(&["support", "tool"]),
+        ),
+        (
+            workspace("[\"crates/t?o*\"]", "[]"),
+            found(&["support", "tool"]),
+        ),
+        // An `exclude` entry yields to a `members` one containing the
+        // directory, taken literally.
+        (workspace("[\"crates/*\"]", "[\"crates\"]"), found(&[])),
+        (
+            workspace("[\"crates/tool\"]", "[\"crates\"]"),
+            found(&["support", "tool"]),
+        ),
+        (
+            workspace("[\"crates/*\"]", "[\"support\"]"),
+            found(&["skip", "tool"]),
+        ),
+        // A root package's path dependencies, outside the repository not.
+        (root.to_owned(), found(&["root", "support"])),
+        (
+            workspace("[\"crates/**/[pst][koi]*\"]", "[]"),
+            found(&["skip", "support", "tool"]),
+        ),
+        (
+            workspace("[\"**/t[o-p]ol\"]", "[]"),
+            found(&["support", "tool"]),
+        ),
+        (workspace("[\"../x\"]", "[]"), unsupported("../x")),
+        (
+            workspace("[\"crates/missing\"]", "[]"),
+            Err("workspace member crates/missing has no Cargo.toml".into()),
+        ),
+    ] {
+        let names = inheriting_members("o/r", &toml, &paths, read).map_err(|e| e.to_string());
+        assert_eq!(names, expected, "{toml}");
+    }
+    assert!(
+        inherits_version(
+            "x/Cargo.toml",
+            &"[package]\nversion.workspace = true\n".parse().unwrap()
+        )
+        .unwrap_err()
+        .is::<Stall>()
+    );
+    cargo_resolves(&WORKSPACE).unwrap();
+
+    // What the pass proposes on the recorded train, given this workspace
+    // as the release repository's tree, is what Cargo accepts.
+    let mut f = fixture("duplicate-882");
+    let r = &mut f["responses"];
+    r["/repos/cgwalters-forge/tracker/issues?state=open&labels=release-train&per_page=100"] =
+        json!([]);
+    let head = "d32f1ecea1a1fcc925f71a19d6eab7ab85e096c1";
+    let entries = workspace_tree_json(paths);
+    let tree_path = format!("/repos/cgwalters-forge/agentic-job/git/trees/{head}?recursive=1");
+    r[&tree_path] = json!({"truncated": false, "tree": entries});
+    for (path, content) in WORKSPACE
+        .iter()
+        .filter(|(p, _)| p.starts_with("Cargo.") || p.ends_with("/Cargo.toml"))
+    {
+        r[format!("/repos/cgwalters-forge/agentic-job/contents/{path}?ref={head}")] =
+            json!({"encoding": "base64", "content": base64(content)});
+    }
+    let mut cache = crate::prune::Cache::default();
+    let config = Config::from_json(&f["config"]).unwrap();
+    let fake = Fake {
+        responses: RefCell::new(f["responses"].as_object().unwrap().clone()),
+        apply: true,
+        writes: RefCell::new(vec![]),
+        trees: RefCell::new(vec![]),
+        bot: config.bot.clone(),
+        now: f["now"].as_str().unwrap().into(),
+    };
+    let now = parse_time(&fake.now).unwrap();
+    pass_with_cache(&fake, &config, true, now, &mut vec![], &mut cache).unwrap();
+    assert!(
+        cache
+            .0
+            .keys()
+            .all(|k| !k.contains(&tree_path) && !k.contains("/Cargo.toml"))
+    );
+    let trees = fake.trees.borrow();
+    let [(fork, tree)] = trees.as_slice() else {
+        panic!("{trees:?}");
+    };
+    assert_eq!(fork, "/repos/cgwalters-bot/agentic-job/git/trees");
+    let proposed = |path: &str| {
+        let entries = tree["tree"].as_array().unwrap();
+        let entry = entries.iter().find(|e| e["path"] == path).unwrap();
+        entry["content"].as_str().unwrap().to_owned()
+    };
+    let (toml, lock) = (proposed("Cargo.toml"), proposed("Cargo.lock"));
+    drop(trees);
     assert_eq!(
         toml,
         TOML.replace(
-            "version = \"0.5.2\"\nedition",
-            "version = \"0.5.3\"\nedition"
+            "version = \"0.6.3\"\nedition",
+            "version = \"0.6.4\"\nedition"
         )
     );
-    assert_eq!(
-        lock,
-        LOCK.replace("tool\"\nversion = \"0.5.2\"", "tool\"\nversion = \"0.5.3\"")
-    );
-    assert!(
-        bump_cargo(TOML, LOCK, "0.5.1", "0.5.2")
-            .unwrap_err()
-            .is::<Stall>()
-    );
+    // The pinned path package and the registry one keep 0.6.3.
+    let raised = ["support", "tool"]
+        .iter()
+        .fold(LOCK.to_owned(), |lock, name| {
+            lock.replace(
+                &format!("{name}\"\nversion = \"0.6.3\""),
+                &format!("{name}\"\nversion = \"0.6.4\""),
+            )
+        });
+    assert_eq!(lock, raised);
+    let mut bumped = WORKSPACE;
+    bumped[0].1 = &toml;
+    bumped[1].1 = &lock;
+    cargo_resolves(&bumped).unwrap();
+
+    // Each response fits by itself, but the tree and manifests share a budget.
+    let limited = Fake {
+        responses: RefCell::new(f["responses"].as_object().unwrap().clone()),
+        writes: RefCell::new(vec![]),
+        trees: RefCell::new(vec![]),
+        ..fake
+    };
+    let manifest_path =
+        format!("/repos/cgwalters-forge/agentic-job/contents/crates/tool/Cargo.toml?ref={head}");
+    let padding = json!("x".repeat(crate::pass::cache::LEGACY_MAX_BYTES / 2));
+    for path in [tree_path, manifest_path] {
+        limited.responses.borrow_mut().get_mut(&path).unwrap()["padding"] = padding.clone();
+    }
+    let error = pass(&limited, &config, true, now, &mut vec![]).unwrap_err();
+    assert!(format!("{error:#}").contains("discovery response byte budget exhausted"));
+    assert!(limited.trees.borrow().is_empty());
+    // Raising every path package at the old version, as equality would,
+    // or only the members `members` lists, is what Cargo rejects.
+    for raised in [&["pinned", "support", "tool"][..], &["tool"]] {
+        let raised = raised.iter().map(|n| n.to_string()).collect();
+        let (_, wrong) = bump_cargo(TOML, LOCK, &raised, "0.6.3", "0.6.4").unwrap();
+        let mut wrongly = bumped;
+        wrongly[1].1 = &wrong;
+        assert!(cargo_resolves(&wrongly).unwrap_err().contains("--locked"));
+    }
+
+    // No workspace version to raise, and an inheriting member missing from
+    // the lockfile.
+    let inheriting = BTreeSet::from(["tool".into()]);
+    for (inheriting, from) in [
+        (&inheriting, "0.6.2"),
+        (&BTreeSet::from(["missing".into()]), "0.6.3"),
+    ] {
+        assert!(
+            bump_cargo(TOML, LOCK, inheriting, from, "0.6.4")
+                .unwrap_err()
+                .is::<Stall>()
+        );
+    }
+}
+
+#[test]
+fn workspace_read_limit_counts_only_distinct_non_excluded_manifests() {
+    let files: Vec<_> = (0..=MAX_CARGO_MEMBERS)
+        .map(|i| format!("crates/pkg-{i}/Cargo.toml"))
+        .collect();
+    let tree = workspace_tree(files.iter().map(String::as_str));
+    let mut reads = 0;
+    let mut read = |_: &str| {
+        reads += 1;
+        Ok("[package]\nname = \"kept\"\nversion.workspace = true\n".into())
+    };
+    let workspace = "[workspace]\nmembers = [\"crates/*\", \"crates/pkg-0\"]\n";
+    let names = inheriting_members(
+        "o/r",
+        &format!("{workspace}exclude = [\"crates\"]\n"),
+        &tree,
+        &mut read,
+    )
+    .unwrap();
+    assert_eq!(names, BTreeSet::from(["kept".into()]));
+    assert_eq!(reads, 1);
+
+    reads = 0;
+    let error = inheriting_members("o/r", workspace, &tree, |_| {
+        reads += 1;
+        Ok("[package]\nname = \"kept\"\nversion.workspace = true\n".into())
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("more than 64 workspace members"));
+    assert_eq!(reads, 0);
+}
+
+/// A literal member path through `..`, given as `[project]`, depending
+/// on an excluded package that names the root as its workspace.
+const EXCLUDED_WORKSPACE: [(&str, &str); 6] = [
+    (
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app/../app\"]\nexclude = [\"lib\"]\n\n[workspace.package]\nversion = \"0.6.3\"\n",
+    ),
+    (
+        "Cargo.lock",
+        "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.6.3\"\ndependencies = [\n \"lib\",\n]\n\n[[package]]\nname = \"lib\"\nversion = \"0.6.3\"\n",
+    ),
+    (
+        "app/Cargo.toml",
+        "[project]\nname = \"app\"\nversion.workspace = true\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+    ),
+    (
+        "lib/Cargo.toml",
+        "[package]\nname = \"lib\"\nversion.workspace = true\nworkspace = \"..\"\n",
+    ),
+    ("app/src/lib.rs", ""),
+    ("lib/src/lib.rs", ""),
+];
+
+#[test]
+fn excluded_path_dependencies_inherit_through_their_explicit_root() {
+    let tree = workspace_tree(EXCLUDED_WORKSPACE.iter().map(|(path, _)| *path));
+    let read = |path: &str| {
+        let file = EXCLUDED_WORKSPACE.iter().find(|(p, _)| *p == path);
+        Ok(file.with_context(|| format!("no {path}"))?.1.to_owned())
+    };
+    let [(_, toml), (_, lock), ..] = EXCLUDED_WORKSPACE;
+    let names = inheriting_members("o/r", toml, &tree, read).unwrap();
+    assert_eq!(names, BTreeSet::from(["app".into(), "lib".into()]));
+    cargo_resolves(&EXCLUDED_WORKSPACE).unwrap();
+    let (toml, lock) = bump_cargo(toml, lock, &names, "0.6.3", "0.6.4").unwrap();
+    let mut bumped = EXCLUDED_WORKSPACE;
+    bumped[0].1 = &toml;
+    bumped[1].1 = &lock;
+    cargo_resolves(&bumped).unwrap();
+}
+
+#[test]
+fn workspace_member_glob_work_is_bounded() {
+    let pattern = "*a".repeat(40);
+    let workspace = format!("[workspace]\nmembers = [{pattern:?}]\n");
+    let tree = workspace_tree([format!("{}/Cargo.toml", "a".repeat(100)).as_str()]);
+    let error = inheriting_members("o/r", &workspace, &tree, |_| panic!("no reads")).unwrap_err();
+    assert!(error.to_string().contains("glob matching budget exhausted"));
+
+    // `**` matches whole components, not backtracking over the path.
+    let mut files: Vec<_> = (0..24)
+        .map(|i| format!("crates/{i:02}{}/Cargo.toml", "x".repeat(40)))
+        .collect();
+    files.push("crates/a/b/my-tool/Cargo.toml".into());
+    let tree = workspace_tree(files.iter().map(String::as_str));
+    let workspace = "[workspace]\nmembers = [\"crates/**/*-tool\"]\n";
+    let mut read = vec![];
+    inheriting_members("o/r", workspace, &tree, |path| {
+        read.push(path.to_owned());
+        Ok("[package]\nname = \"my-tool\"\nversion.workspace = true\n".into())
+    })
+    .unwrap();
+    assert_eq!(read, ["crates/a/b/my-tool/Cargo.toml"]);
+}
+
+#[test]
+fn workspace_globs_expand_before_literal_fallback() {
+    let literal = "crates/tool[old]/Cargo.toml";
+    let nested = format!("nested/{0}/{0}/{0}/{0}/Cargo.toml", "a".repeat(24));
+    let workspace = "[workspace]\nmembers = [\"crates/tool[old]\", \"nested/*/*/*/*\"]\n";
+    for (extra, exclude, expected) in [
+        (None, "[]", vec![literal, nested.as_str()]),
+        (Some("crates/toolo"), "[]", vec![nested.as_str()]),
+        (
+            Some("crates/toolo/Cargo.toml"),
+            "[\"crates/toolo\"]",
+            vec![nested.as_str()],
+        ),
+    ] {
+        let tree = workspace_tree([literal, nested.as_str()].into_iter().chain(extra));
+        let mut read = vec![];
+        inheriting_members(
+            "o/r",
+            &format!("{workspace}exclude = {exclude}\n"),
+            &tree,
+            |path| {
+                read.push(path.to_owned());
+                Ok("[package]\nname = \"tool\"\nversion.workspace = true\n".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(read, expected);
+    }
 }
 
 #[test]

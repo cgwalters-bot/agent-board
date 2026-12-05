@@ -13,7 +13,15 @@ hourly.
 The steps of a train, each a pass:
 
 1. **bump**: a PR on the release repository raising the workspace version in
-   `Cargo.toml` and its path packages in `Cargo.lock`.
+   `Cargo.toml` and, in `Cargo.lock`, the workspace members whose manifests
+   inherit it (`version.workspace = true`). A member pinning its own version
+   keeps it, even when that equals the old workspace version. Members are
+   found from the repository tree using Cargo's `members` glob syntax and
+   literal `exclude` manifest path prefixes, then by following in-repository
+   path dependencies, excluded ones inheriting only if they name the root as
+   their workspace. The train reads at most 64 distinct manifests besides the
+   root. It stops if the tree is truncated or discovery
+   exceeds its glob work or response byte budget.
 2. **release**: once it merges into the default branch, and that branch's
    workspace version is still the train's, dispatch the release repository's
    release workflow with `version`. A tracking comment records the dispatch
