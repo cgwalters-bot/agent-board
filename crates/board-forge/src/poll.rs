@@ -27,6 +27,7 @@ mod priority_turn;
 use priority_turn::{PrioritySkip, PriorityTurn};
 pub use priority_turn::{RedChecks, ReviewTurn};
 pub mod approval;
+mod base_failures;
 pub mod bounds;
 pub mod comments;
 mod dependencies;
@@ -711,6 +712,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "holdMissingData",
     "stopReasons",
     "reviewFailureReruns",
+    "baseFailures",
     "stackRecovery",
     "fixRounds",
     "stalledHeadReports",
@@ -1007,6 +1009,11 @@ pub struct PollPolicy {
     /// [`Self::unstall`]'s review rerun is, instead of a fix round. Off by
     /// default.
     pub review_failure_reruns: bool,
+    /// The pass's `pr.baseFailures` (agent-board#1312): where every failed
+    /// check of a head that would take a fix round or stop for them alone
+    /// also fails, as the same app's and workflow's check, at the tip of its
+    /// base branch, the head waits instead ([`base_failures`]). Off by default.
+    pub base_failures: bool,
     /// The caller's dispatch workflow, including during previews.
     pub fix_caller_workflow: Option<String>,
     /// The pass's `pr.directionFirst` (agent-board#840): the operator's
@@ -1355,6 +1362,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub review_failure_reruns: bool,
     #[serde(default)]
+    pub base_failures: bool,
+    #[serde(default)]
     pub hold_dependencies: bool,
     #[serde(default)]
     pub supervisor_holds: bool,
@@ -1452,6 +1461,9 @@ impl std::fmt::Debug for PrOptions {
             .field("wait_prior_fix", &self.wait_prior_fix);
         if self.recover_auto_merge_queue {
             options.field("recover_auto_merge_queue", &true);
+        }
+        if self.base_failures {
+            options.field("base_failures", &true);
         }
         options.finish()
     }
@@ -1630,6 +1642,7 @@ impl PrOptions {
             hold_missing_data,
             stop_reasons,
             review_failure_reruns,
+            base_failures,
             stack_recovery,
             hold_dependencies,
             supervisor_holds,
@@ -1668,6 +1681,7 @@ impl PrOptions {
         policy.hold_missing_data = hold_missing_data;
         policy.stop_reasons = stop_reasons;
         policy.review_failure_reruns = review_failure_reruns;
+        policy.base_failures = base_failures;
         policy.stack_recovery = stack_recovery;
         policy.action_first = action_first;
         policy.red_checks = red_checks;
@@ -1868,6 +1882,7 @@ impl PollPolicy {
             hold_missing_data: false,
             stop_reasons: false,
             review_failure_reruns: false,
+            base_failures: false,
             stack_recovery: false,
             fix_caller_workflow: None,
             direction_first: false,
@@ -3023,10 +3038,14 @@ fn merge_queued(rules: &Value) -> Result<bool> {
 
 /// The same rollup entries are used to judge checks and attribute failures.
 fn current_check_contexts(pull: &Value) -> impl Iterator<Item = &Value> {
-    let all_runs = nodes(
+    newest_contexts(nodes(
         pull,
         "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes",
-    );
+    ))
+}
+
+/// The rollup entries `all_runs` of one commit, without older runs of a check.
+fn newest_contexts(all_runs: &[Value]) -> impl Iterator<Item = &Value> {
     // A re-run (or a close and reopen) leaves the old run of a check next to
     // the new one; only the newest of each is decided on. A run is the same
     // check only from the same app, workflow and event, so a same-named run
@@ -6595,6 +6614,9 @@ struct Pass<'a, R, G> {
     /// entries were read, and the entries and their files, with what this pass
     /// added to it after.
     queues: BTreeMap<(String, String), (bool, Vec<Entry>)>,
+    /// Each base branch's tip read for [`PollPolicy::base_failures`], by
+    /// repository (lower case) and branch: the tip as said, and its checks.
+    base_checks: BTreeMap<(String, String), (String, Vec<Value>)>,
     pressure: Pressure,
     /// The base branches, by repository, a behind pull request was brought
     /// up to date with this pass. Once that one merges the base moves again,
@@ -6859,6 +6881,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             merged: 0,
             preview_merges: 0,
             queues: BTreeMap::new(),
+            base_checks: BTreeMap::new(),
             pressure: Pressure::default(),
             updated: BTreeSet::new(),
             outages: None,
@@ -11290,6 +11313,60 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 decision = Decision {
                     queue: decision.queue.take(),
                     ..step
+                };
+            }
+        }
+        // A check the tip of the base fails too is not the head's to fix
+        // (agent-board#1312): where every failed check is one, and nothing
+        // else would take a round or a stop, the head waits for its base.
+        // Unlike a review failure, also on the head of a round of its own:
+        // a round that could not fix the base's failure is not stopped for it.
+        if self.config.policy.base_failures
+            && is_harness(&pull, self.config)
+            && !labelled(&pull)
+            && !merge_only
+            && !promoted
+            && !missing_data
+            && !stack_step
+            && !queue_stop
+            && stale.is_none()
+            && answer.is_empty()
+            && !recovery::pending(&marker)
+            && matches!(decision.action, "fix" | "needs-human" | "triage")
+            && !checks.failed.is_empty()
+            && checks.pending.is_empty()
+            && checks.queue_log.is_none()
+        {
+            let passed = Checks {
+                every: checks.every,
+                ..Checks::default()
+            };
+            let otherwise = decide(
+                self.config,
+                &pull,
+                &passed,
+                &marker,
+                (fix_run.as_ref(), review_run.as_ref()),
+                &outages,
+                self.now,
+            );
+            if !matches!(
+                otherwise.action,
+                "fix" | "needs-human" | "triage" | "triage-grant" | "rebase"
+            ) && let Some(failures) = self.failing_on_base(repo, &pull, &checks.failed)?
+            {
+                let said: Vec<String> = failures
+                    .iter()
+                    .map(|(check, at)| format!("{} ({})", plain(check), plain(at)))
+                    .collect();
+                decision = Decision {
+                    queue: decision.queue.take(),
+                    ..step(
+                        "wait",
+                        format!("{}{}", base_failures::PRE_EXISTING, said.join(", ")),
+                    )
+                    // The poll decides it again each pass; the head needs no one.
+                    .followed(None)
                 };
             }
         }
@@ -16974,6 +17051,10 @@ mod tests {
         check_pages_total: Option<u64>,
         check_page_reads: RefCell<usize>,
         run_path_reads: RefCell<Vec<bool>>,
+        /// The base branch's `ref` that `BASE_CHECKS_QUERY` gives, none a
+        /// null one, and the branches it was asked for.
+        base_ref: Option<Value>,
+        base_check_reads: RefCell<Vec<Value>>,
         /// The pull requests from a stacked pull request's base branch, as
         /// `LOWER_QUERY` gives them, and the branches it was asked for.
         lower: Vec<Value>,
@@ -17184,6 +17265,12 @@ mod tests {
                         }},
                     }}]}}}}),
                 );
+            }
+            if query == base_failures::BASE_CHECKS_QUERY {
+                self.base_check_reads
+                    .borrow_mut()
+                    .push(variables["branch"].clone());
+                return Ok(json!({"repository": {"ref": self.base_ref}}));
             }
             if query == LOWER_QUERY {
                 self.lower_reads
@@ -23617,6 +23704,122 @@ mod tests {
                             .all(|write| !write.contains("/actions/runs/")),
                         "{name} (apply {apply})"
                     );
+                }
+            }
+        }
+    }
+
+    /// `baseFailures` (agent-board#1312), after cgwalters-forge/ostree#7,
+    /// whose one failed check failed on its base too: a head whose failed
+    /// checks all fail at the base's tip too waits for its base rather than
+    /// taking a fix round or a stop. A failure of its own, another workflow's
+    /// check of that name, a base not read whole, a conflict or a review
+    /// asking for changes keep the round.
+    #[test]
+    fn a_check_failing_on_base_too_takes_no_round_or_stop() {
+        let head = text(&fixture("pull-470"), "/headRefOid").to_owned();
+        let short_head = short(&head);
+        let failed = json!({"status": "COMPLETED", "conclusion": "FAILURE"});
+        let base_check = |name: &str, workflow: Option<u64>, conclusion: &str| {
+            json!({"__typename": "CheckRun", "databaseId": 1, "name": name, "status": "COMPLETED",
+                "conclusion": conclusion, "detailsUrl": format!("https://github.com/{REPO}/runs/1"),
+                "checkSuite": {"app": {"databaseId": 15368},
+                    "workflowRun": workflow.map(|w| json!({"workflow": {"databaseId": w}}))}})
+        };
+        // The base's `ref`: its tip's checks, and whether more are unread.
+        let tip = |checks: Vec<Value>, more: bool| {
+            json!({"target": {"oid": "b".repeat(40), "statusCheckRollup": {"contexts": {
+                "nodes": checks, "pageInfo": {"hasNextPage": more}}}}})
+        };
+        let red = || tip(vec![base_check("rust", None, "FAILURE")], false);
+        let waits = format!(
+            "{REPO}#470 {short_head} wait: {}rust (https://github.com/{REPO}/runs/1)",
+            base_failures::PRE_EXISTING
+        );
+        let fix = format!("{REPO}#470 {short_head} fix:");
+        let stop = format!("{REPO}#470 {short_head} needs-human:");
+        // Name, whether enabled, the head's failed checks, the base's `ref`
+        // (null: deleted), the pull request's other changes, the start of the
+        // step's line and whether the base was read.
+        type Case<'a> = (&'a str, bool, Value, Value, Value, &'a String, bool);
+        #[rustfmt::skip]
+        let cases: Vec<Case> = vec![
+            ("off by default it takes a fix round", false, json!({"rust": failed}), red(), json!({}), &fix, false),
+            ("the same check failing on base waits", true, json!({"rust": failed}), red(), json!({}), &waits, true),
+            ("a head out of fix rounds waits rather than stops", true, json!({"rust": failed}), red(),
+                json!({"rounds": FIX_ROUNDS}), &waits, true),
+            ("off by default a head out of fix rounds stops", false, json!({"rust": failed}), red(),
+                json!({"rounds": FIX_ROUNDS}), &stop, false),
+            ("passing on base takes a fix round", true, json!({"rust": failed}),
+                tip(vec![base_check("rust", None, "SUCCESS")], false), json!({}), &fix, true),
+            ("absent on base takes a fix round", true, json!({"rust": failed}), tip(vec![], false), json!({}), &fix, true),
+            ("a deleted base branch takes a fix round", true, json!({"rust": failed}), Value::Null, json!({}), &fix, true),
+            ("a base read in part takes a fix round", true, json!({"rust": failed}),
+                tip(vec![base_check("rust", None, "FAILURE")], true), json!({}), &fix, true),
+            ("another workflow's check on base takes a fix round", true, json!({"rust": failed}),
+                tip(vec![base_check("rust", Some(7), "FAILURE")], false), json!({}), &fix, true),
+            ("a failure of its own too takes a fix round", true, json!({"rust": failed, "docs": failed}), red(),
+                json!({}), &fix, true),
+            ("a check still pending reads no base", true,
+                json!({"rust": failed, "docs": {"status": "IN_PROGRESS", "conclusion": null}}), red(), json!({}), &fix, false),
+            ("a conflict takes a fix round", true, json!({"rust": failed}), red(),
+                json!({"mergeable": "CONFLICTING"}), &fix, false),
+            ("a review asking for changes takes a fix round", true, json!({"rust": failed}), red(),
+                json!({"reviews": {"nodes": [review("CHANGES_REQUESTED", job(), &head, "VERDICT: CHANGES")]}}), &fix, false),
+        ];
+        for (name, enabled, contexts, base, change, line, read) in cases {
+            for apply in [false, true] {
+                let mut fake = github();
+                let mut change = change.clone();
+                if let Some(rounds) = change.as_object_mut().unwrap().remove("rounds") {
+                    let marker = json!({"rounds": rounds, "sha": "e".repeat(40)});
+                    fake.page(
+                        &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+                        None,
+                        None,
+                        json!([{"id": 1, "user": {"login": BOT}, "body": marker_body(&marker, "Fix round.")}]),
+                    );
+                }
+                change["contexts"] = contexts.clone();
+                if change.get("reviews").is_none() {
+                    change["reviews"] = json!({"nodes": []});
+                }
+                fake.pulls.insert(470, pull("pull-470", change));
+                fake.base_ref = (!base.is_null()).then(|| base.clone());
+                fake.answers.borrow_mut().insert(
+                    format!("{API_ROOT}repos/{REPO}/labels"),
+                    vec![(422, json!({}))],
+                );
+                let mut cfg = config();
+                cfg.policy.base_failures = enabled;
+                let dispatcher = Fake::default();
+                let follow = [REPO.to_owned()];
+                let outcome = run_capped(
+                    &fake,
+                    &fake,
+                    &cfg,
+                    State::default(),
+                    (&[], &follow),
+                    if apply { applying(&dispatcher) } else { None },
+                    None,
+                    now(),
+                )
+                .unwrap();
+                let got = outcome.lines.last().unwrap();
+                assert!(
+                    got.starts_with(line.as_str()),
+                    "{name} (apply {apply}): {got}"
+                );
+                let reads = fake.base_check_reads.borrow();
+                let expected = if read {
+                    vec![json!("refs/heads/main")]
+                } else {
+                    vec![]
+                };
+                assert_eq!(*reads, expected, "{name} (apply {apply})");
+                if apply && *line == waits {
+                    assert_eq!(written(&fake.writes), Vec::<String>::new(), "{name}");
+                    assert_eq!(written(&dispatcher.writes), Vec::<String>::new(), "{name}");
                 }
             }
         }
@@ -31690,6 +31893,7 @@ mod tests {
             merged: 0,
             preview_merges: 0,
             queues: BTreeMap::new(),
+            base_checks: BTreeMap::new(),
             pressure: Pressure::default(),
             updated: BTreeSet::new(),
             outages: None,

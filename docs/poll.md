@@ -210,6 +210,33 @@ and lost-claim recovery remain open in #1119.
 Deployment requires tracker `.github/pass.json` key `pr.reviewFailureReruns` set
 to `true`; no caller configuration is changed here.
 
+### Failures the base has too (#1312)
+
+The concrete failure prevented is a fix round spent, and then a stop, on a check
+that fails on the base branch as well (cgwalters-forge/ostree#7, whose "Debian
+Stable 32 bit" job could not resolve its package mirror on main either): the
+head cannot fix it. `pr.baseFailures: true` in the pass (`baseFailures: true` in
+standalone poll) enables it; it is off by default.
+
+Where a harness head would take a fix round or stop for its failed checks
+alone (nothing else, such as a conflict, a review asking for changes, a stack
+step or an operator answer, would), and no check is pending, the poll reads the
+check rollup of its base branch's tip once a pass for each base. If every
+failed check of the head is also failing there as the same check, the head
+waits with `pre-existing failure on base: CHECK (BASE RUN)` instead, also on
+the head a round left unchanged: no round, label or stop. A check run is the
+same check only by its name, app and workflow, a status by its context; the
+base's newest run of it counts, a check run without an app matches nothing,
+and a base rollup past one page matches nothing. A failure the base does not
+share or a merge-group failure keeps the usual decision. A head's failure of a
+check the base fails too is taken as the base's, even where the head broke it
+another way or set out to fix it; the wait says so each pass, and once the
+base's check passes, the next pass decides as before. A fix run's report that
+says the same carries no reason code, so its prose decides nothing here.
+
+Deployment requires tracker `.github/pass.json` key `pr.baseFailures` set to
+`true`; no caller configuration is changed here.
+
 ### Declared PR dependencies (first slice of #936)
 
 The concrete failure prevented is spending review and recovery rounds on a head
