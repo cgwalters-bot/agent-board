@@ -291,6 +291,9 @@ const EDITED_SINCE: &str = "the issue was edited after this verdict";
 /// Why [`TriageScope::Epics`] starts no triage run on an issue outside
 /// every live epic.
 const OUTSIDE_EPICS: &str = "outside every live epic, so not triaged (triage scope epics)";
+/// The board Status of work ready to start, which
+/// [`Config::operator_intake_first`] reads.
+const TODO_STATUS: &str = "Todo";
 
 /// What a triage plan posted again by [`Scheduler::follow_up`] says first.
 const AGAIN: &str = "The board pass asks a triage run to plan this issue again.";
@@ -657,6 +660,12 @@ pub struct Config {
     /// back this many days instead of two, enrolling older open issues
     /// ([`intake`]).
     pub intake_lookback_days: Option<u16>,
+    /// Off by default: stage 4 orders an operator-opened Todo issue of an
+    /// intake-followed repository outside our own space, with no Priority,
+    /// ahead of the ranked candidates (focus children and sessions still go
+    /// first), so that it gets its triage ([`Self::intake_first`]).
+    #[serde(default)]
+    pub operator_intake_first: bool,
     /// Off unless set: stage 2 also follows up to this many repositories a
     /// pass where the bot has an open pull request, besides those the live
     /// epics name, which it follows first, and never merges in those it
@@ -1536,6 +1545,21 @@ impl Config {
                 .any(|r| r.eq_ignore_ascii_case(repository))
     }
 
+    /// With [`Self::operator_intake_first`], whether `facts` goes ahead of the
+    /// ranked candidates: unparented, opened by the operator, Todo with no
+    /// Priority, in an intake-followed repository outside our own space.
+    /// Only the operator's issues, as only the operator may reorder work
+    /// ahead of what the board ranks; once it has a Priority, that ranks it.
+    fn intake_first(&self, facts: &Facts) -> bool {
+        self.operator_intake_first
+            && facts.parent.is_none()
+            && facts.priority.is_none()
+            && facts.status.as_deref() == Some(TODO_STATUS)
+            && is(facts.author.as_deref(), &[self.operator.as_str()])
+            && self.intakes(&facts.issue.repository)
+            && !poll::our_space(&self.dispatch_repo, &self.bot, &facts.issue.repository)
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
         let config = Self::parse_sources(text)?;
         ensure!(
@@ -1744,6 +1768,10 @@ impl Config {
                 intake::MAX_LOOKBACK_DAYS
             );
         }
+        ensure!(
+            !self.operator_intake_first || self.issue_intake,
+            "operatorIntakeFirst needs issueIntake"
+        );
         if let Some(board) = self.forgejo_board() {
             board.validate()?;
             ensure!(
@@ -3069,6 +3097,28 @@ fn candidates_line(
     format!(
         "candidates: {ranked} ({visitors} opened by others, {outside} outside a live epic{scoped})"
     )
+}
+
+/// Name priority overrides even when no WIP slot is free.
+fn intake_first_line<'a>(
+    config: &Config,
+    candidates: impl Iterator<Item = &'a Facts>,
+    state: &str,
+) -> Option<String> {
+    if !config.operator_intake_first {
+        return None;
+    }
+    let first: Vec<_> = candidates
+        .filter(|facts| config.intake_first(facts))
+        .map(|facts| facts.issue.display())
+        .collect();
+    (!first.is_empty()).then(|| {
+        format!(
+            "schedule: operatorIntakeFirst: {} operator-opened upstream issue(s) without a Priority {state}: {}",
+            first.len(),
+            first.join(", ")
+        )
+    })
 }
 
 /// A candidate's place in line: its epic's Priority, its own, its age, then
@@ -5091,8 +5141,119 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
 
 /// The scope of held decisions, which may change even when remote facts do not.
 fn hold_scope(config: &Config, response_scope: &str) -> String {
-    // The v1 format predates the separation of publication-only settings and
-    // diagnostics; HoldsAt and features::Off preserve their legacy inputs.
+    // Freeze the v1 field names and order rather than letting a new Config
+    // field implicitly invalidate carried holds and quiet waits on upgrade.
+    // The exhaustive pattern makes additions choose how to enter the scope.
+    struct ScopeConfig<'a>(&'a Config);
+
+    impl std::fmt::Debug for ScopeConfig<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            macro_rules! legacy_fields {
+                ($($field:ident),+ $(,)?) => {{
+                    let Config { $($field,)+ operator_intake_first } = self.0;
+                    let mut fields = f.debug_struct("Config");
+                    $(fields.field(stringify!($field), $field);)+
+                    if *operator_intake_first {
+                        fields.field("operator_intake_first", operator_intake_first);
+                    }
+                    fields.finish()
+                }};
+            }
+            legacy_fields!(
+                pull,
+                off_features,
+                repository_sources,
+                resolved_midstreams,
+                operator,
+                bot,
+                dispatch_repo,
+                dispatch_workflow,
+                dispatch_ref,
+                tracking_repo,
+                follow,
+                midstream,
+                notifications,
+                issue_intake,
+                intake_lookback_days,
+                authored,
+                shuffle_walk,
+                open_pr_cap,
+                overlap_recovery_hours,
+                reserve_scheduling,
+                work_repositories,
+                board,
+                epics,
+                wip,
+                triage,
+                plan_pools,
+                pool_headroom,
+                triage_pools,
+                triage_follow_up_days,
+                triage_replans,
+                operator_ask,
+                guidance,
+                skip_active_work,
+                idle_replan,
+                existing_child_plans,
+                research_plans,
+                fix_plans,
+                session_plans,
+                stack_held,
+                ci_repair,
+                triage_close,
+                replan_invalid,
+                replan_closed_target,
+                operator_questions_only,
+                reserve_operator,
+                assign_holds,
+                read_free_holds,
+                schedule_rest_reads,
+                lean_reads,
+                reuse_graphql_items,
+                replan_after_days,
+                body_plans,
+                revisit,
+                forgejo_intake,
+                sweep,
+                sessions,
+                maintain,
+                overlap,
+                pools,
+                mix,
+                usage,
+                pace,
+                holds,
+                decisions,
+                stall,
+                leases,
+                reruns,
+                reap_overdue_runs,
+                starts,
+                direction,
+                budget,
+                prices,
+                cost,
+                state,
+                public_state,
+                store,
+                change_sweep_hours,
+                living_status,
+                cleanup_history,
+                top_down,
+                request_share,
+                request_window,
+                pr,
+                promote,
+                fix_bounds_files,
+                max_dispatch,
+                max_writes,
+                max_status_changes,
+                fix_bounds,
+            )
+        }
+    }
+
+    let config = ScopeConfig(config);
     format!(
         "{:x}",
         Sha256::digest(format!(
@@ -7346,6 +7507,21 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 let snapshot = self.snapshot();
                 self.sweep_without_starts(&mut slots, (&target, snapshot.as_ref()));
             }
+            if config.operator_intake_first
+                && let Some(Some(board)) = &self.board
+            {
+                let control = self.control_issues();
+                let people = self.writers();
+                if let Some(line) = intake_first_line(
+                    config,
+                    board.items.values().filter(|facts| {
+                        matches!(screen(facts, config, &control, &people), Screen::Unparented)
+                    }),
+                    "waiting for a WIP slot",
+                ) {
+                    self.line(line);
+                }
+            }
             return Ok(Some(why));
         }
         let snapshot = self.snapshot();
@@ -8372,6 +8548,23 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         bail!("the board has more than {} open issues", BOARD_PAGES * 100)
     }
 
+    /// Issues reserved for pass bookkeeping, sweep or sessions.
+    fn control_issues(&self) -> Vec<String> {
+        let config = self.config;
+        let usage = (config.usage.as_ref()).map(|u| (&u.repository, u.issue));
+        let holds = (config.holds.as_ref()).map(|h| (&h.repository, h.issue));
+        let mut control: Vec<String> = (usage.into_iter().chain(holds))
+            .map(|(repository, issue)| format!("{repository}#{issue}").to_ascii_lowercase())
+            .collect();
+        // The sweep issue's one run is the sweep's to start.
+        if let Some(Some(found)) = &self.swept {
+            control.push(key(&found.issue));
+        }
+        // A session anchor's run is its session's to start.
+        control.extend(self.session_anchors().iter().map(key));
+        control
+    }
+
     /// The board issues that qualify, in order: open, in a work repository,
     /// not an epic, question or the usage or holds issue; a child of a live epic, or
     /// opened by the operator or the bot, each with its [`Rank`]. Says how
@@ -8385,17 +8578,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     ) -> Vec<(Rank, &'b Facts)> {
         let config = self.config;
         let people = self.writers();
-        let usage = (config.usage.as_ref()).map(|u| (&u.repository, u.issue));
-        let holds = (config.holds.as_ref()).map(|h| (&h.repository, h.issue));
-        let mut control: Vec<String> = (usage.into_iter().chain(holds))
-            .map(|(repository, issue)| format!("{repository}#{issue}").to_ascii_lowercase())
-            .collect();
-        // The sweep issue's one run is the sweep's to start.
-        if let Some(Some(found)) = &self.swept {
-            control.push(key(&found.issue));
-        }
-        // A session anchor's run is its session's to start.
-        control.extend(self.session_anchors().iter().map(key));
+        let control = self.control_issues();
         if config.epic_focus() {
             self.quiet = Some(focus::quiet(board.items.values(), &people));
         }
@@ -8507,6 +8690,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         self.scan_order = seed;
         ranked.sort_by_cached_key(|(rank, facts)| {
             (
+                !config.intake_first(facts),
                 schedule_tier(rank, facts, board, config.top_down),
                 seed.map(|seed| shuffle_key(seed, &rank.3, Some(rank.4))),
                 rank.clone(),
@@ -8515,6 +8699,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         self.report.tally.1.candidates = Some(ranked.len());
         let line = candidates_line(config, ranked.len(), (visitors, outside.len(), unparented));
         self.line(line);
+        // Name them even when earlier starts or a cap take every slot.
+        if let Some(line) = intake_first_line(
+            config,
+            ranked.iter().map(|(_, facts)| *facts),
+            "considered first",
+        ) {
+            self.line(line);
+        }
         for entry in outside {
             self.record(entry);
         }

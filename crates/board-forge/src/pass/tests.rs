@@ -380,6 +380,205 @@ fn issue_intake_lookback_backfills_work_repositories_in_bounded_steps() {
     }
 }
 
+/// agent-board#1260's issue: enrolled, Todo, with no Priority or plan.
+const UPSTREAM_ISSUE: &str = "ostreedev/ostree#3703";
+
+/// The recorded board, with an extra issue in a repository intake has listed.
+fn upstream_fixture(repository: &str, node: &Value, comments: Vec<Value>) -> Replay {
+    let mut replay = without_epics(replay());
+    let (owner, name) = repository.split_once('/').unwrap();
+    for entry in &mut replay.requests {
+        if let Some(nodes) = entry["answer"]
+            .pointer_mut("/data/repositoryOwner/projectV2/items/nodes")
+            .and_then(Value::as_array_mut)
+        {
+            nodes.push(node.clone());
+        }
+    }
+    let vars = json!({"owner":owner,"name":name,"number":node["content"]["number"],"after":null});
+    replay
+        .requests
+        .push(json!({"request":graphql_key(plan::COMMENTS_QUERY, &vars),
+        "answer":{"data":{"repository":{"issue":{"comments":{"nodes":comments,
+            "pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}}));
+    let variables = json!({"owner":owner,"name":name,
+        "since": (replay.now - time::Duration::days(2)).format(&Rfc3339).unwrap()});
+    replay.requests.push(
+        json!({"request":graphql_key(&intake::query(false), &variables),
+        "answer":{"data":{"repository":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}),
+    );
+    for path in ["events?per_page=100", "pulls?state=open&per_page=100"] {
+        replay.requests.push(
+            json!({"request":{"get":format!("{API_ROOT}repos/{repository}/{path}")},
+            "answer":{"status":200,"body":[],"link":null}}),
+        );
+    }
+    rest_comment_pages(&mut replay);
+    replay
+}
+
+fn upstream_config(repository: &str, first: bool) -> Config {
+    let mut work: Vec<Value> = serde_json::from_str::<Value>(CONFIG).unwrap()["workRepositories"]
+        .as_array()
+        .unwrap()
+        .clone();
+    if !work.contains(&json!(repository)) {
+        work.push(json!(repository));
+    }
+    config(
+        json!({"issueIntake":true,"state":"state.json","follow":[repository],
+        "workRepositories":work,"pr":{"fixPools":["claude"]},"operatorIntakeFirst":first}),
+    )
+}
+
+/// agent-board#1260: an operator-opened upstream issue with no Priority or
+/// plan, behind candidates that take every slot, is never reached; with
+/// `operatorIntakeFirst` it is considered first, named on a line of its
+/// own, and starts its triage where nothing holds it.
+#[test]
+fn operator_intake_first_reaches_an_unranked_upstream_issue() {
+    let named = format!(
+        "schedule: operatorIntakeFirst: 1 operator-opened upstream issue(s) without a Priority considered first: {UPSTREAM_ISSUE}"
+    );
+    let start = format!("start triage {UPSTREAM_ISSUE} pool=claude");
+    let capped = format!("held by --max-dispatch: {start}");
+    let planned = comments_468(&mut replay()).clone();
+    let triage = json!({"id": 7, "display_title": format!("triage {UPSTREAM_ISSUE} (claude)"),
+        "html_url": "https://github.com/cgwalters-forge/tracker/actions/runs/7"});
+    let full = named.replace("considered first", "waiting for a WIP slot");
+    let base = json!({"content":{"__typename":"Issue","author":{"login":"cgwalters"},
+        "closedByPullRequestsReferences":{"nodes":[],"totalCount":0},
+        "createdAt":"2026-10-20T00:00:00Z","issueDependenciesSummary":{"blockedBy":0},
+        "labels":{"nodes":[],"totalCount":0},"number":3703,"parent":null,
+        "repository":{"nameWithOwner":"ostreedev/ostree"},"state":"OPEN"},
+        "priority":null,"status":{"name":"Todo"}});
+    let parent = json!({"number":160,"state":"OPEN","repository":{"nameWithOwner":"cgwalters-forge/tracker"},
+        "labels":{"nodes":[{"name":EPIC_LABEL}],"totalCount":1}});
+    // Edit one board fact at a time, so each exclusion can fail on its own.
+    for (name, edit, expected) in [
+        ("off", None, None),
+        ("on", None, Some((named.as_str(), Some(start.as_str())))),
+        (
+            "visitor",
+            Some(("/content/author/login", json!("visitor"))),
+            None,
+        ),
+        (
+            "bot",
+            Some(("/content/author/login", json!("cgwalters-bot"))),
+            None,
+        ),
+        ("ranked", Some(("/priority", json!({"name":"P3"}))), None),
+        ("parented", Some(("/content/parent", parent)), None),
+        (
+            "own space",
+            Some((
+                "/content/repository/nameWithOwner",
+                json!("cgwalters-forge/agent-board"),
+            )),
+            None,
+        ),
+        (
+            "non-Todo",
+            Some(("/status/name", json!("In Progress"))),
+            None,
+        ),
+        (
+            "in flight",
+            None,
+            Some((
+                named.as_str(),
+                Some("hold ostreedev/ostree#3703: a run is in flight"),
+            )),
+        ),
+        (
+            "dispatched plan",
+            None,
+            Some((
+                named.as_str(),
+                Some(
+                    "hold ostreedev/ostree#3703: plan 6332112108@2026-10-22T03:40:56Z was dispatched already",
+                ),
+            )),
+        ),
+        (
+            "capped",
+            None,
+            Some((named.as_str(), Some(capped.as_str()))),
+        ),
+        ("full WIP", None, Some((full.as_str(), None))),
+    ] {
+        let mut node = base.clone();
+        if let Some((path, value)) = edit {
+            *node.pointer_mut(path).unwrap() = value;
+        }
+        let repository = node["content"]["repository"]["nameWithOwner"]
+            .as_str()
+            .unwrap();
+        let issue = format!("{repository}#3703");
+        let cfg = upstream_config(repository, name != "off");
+        let comments = if name == "dispatched plan" {
+            planned.clone()
+        } else {
+            vec![]
+        };
+        let mut replay = upstream_fixture(repository, &node, comments);
+        match name {
+            "in flight" => in_flight(&mut replay, vec![triage.clone()]),
+            "full WIP" => in_flight(&mut replay, runs(cfg.wip)),
+            _ => (),
+        }
+        let limits = Limits {
+            dispatch: (name == "capped").then_some(0),
+            ..Limits::default()
+        };
+        let report = block(run(
+            &replay,
+            &replay,
+            &cfg,
+            State::default(),
+            (Mode::Preview, limits),
+            replay.now,
+        ))
+        .unwrap();
+        let lines = &report.lines;
+        assert_eq!(report.failures, 0, "{name}: {lines:#?}");
+        let (diagnostic, line) = expected.map_or((None, None), |(d, l)| (Some(d), l));
+        let diagnostics: Vec<_> = lines
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with("schedule: operatorIntakeFirst:"))
+            .collect();
+        assert_eq!(
+            diagnostics,
+            diagnostic.into_iter().collect::<Vec<_>>(),
+            "{name}: {lines:#?}"
+        );
+        let about: Vec<_> = (lines.iter())
+            .filter(|l| l.contains(&issue) && !l.starts_with("schedule:"))
+            .collect();
+        match line {
+            Some(line) => assert!(
+                about.len() == 1 && about[0].starts_with(line),
+                "{name}: {lines:#?}"
+            ),
+            None => assert!(about.is_empty(), "{name}: {lines:#?}"),
+        }
+        if name == "full WIP" {
+            assert_eq!(report.tally.1.started, 0, "{lines:#?}");
+        } else {
+            assert!(
+                lines.iter().any(|l| l.starts_with("wip: no slot left; ")),
+                "{name}: {lines:#?}"
+            );
+        }
+    }
+    let mut settings: Value = serde_json::from_str(CONFIG).unwrap();
+    settings["operatorIntakeFirst"] = json!(true);
+    let error = Config::parse(&settings.to_string()).unwrap_err();
+    assert!(format!("{error:#}").contains("operatorIntakeFirst needs issueIntake"));
+}
+
 /// Extend the existing applying forge with checked project-field receipts.
 struct IntakeForge {
     forge: Forge,
@@ -19532,6 +19731,7 @@ fn publication_memo_preserves_legacy_hold_scope() {
         hold_scope(&config(settings.clone()), "response-scope"),
         "69af4673b43156d69ed74a586da35dfab1318147bb8cdc9d58562dd54bba95fc"
     );
+    settings["operatorIntakeFirst"] = json!(false);
     settings["holds"] =
         json!({"repository": "cgwalters-forge/tracker", "issue": 1, "needsYou": true});
     for memo in [None, Some(false), Some(true)] {
@@ -19551,6 +19751,16 @@ fn publication_memo_preserves_legacy_hold_scope() {
             memo != Some(true)
         );
     }
+}
+
+#[test]
+fn enabling_operator_intake_first_changes_hold_scope() {
+    let off = upstream_config("ostreedev/ostree", false);
+    let on = upstream_config("ostreedev/ostree", true);
+    assert_ne!(
+        hold_scope(&off, "response-scope"),
+        hold_scope(&on, "response-scope")
+    );
 }
 
 #[test]
