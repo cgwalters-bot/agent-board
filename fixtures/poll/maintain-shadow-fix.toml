@@ -1,0 +1,5 @@
+# Synthetic bounds shared by both previews, not the caller's deployment policy.
+repos = ["cgwalters-forge/agentic-job"]
+
+[outputs]
+push_to_pull_request_branch = { branches = ["dispatch/**"] }
