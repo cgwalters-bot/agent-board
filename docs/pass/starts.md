@@ -36,6 +36,36 @@ the candidates suppressed by each rule, once per consideration. Disabled passes
 keep their old summary and reads. No caller configuration is changed here; the
 tracker caller must set `skipActiveWork: true` in `.github/pass.json` to enable it.
 
+The cross-reference check above knows only the runs recorded on the issue's
+plans, so an implement run dispatched outside them (by hand, or by another
+controller) can open a pull request for the same slice that an accepted plan
+then starts again. With `replanIndependentPr: true` (off by default, GitHub
+only, independent of `skipActiveWork`), an accepted implement plan comment
+whose work repository is its issue's own and that names no `members` reads its
+issue's cross-references, before the open-PR cap, stacking and overlap checks,
+and is triaged again instead of started, the request naming that pull request,
+when one is open, by the operator or the bot, in that repository,
+on a `dispatch/implement/agent-run-ID` branch whose run is none of the plan's
+recorded runs, and created after the plan comment last changed. A pull request
+that was already open when the plan was written does not count: the planner saw
+it and may have planned another slice, so an umbrella issue's independent slices
+still start. A visitor's pull request, a closed or merged one, or a reference a
+visitor made (say, a comment on the bot's pull request) does not count either,
+nor does a pull request linked only from GitHub's Development sidebar, which
+makes no cross-reference; a trusted reference counts whether or not it would
+close the issue. A plan whose `target_repo` is another repository is not
+checked: a pull request there may be private while the issue is public, and the
+issue's repository need not be one the pass writes in. The triage's plan is then
+the newest, so this asks once. Only the bot's own plan, last edited by the bot,
+is replaced so; the operator's plan, or any plan without `triage`, waits on the
+operator with that link instead. As with a stale fix plan, a plan posted while
+the pass prepares the triage is not superseded by it. A body plan is not checked.
+Approval, bounds, caps and the overlap check are unchanged. The check reads the
+cross-references newest first, back to the plan, in its own query, so
+recordings of the query above keep their answers. Anyone may add references,
+so a listing past three pages finds nothing and the plan starts as without the
+option; an unreadable one holds it.
+
 In a GitHub Actions run, stage 4 of an `--apply` pass starts nothing while
 another run of the same workflow is in progress (`hold wip: another pass is in
 progress`): two passes that both saw a free slot could otherwise both take it.
