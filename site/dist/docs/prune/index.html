@@ -1,0 +1,3552 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Coordinate coding agents through a forge&#x27;s project board, its issues and their pull requests.">
+      
+      
+      
+        <link rel="canonical" href="/docs/prune/">
+      
+      
+      
+        <link rel="prev" href="../poll/">
+      
+      
+        <link rel="next" href="../release-train/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../favicon.svg">
+      <meta name="generator" content="zensical-0.1.1">
+    
+    
+      
+        <title>Pruning the backlog - agent-board</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="agent-board" class="md-header__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            agent-board
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Pruning the backlog
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="agent-board" class="md-nav__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    agent-board
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  agent-board
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Docs
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broker-probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broker probe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci-health/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Rolling CI health
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A day's agent spend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Design
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../digest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly digests
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dispatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Dispatch
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../epic-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eval/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Three-arm role evaluation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../forges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-workqueue-comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../job-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Job plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator interaction
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poll/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pull request follow-up
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#reasons" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reasons
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reads" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reads
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Not yet
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#readiness-inventory--3-november-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Readiness inventory — 3 November 2026
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Readiness inventory — 3 November 2026">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#observation-and-authority" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Observation and authority
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#every-currently-open-issue" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Every currently open issue
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#existing-owners-not-duplicate-implementation" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Existing owners, not duplicate implementation
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#readiness-audit--30-october-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Readiness audit — 30 October 2026
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Readiness audit — 30 October 2026">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#snapshot-and-authority" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Snapshot and authority
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#existing-work-to-reuse" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Existing work to reuse
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#every-open-issue-retain-or-enroll-for-v1" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Every open issue: retain or enroll for v1
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#every-open-issue-explicit-post-10-recommendations" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Every open issue: explicit post-1.0 recommendations
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#open-completion-candidates-and-the-original-lists-closed-issues" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Open completion candidates and the original list's closed issues
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#decisions-and-acceptance-evidence-still-missing" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Decisions and acceptance evidence still missing
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-train/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Release train
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  v1 release readiness
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review drafts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Setup
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../supervisor-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_26" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_26" id="__nav_2_26_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_26_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_2_26">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Pass
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/action-first/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Action-first pull requests (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/admission/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Candidate admission
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/blockers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Blockers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/board-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Board status
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/bot-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First-party bot drafts (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly budget
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/built/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What is built
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/change-walk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Change-driven pull request walk
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/conditional-responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Persisting conditional responses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One configuration file
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local GitHub credentials
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/daily-sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Daily sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/discovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Top-down discovery
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/drop-list/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drop list
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epic-focus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic focus
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/features-left-off/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supported features left off
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/followed-intake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Followed issue intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/graphql-reuse/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GraphQL item reuse (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/holds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The holds snapshot
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/infrastructure-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Infrastructure stops
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/issue-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Living issue status (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/lean-reads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Lean reads (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/leases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Leases
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/local-defaults/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local configuration defaults
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/maintain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintain
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/midstream-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Midstream issue migration
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/needs-you/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/next-pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The next pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/one-pr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pull request on demand (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-direction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub operator-direction intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator questions, not engineering parking
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/order/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Order and effects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/outcome/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass outcome
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/overdue-runs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Overdue dispatch runs
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pass-view/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass view
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Largest-headroom pool routing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pr-backpressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository PR backpressure
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/public-state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Public state
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/quiet-waits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quiet pull request waits (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Trying a pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/repository-guidance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository guidance
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/request-budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The request budget from the rate limit
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reruns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reruns
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reserve-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reserving the operator
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/review-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review setup diagnostic
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reviews
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/revisits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revisits
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/stall-alarms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Stall alarms
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/start-failures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Start failures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/starts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Starting work
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/state-store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The state store
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/today/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Today
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Usage pacing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/weekly-sweep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The weekly sweep
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#reasons" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reasons
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reads" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reads
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Not yet
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#readiness-inventory--3-november-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Readiness inventory — 3 November 2026
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Readiness inventory — 3 November 2026">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#observation-and-authority" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Observation and authority
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#every-currently-open-issue" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Every currently open issue
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#existing-owners-not-duplicate-implementation" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Existing owners, not duplicate implementation
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#readiness-audit--30-october-2026" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Readiness audit — 30 October 2026
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Readiness audit — 30 October 2026">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#snapshot-and-authority" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Snapshot and authority
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#existing-work-to-reuse" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Existing work to reuse
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#every-open-issue-retain-or-enroll-for-v1" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Every open issue: retain or enroll for v1
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#every-open-issue-explicit-post-10-recommendations" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Every open issue: explicit post-1.0 recommendations
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#open-completion-candidates-and-the-original-lists-closed-issues" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Open completion candidates and the original list's closed issues
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#decisions-and-acceptance-evidence-still-missing" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Decisions and acceptance evidence still missing
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+
+<h1 id="pruning-the-backlog">Pruning the backlog<a class="headerlink" href="#pruning-the-backlog" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>This text is LLM generated.</p>
+</blockquote>
+<p><code>agent-board prune --config FILE</code> lists the open issues of the pass
+configuration's <code>workRepositories</code> that are candidates to close, each with its
+reasons and the links that show them (agent-board#280). It is read-only: it
+doesn't comment on, label or close issues. Closing issues, capping those writes
+and adding a schedule are future work; this list is for the operator to review first.</p>
+<p>The configuration is the <a href="../pass/configuration/#one-configuration-file">pass's</a>, from a
+trusted default-branch checkout. Prune reads its <code>workRepositories</code>, its
+<code>board</code> (for each issue's Priority, from the board's Priority field, which
+must exist and be single-select: otherwise the read is refused rather than
+every issue taken as unprioritized) and its <code>bot</code>. <code>GH_TOKEN</code> reads; it needs read access to the repositories' issues and
+to the project.</p>
+<h2 id="reasons">Reasons<a class="headerlink" href="#reasons" title="Permanent link">&para;</a></h2>
+<p>An issue labelled <code>keep</code> (in any case) is skipped whole and only counted.
+Pull requests are left out. Any other open issue is listed with each reason
+that applies:</p>
+<ul>
+<li><strong>overtaken</strong>: a merged pull request of one of the <code>workRepositories</code> is
+  among those GitHub takes as closing the issue (its closing references, as
+  a closing keyword or the Development sidebar make them). The evidence is
+  that pull request. A cross-reference alone does not count, as its text
+  may say anything ("this does not fix …"), nor does an issue closed as
+  completed, a pull request closed without a merge, or one from another
+  repository.</li>
+<li><strong>duplicate</strong>: an older open issue of the same repository has the same title
+  stem: its letters and digits as lowercase words, so <code>App: crash</code> matches
+  <code>App crash</code>. The oldest of them stays and is the evidence. A title with no
+  letters or digits, such as an emoji alone, matches nothing.</li>
+<li><strong>stale</strong>: its board Priority is neither P0 nor P1 (or it has none), it has
+  no open sub-issue and blocks no issue, and nothing happened for
+  <code>--stale-days</code> (21 by default). Idle time starts at the issue's creation, at
+  any timeline event by a person (a comment, a label, a reference; not
+  <code>mentioned</code> or <code>subscribed</code>, whose actor is the person named, even by the
+  bot), or at a cross-reference from a pull request, whoever opened it, as
+  that is run activity. The bot's own comments and labels, and those of apps, never count,
+  so board passes and status comments do not make an issue look active. An
+  issue is never called stale if GitHub did not return its sub-issue or
+  dependency summary. The evidence is the newest activity that counted.</li>
+<li><strong>triage-done</strong>: the newest triage verdict the bot posted on the issue (a
+  <code>schedule-triage</code> block, as in the <a href="../supervisor-requests/">supervisor's
+  close</a>) is <code>done</code>, and no person commented after it.
+  A verdict posted by anyone but the configured bot is ignored. This is a
+  candidate for a person to look at, not the supervisor's checked closure.</li>
+</ul>
+<p>Candidates are sorted by repository and number. The default output is text,
+a link and title per candidate with a line per reason and its evidence;
+<code>--format json</code> prints the same report as one object: <code>now</code>, <code>stale_days</code>,
+<code>repositories</code>, <code>open</code> (issues read), <code>kept</code>, <code>requests</code>, <code>not_modified</code> and
+<code>candidates</code>, each with <code>repository</code>, <code>number</code>, <code>url</code>, <code>title</code>, <code>priority</code> and
+<code>reasons</code> (<code>reason</code>, <code>detail</code>, <code>evidence</code>).</p>
+<h2 id="reads">Reads<a class="headerlink" href="#reads" title="Permanent link">&para;</a></h2>
+<p>Each repository's open issues are listed (a request per hundred), then each
+issue's timeline (a request per hundred events) except those kept; the board's
+open issues are one GraphQL request per hundred, and an issue a merged pull
+request cross-referenced costs one GraphQL request for its closing
+references. Every read, conditional or not, is spent from a budget of 1,000;
+running out refuses the whole read rather than list part of the backlog. A
+read refused under a rate limit is retried by the transport, at most three
+times, and counts once: the budget bounds reads, and the HTTP requests are
+at most four times as many.</p>
+<p>The REST reads are conditional, as the <a href="../poll/">poll's</a> are. With
+<code>--cache FILE</code>, the responses of the last read are revalidated with
+<code>If-None-Match</code> (or <code>If-Modified-Since</code> where GitHub sent no ETag), and an
+unchanged page answers 304, which costs no rate limit. After a whole read the
+file is replaced by the responses it used, slimmed to the facts prune reads.
+It is only a cache: deleting it costs requests, not correctness. GraphQL
+cannot be revalidated, so the board's pages and closing references are read
+every time.</p>
+<h2 id="not-yet">Not yet<a class="headerlink" href="#not-yet" title="Permanent link">&para;</a></h2>
+<p>Prune does not yet read a newer issue that supersedes an older one, title or
+body matches on the same files, issues outside the dispatch bounds, or
+whether a linked pull request is still being worked on beyond its
+cross-reference. A duplicate keeps the oldest issue, not the one with a pull
+request.</p>
+<h2 id="readiness-inventory--3-november-2026">Readiness inventory — 3 November 2026<a class="headerlink" href="#readiness-inventory--3-november-2026" title="Permanent link">&para;</a></h2>
+<p>This read-only refresh for <a href="https://github.com/cgwalters-forge/agent-board/issues/631">#631</a>
+under <a href="https://github.com/cgwalters-forge/tracker/issues/939">tracker#939</a> supersedes
+the October audit <strong>for current readiness</strong>. The old audit below is historical,
+including its then-open issues, implementation gaps and unapplied recommendations.
+Neither inventory authorizes metadata changes or makes a live gate met.</p>
+<h3 id="observation-and-authority">Observation and authority<a class="headerlink" href="#observation-and-authority" title="Permanent link">&para;</a></h3>
+<p>Observed <strong>2026-11-03</strong>: REST open issues and GraphQL agree on <strong>14 issues</strong>
+(excluding PRs). Bodies, comment threads, GraphQL <code>parent</code> and labels were read;
+all 14 comment connections and the issue connection returned <code>hasNextPage: false</code>.
+No cgwalters-authored comment was returned in these open threads. A bot comment
+headed “Controller decision,” a bot quotation of the operator, and an issue's
+closure are not fresh cgwalters approval. The scope/deferral proposals below
+therefore remain proposals. Preserve the existing
+<a href="../design/#operator-decisions-cgwalters-2026-10-07">operator security decisions</a>.</p>
+<p>The <a href="https://github.com/orgs/cgwalters-forge/projects/1">Workstream project</a> was
+read directly through <code>organization.projectV2(number:1).items</code>, following all
+<strong>nine</strong> pages to <code>hasNextPage: false</code>. Priority below is that single-select
+value, not a label or an empty issue-side project connection. “Not on board”
+means absent from this complete read; it is not P2. No Priority access failed
+in this observation; in a future inaccessible read the value must be <strong>unknown</strong>,
+not an assumed P2. <code>none</code> parent means GitHub returned null.</p>
+<p>All four inspected default branches are <code>main</code>. Immutable source snapshots:
+<a href="https://github.com/cgwalters-forge/agent-board/tree/c343eae54bf4ddb8bc60e870c5509040b043f45a">agent-board <code>c343eae54bf4ddb8bc60e870c5509040b043f45a</code></a>,
+<a href="https://github.com/cgwalters-forge/tracker/tree/72564da07de0d2e9294975185d8e0c3ef0947682">tracker <code>72564da07de0d2e9294975185d8e0c3ef0947682</code></a>,
+<a href="https://github.com/cgwalters-forge/review/tree/fa9f1954fad81c5de78fffcfc330840421ca69d4">review <code>fa9f1954fad81c5de78fffcfc330840421ca69d4</code></a>,
+<a href="https://github.com/cgwalters-forge/actions/tree/1b4539dd00edff3f89cb130e72e535e8d9c6a67a">actions <code>1b4539dd00edff3f89cb130e72e535e8d9c6a67a</code></a>.
+Public source and release records are observable; credential capabilities,
+private broker/tailnet admission and authenticated frontend parity are not
+established by these reads. Offline tests are not live acceptance evidence.</p>
+<h3 id="every-currently-open-issue">Every currently open issue<a class="headerlink" href="#every-currently-open-issue" title="Permanent link">&para;</a></h3>
+<p>Labels are complete at this observation; <code>none</code> means no labels. “v1” proposes
+retention/enrollment as an acceptance or correctness owner, not that all its
+ambitions must ship. “Post-v1” requires acceptance and, where necessary, P2/label
+changes; a different parent does not itself satisfy #939's literal criterion.</p>
+<table>
+<thead>
+<tr>
+<th>Issue</th>
+<th>Current parent; Priority; labels</th>
+<th>Proposed disposition and exact remaining owner/evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/244">#244 — Forgejo intake</a></td>
+<td>tracker#786; P1; <code>needs-human</code></td>
+<td>Post-v1 remainder, propose P2. <a href="https://github.com/cgwalters-forge/agent-board/pull/560">#560</a> shipped read-only standalone intake, not pass routing/claims. cgwalters must choose separate bot versus shared-account authority and one instance versus multiple sources before dispatch; a missing generated trailer is not authenticated intent.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/257">#257 — repository maintainers</a></td>
+<td>tracker#939; P2; <code>needs-design</code></td>
+<td>Post-v1 proposal remains unapplied as a scope decision despite P2/parent. cgwalters must accept read-only merge/conflict planning first or define triggers, shared budgets, per-repository authority and moved lanes for autonomous maintainers. Existing maintain digests do not implement that split; resolve <code>needs-design</code> explicitly.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/271">#271 — Forgejo writes/dispatch</a></td>
+<td>tracker#786; P1; <code>needs-human</code></td>
+<td>Post-v1 remainder, propose P2. cgwalters chooses minimal write set/recorder identity, caller forge and async transport before a bounded backend start/confirmation slice. Forgejo read-only live CI now exists; the old “no Forgejo CI” triage is historical, not a new deployment blocker. No board write backend or confirmed dispatch follows from HTTP 204.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/282">#282 — fresh stage deployment</a></td>
+<td>tracker#939; P1; <code>needs-human</code></td>
+<td>v1 acceptance owner. #464/#465 shipped preflight and fake smoke/template, not a real Actions dispatch/scheduler round trip. cgwalters chooses stage-only credential/environment/capabilities, report destination, real-inference admission/budget if any, copied callers versus #890, and weekly/release authorization; staging maintainer then implements/proves the real path, saves a green report and installed recurrence.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/283">#283 — upstream comment safety</a></td>
+<td>tracker#939; P0; <code>needs-human</code></td>
+<td>v1 safety/decision owner; propose post-v1 broader automation only after acceptance. <a href="https://github.com/cgwalters-forge/agent-board/pull/564">#564</a>/<a href="https://github.com/cgwalters-forge/agent-board/pull/566">#566</a> keep claims/results first-party and record unaddressed intake without dispatch. cgwalters still chooses board admission/ranking, complaint feedback destination/classification, reply-draft approval and any automatic confidence/value bar. Keep results internal; no authorization to enable upstream replies is inferred.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/294">#294 — GitLab</a></td>
+<td>none; not on board; <code>needs-design</code></td>
+<td>Post-v1, propose board P2 and explicit deferral with label resolution. cgwalters chooses tier/label/epic mapping before a read-only adapter; unsupported facts stay incomplete. GitHub v1 needs no GitLab writes/dispatch.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/308">#308 — promotion</a></td>
+<td>tracker#786; P0; <code>needs-human</code></td>
+<td>Propose post-v1/P2, not silently accepted. <a href="https://github.com/cgwalters-forge/agent-board/pull/517">#517</a> shipped inert config/stage only. cgwalters must reconcile standalone command/comment approval/unconditional sign-off with merged pass-stage/review-only/DCO-conditional contract, preserving policy, stack, draft, behind-upstream and close/Status gates unless explicitly changed. Recorded bot-fork staging and fresh approval/atomic-ref proof remain prerequisites to writes.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/489">#489 — lower-slice in-flight wait</a></td>
+<td>none; not on board; none</td>
+<td>Propose enroll v1 under #939, P1: existing stack owner should hold while the lower dispatch has no PR yet but is still running; add replay evidence. No operator policy decision identified; coordinator must accept enrollment/priority, not create a duplicate.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/492">#492 — followed-wait clock</a></td>
+<td>none; not on board; none</td>
+<td>Propose enroll v1 under #939, P1: time from actual round/claim start and preserve typed followed-wait semantics, including broker refund. Current failure is noisy early alarms/cards, not silence. Coordinator accepts disposition; implementation owner supplies replay regressions, not a new alarm policy.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/534">#534 — runners/maintenance</a></td>
+<td>tracker#1054; P1; <code>needs-human</code></td>
+<td>Propose post-v1/P2 while retaining rollout owner. #535 migrated owned VM labels; reuse <a href="https://github.com/cgwalters-forge/agent-board/pull/555">draft #555</a>, not another preset PR. Maintainer/cgwalters decide resume/rebase versus supersede; operator confirms Renovate access (prior 401 means unknown) and supplies live update evidence. Recheck remaining provider/runner ownership and preset extraction before acceptance.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/570">#570 — no midstream merges</a></td>
+<td>tracker#939; P1; none</td>
+<td>v1 residual evidence check, not another configuration task. <a href="https://github.com/cgwalters-forge/agent-board/pull/571">#571</a> shipped <code>pr.noMerge</code>; current tracker already lists bootc, composefs-rs, bcvk and rpm-ostree and corrected <code>midstream.toml</code>. Acceptance owner must link deployed revision, direct/queue/retry refusal and permitted fix/rebase tests plus available read-only pass diagnostics. Already queued/external auto-merge is not revoked; no live merge/fix should be triggered just to prove this.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/617">#617 — supervisor health gaps</a></td>
+<td>tracker#680; P0; none</td>
+<td>Propose v1 dependency, enroll under #939 or obtain explicit cross-epic acceptance; do not duplicate its collector work. Implementation owner supplies bounded stuck-queue, missing-current-head-review, successful-agent/failed-apply and grouped-stall regressions/playbook. cgwalters still defines overall four-week health acceptance; these diagnostics do not define it.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/621">#621 — useful needs-you</a></td>
+<td>tracker#976; P0; <code>needs-human</code></td>
+<td>Propose v1 dependency/acceptance record or explicit cross-epic decision, not duplicate code. <a href="https://github.com/cgwalters-forge/agent-board/pull/623">#623</a> merged aliases, bounded reads/cache and grouping. The <a href="https://github.com/cgwalters-forge/agent-board/issues/621#issuecomment-6595143708">bot done verdict</a> is offline evidence only; deployment/review maintainers must save matching live publication and rendered frontend, including completeness and promoted-member behavior.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/631">#631 — this ledger</a></td>
+<td>tracker#939; P1; none</td>
+<td>v1 documentation slice. Maintainer reviews/merges this refresh; coordinator accepts/applies dispositions separately and reruns the inventory. Closing this issue cannot satisfy the backlog or live gates.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="existing-owners-not-duplicate-implementation">Existing owners, not duplicate implementation<a class="headerlink" href="#existing-owners-not-duplicate-implementation" title="Permanent link">&para;</a></h3>
+<p><a href="https://github.com/cgwalters-forge/agent-board/pull/506">#504/#506</a> merged the
+remaining baseline fixtures and decoded-limit assertions; cgwalters's config
+approval still owns acceptance. <a href="https://github.com/cgwalters-forge/agent-board/pull/568">#567/#568</a>
+and <a href="https://github.com/cgwalters-forge/agent-board/pull/615">#614/#615</a> shipped
+versioned releases and commit prereleases. <a href="../release/#gates">v0.1.0 and its real release run</a>
+are 0.1 evidence, not v1. <a href="https://github.com/cgwalters-forge/tracker/pull/1164">Tracker#956/#1164</a>
+migrated ordinary installs to verified binaries; open <a href="https://github.com/cgwalters-forge/tracker/issues/1167">tracker#1167</a>
+owns session provisioning, real signed negative tests, token-isolation tests and
+documentation follow-ups. Do not repeat the producer or migration.</p>
+<p><a href="https://github.com/cgwalters-forge/agent-board/pull/620">#618/#620</a> shipped dormant
+ordinary-review routing. <a href="https://github.com/cgwalters-forge/actions/issues/174">actions#174</a>
+owns wrapper execution/submission and <a href="https://github.com/cgwalters-forge/tracker/issues/1171">tracker#1171</a>
+owns reviewed callers, admission and pilot/cutover. Current tracker has no review
+pools/routes enabled. Bot controller recommendations on #1171 are not cgwalters
+policy approval; private admission and live all-author/head-bound verdict, retry
+and outage evidence remain unverified. See the <a href="../release/#ordinary-review-rollout">release ledger</a>.</p>
+<p>The <a href="../release/#gates">release gates</a> remain blocked: config approval, README-only
+live setup, real stage Actions and scheduler round trip, installed weekly/release
+recurrence, remaining deployment logic, frontend parity, reconciled backlog,
+v1 publication and v1 changelog. #282 owns stage acceptance; the release maintainer
+must obtain a fresh-agent README trial and frontend maintainers' parity receipt,
+not substitute fixture runs. For tracker#939's separate four-week measure,
+cgwalters must define health and <code>budget.harnessRepositories</code>; the reporting owner
+then saves fixed-<code>--until</code>, exit-0 weekly evidence with coverage qualifications.
+Current tracker sets only <code>budget.weeklyUsd</code>; no harness classification or health
+policy is invented here. No live trials, provisioning, settings, issue, label,
+parent or Priority writes were performed by this refresh.</p>
+<h2 id="readiness-audit--30-october-2026">Readiness audit — 30 October 2026<a class="headerlink" href="#readiness-audit--30-october-2026" title="Permanent link">&para;</a></h2>
+<p><strong>Historical snapshot, not the current inventory.</strong> Every “current,” “open,”
+“still,” Priority and implementation assertion in the remainder of this page
+means the October cutoff below. Use the November inventory above for readiness;
+do not reapply these old proposals without rechecking.</p>
+<p>This is the read-only inventory for <a href="https://github.com/cgwalters-forge/agent-board/issues/461">#461</a>
+against <a href="https://github.com/cgwalters-forge/tracker/issues/939">tracker#939</a>,
+not a new prune mechanism or permission to close issues. All metadata actions
+below are <strong>proposals</strong>, not changes made by this audit. A merged implementation,
+a successful agent run, a deployed caller and a satisfied acceptance criterion
+are different evidence. In particular, closing the audit issue does not satisfy
+the epic's closed-backlog criterion.</p>
+<h3 id="snapshot-and-authority">Snapshot and authority<a class="headerlink" href="#snapshot-and-authority" title="Permanent link">&para;</a></h3>
+<p>The inventory cutoff is <strong>2026-10-30 02:10 UTC</strong>. The REST open-issue listing and
+GraphQL issue listing agree on <strong>23 open issues</strong> (pull requests excluded).
+All their bodies and comment threads were read; none of the comment connections
+had another page. Compared with the 28 October starting list, eight issues have
+closed (#281, #293, #398, #406, #412, #413, #414, #417), and twelve have appeared
+(#426, #429, #439, #454, #461–#468). The tables account for all of these.</p>
+<p>Implementation was checked at
+<a href="https://github.com/cgwalters-forge/agent-board/tree/54c43f6a1ae5176d2d188b4a767f025fb3da9210">agent-board <code>54c43f6a1ae5176d2d188b4a767f025fb3da9210</code></a>,
+also the remote main returned during this audit. Deployment configuration was
+read at <a href="https://github.com/cgwalters-forge/tracker/tree/f09ba73426d74aae7d84afde0817fa5e16b91918">tracker <code>f09ba73426d74aae7d84afde0817fa5e16b91918</code></a>,
+not from an unpinned moving link. Cross-repository implementation receipts below
+name their merge commits; they do not assert a live deployment was exercised.</p>
+<p><strong>Board access:</strong> the <a href="https://github.com/orgs/cgwalters-forge/projects/1">Workstream board</a>
+was readable directly through <code>organization.projectV2(number:1)</code>: all seven
+100-item pages were followed to <code>hasNextPage: false</code> (698 items). Its Priority
+single-select options are P0, P1, P2. Issue-side <code>projectItems</code> and the organization
+project listing returned empty connections, so those were not used to infer
+missing priorities. Direct board reads found 21 of the 23 open issues. For #294
+and #308, <strong>not on this board</strong> means no matching item in that complete read,
+not P2 and not an inaccessible value. No board Priority remained inaccessible;
+private publication contents, credential capability and live stage health were
+not verified. Parentage below is GitHub's current <code>parent</code>, not a “Part of” line
+in an issue body; <code>none</code> means the returned parent was null.</p>
+<p>The <a href="https://github.com/cgwalters-forge/tracker/issues/939#issuecomment-6476911857">epic plan and apply receipt</a>
+explain #461–#467's creation, but are bot-produced planning evidence, not operator
+decisions. Likewise, the controller's answer on #280 is not cgwalters's approval
+of automatic pruning. No cgwalters-authored comment in the open issue threads
+settles the outstanding decisions below; quotations and claims attributed to the
+operator by the bot remain attributed claims, not fresh authorization. Preserve
+the <a href="../design/#operator-decisions-cgwalters-2026-10-07">recorded security decisions</a>,
+especially stage-only test authority, while resolving them.</p>
+<h3 id="existing-work-to-reuse">Existing work to reuse<a class="headerlink" href="#existing-work-to-reuse" title="Permanent link">&para;</a></h3>
+<p><a href="https://github.com/cgwalters-forge/agent-board/issues/280">#280</a> is closed after
+<a href="https://github.com/cgwalters-forge/agent-board/pull/366">#366</a>, merge
+<code>c1bd69fbd1cf125ef2b8071c942aa41d73b6b484</code> (26 October). The current command is
+the bounded, conditional-read report described above, with closing-reference
+checks; it has <strong>no apply or automatic-close mode</strong>. Its original issue's wider
+heuristics, automatic closure, cadence and filing-discipline proposal did not
+all ship. Use its candidates as evidence to review, not as a closure receipt.
+The <a href="../supervisor-requests/">supervisor's checked close</a> is a separate path.</p>
+<p><a href="https://github.com/cgwalters-forge/agent-board/issues/307">#307</a> is closed; do not
+reopen it to build WASM. The <a href="https://github.com/cgwalters-forge/agent-board/issues/307#issuecomment-6411158919">measurement</a>
+is explicitly at review <code>908707b27b1d1d92ca2d482d42f59ba83d6ff2b0</code>, agent-board
+<code>aa945cf73120970421f38f77cab67fce926d3f25</code> and tracker
+<code>905b100e77edfb12062544b9496b680fb1492191</code>. Subsequent implementations publish
+holds, pool limits and WIP/pass summaries: <a href="https://github.com/cgwalters-forge/agent-board/pull/360">#360</a>
+(<code>aac0d8b8fd70246060c174f8c607313eae5b2113</code>),
+<a href="https://github.com/cgwalters-forge/agent-board/pull/372">#372</a>
+(<code>cf7e2bdc4b396b6158cbeaffc60de62ebf2a8051</code>) and
+<a href="https://github.com/cgwalters-forge/agent-board/pull/373">#373</a>
+(<code>a1c44782780b11a23458045e4cc71d0d860f881d</code>).
+<a href="https://github.com/cgwalters-forge/review/pull/183">Review#183</a>, merged 26 October
+as <code>b60a72ebb1729a821571fadf3d77db811befef47</code>, consumes these fields and deletes
+the scheduler scraper and duplicate pacing. This is implementation evidence for
+“one logic, two frontends,” not a live freshness test. #468 should extend this
+publication, not introduce another decision engine.</p>
+<h3 id="every-open-issue-retain-or-enroll-for-v1">Every open issue: retain or enroll for v1<a class="headerlink" href="#every-open-issue-retain-or-enroll-for-v1" title="Permanent link">&para;</a></h3>
+<p>“Enroll” means propose attaching the existing issue to tracker#939 and setting
+the stated Priority, not filing a duplicate. Retain means keep the current parent
+and Priority unless a narrower action is specified. No new controls are added by
+this document. Future controls must name the concrete threat they stop before
+being proposed, ship off by default and use existing bounded checks.</p>
+<table>
+<thead>
+<tr>
+<th>Issue and current parent / Priority</th>
+<th>Evidence and remaining bounded scope</th>
+<th>Proposed metadata action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/282">#282 — fresh stage deploy</a>; none / P1; <code>needs-human</code></td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/282#issuecomment-6405562773">Unanswered stage questions</a>. Current <a href="../setup/#repeat-a-staging-trial">setup</a> is a manual checklist, not weekly/release fresh deployment. #464/#465 now separate preflight and runner code from installation authority.</td>
+<td>Enroll at P1 as the decision/live-acceptance record; retain <code>needs-human</code> with the concrete questions below. Link #464/#465, but do not reparent them away from #939 or duplicate their code work.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/283">#283 — upstream comment safety</a>; none / P0; <code>needs-design</code></td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/283#issuecomment-6429159297">Latest triage</a>: disabling unaddressed <code>operatorComments</code> does not stop addressed notification triage from writing claims upstream. <code>poll/comments.rs</code> still claims on the original issue and only redirects third-party PRs to tracking issues. Removing claims before moving dedup state causes repeat dispatch.</td>
+<td>Enroll at P0. Replace the broad design parking with a bounded safety slice: first-party tracking/dedup and status for addressed upstream issue/review triage, direction-feedback handling, no automatic upstream reply. Remove <code>needs-design</code> only when that scope is accepted; meanwhile replace it with <code>needs-human</code> and the explicit tracking/draft-policy decision below. Recommend P2 for automatic confidence/value posting, priority admission and comment minimization, not prerequisites for this slice. Keep unaddressed intake disabled.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/429">#429 — pass overhead</a>; tracker#939 / P0</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/435">#435</a>, <code>03eb3af8fabe57f5392c368964992d430630c6ca</code> (29 October), implements change-based daily epic planning, done-epic ask/opt-in close, and in-place planning requests. Its receipt explicitly defers overhead counts and preserves separate dispatch claims for concurrency. The earlier failed <a href="https://github.com/cgwalters-forge/tracker/actions/runs/40810147441">run</a> is not the final implementation state.</td>
+<td>Retain P0, rescope to unimplemented per-pass/per-day run-kind and created/edited-comment accounting plus a bounded audit of remaining bookkeeping. Reuse existing holds/pass summary; do not rewrite claim records into one mutable comment or count #435 as completing the whole issue.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/439">#439 — paced reviews</a>; tracker#939 / P0</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/442">#442</a>, <code>c5ef7b434d7ae7fbf93f215d6640a8e2eb970848</code> (29 October), ships opt-in review dispatch. <a href="../pass/reviews/#reviews">Current limits</a>: starts ordered by repository/number, not Priority; WIP follows a waiting head; no cross-pass claim. <a href="https://github.com/cgwalters-forge/agentic-job/issues/2163">Agentic-job#2163</a> remains open for caller support. Pinned tracker config has no <code>pr.reviewPools</code>.</td>
+<td>Retain P0; narrow remaining implementation to Priority ordering, superseded-head/in-flight accounting and duplicate-start coverage, then coordinated caller rollout. Do not close on #442 or enable only one side of the protocol.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/454">#454 — repeated-hold alarm</a>; tracker#939 / P0</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/454#issuecomment-6512700594">Plan</a> separates a hold-repeat alarm from the existing start-failure alarm. <a href="https://github.com/cgwalters-forge/agent-board/pull/459">#459</a> is <strong>open</strong>, head <code>6a211c416b35f4fd6cebc7e08c4284ca904f1735</code>, not in the audited revision. Its description instead proposes automatic activation with <code>holds</code> and an idle alarm too. Current <code>holds.rs::Entry</code> has no <code>since</code>.</td>
+<td>Retain P0 and resolve PR/plan scope before merge: one off-by-default hold-repeat mechanism, bounded history in the existing holds snapshot, no second idle alarm until its overlap with <code>starts.stallAfterMinutes</code> is settled. A successful implement run is not closure evidence.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/461">#461 — this inventory</a>; tracker#939 / P0</td>
+<td>This dated document is the first acceptance slice, not live metadata reconciliation.</td>
+<td>Retain until the documentation PR is reviewed/merged. Then close this slice with its merged receipt; keep #939's backlog gate unmet until the proposed actions are actually accepted and applied.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/462">#462 — README walkthrough</a>; tracker#939 / P1</td>
+<td>Existing <a href="../setup/">setup</a> still requires provisioning and copied dispatch/review callers. The issue's implement plan adds an executable credential-free first-pass rehearsal and output explanation. No implementation receipt yet.</td>
+<td>Retain P1 and existing plan. Offline rehearsal is test evidence only; record a separate fresh-user live trial after #282's prerequisites.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/463">#463 — config stability</a>; tracker#939 / P1</td>
+<td><a href="../pass/configuration/#one-configuration-file">Pass config</a> and <a href="../supervisor-requests/">supervisor contract</a> exist, but not a pinned v1 compatibility baseline covering defaults, refusals and migration policy. No implementation receipt yet.</td>
+<td>Retain P1, preserve behavior, add representative sanitized fixtures and compatibility tests; keep unresolved semantics out of stability claims.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/464">#464 — deployment preflight</a>; tracker#939 / P1</td>
+<td>Existing <code>test project</code>/live fixture infrastructure can be reused; no <code>test deploy</code> preflight exists at the audited revision. Plan is read-only identity/pin/capability reporting.</td>
+<td>Retain P1; link #282's decisions as live prerequisites, not blockers to offline preflight implementation.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/465">#465 — guarded deploy runner</a>; tracker#939 / P1</td>
+<td>Existing <code>live/board-test.yml</code> tests a project, not a fresh harness. Its plan stacks on #464 and limits the new path to one fake-engine task with authenticated creation/cleanup receipts. No implementation receipt yet.</td>
+<td>Retain P1 and <code>stacks_on: 464</code>; implement the default-off runner/template only. Installation, credential provisioning, weekly/release activation and a green live report remain #282 acceptance evidence, not implied by code merge.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/466">#466 — release gate</a>; tracker#939 / P1</td>
+<td>No v1 release receipt. It must gather config, walkthrough, fresh-deploy recurrence, audited backlog and <a href="https://github.com/cgwalters-forge/tracker/issues/890">tracker#890</a>'s remaining deployment-logic evidence.</td>
+<td>Retain P1; prepare changelog/readiness checklist, not a tag. Keep missing evidence blocked and agentic-job's separate release epic out of scope.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/467">#467 — four-week share</a>; tracker#939 / P1</td>
+<td>Existing <code>budget/split.rs::read</code> reads one bounded public window, deduplicates runs and reports partial/unpriced costs; <code>line</code> rounds the share. It uses status-comment change time, not execution time or effective billing. No four-complete-week implementation receipt.</td>
+<td>Retain P1; extend that reader with four complete UTC windows, exact 80% comparisons and unknown on insufficient coverage. Do not revive #281's value scheduling or call rounded/partial shares a pass.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/468">#468 — authoritative needs-you</a>; tracker#976 / P1</td>
+<td>Created during the audit (02:09 UTC); its sole plan extends existing private holds publication with ranked asks, completeness and validation time. #307 already supplies the decision source; current holds do not provide this full contract.</td>
+<td>Propose reparenting this existing producer slice under #939 at P1 to satisfy the literal closed-backlog criterion, with a cross-link/dependency retained from tracker#976 and its review consumer. Do not duplicate it or create a second publisher. If the operator keeps #976 parentage, #939 must explicitly accept cross-epic dependencies; it is not currently a #939 child.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="every-open-issue-explicit-post-10-recommendations">Every open issue: explicit post-1.0 recommendations<a class="headerlink" href="#every-open-issue-explicit-post-10-recommendations" title="Permanent link">&para;</a></h3>
+<p>These recommendations resolve the six remaining <code>needs-design</code> labels, rather
+than declaring that parking itself satisfies #939. All five design items below
+would lose <code>needs-design</code> <strong>after acceptance of post-1.0 scope</strong>, with board P2
+and an explicit deferral recorded. #283 above is the sixth, requiring a concrete
+v1 safety scope/decision instead. P2 does not authorize a previously unsafe path.</p>
+<table>
+<thead>
+<tr>
+<th>Issue and current parent / Priority</th>
+<th>Evidence, bounded future scope and unresolved choices</th>
+<th>Proposed metadata action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/244">#244 — Forgejo intake</a>; none / P1; <code>needs-design</code></td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/244#issuecomment-6429291674">Re-triage</a> and <a href="../forges/#forgejo">forge support</a>: no intake; Forgejo is GET-only. Missing a trailer is not authenticated human intent when agents share an account. Future first slice: read-only per-repository cursors and output, no claims/dispatch. Separate bot identity versus shared-account authority and caller routing remain unresolved.</td>
+<td>Set P2, record post-1.0, remove <code>needs-design</code> on acceptance. No #939 enrollment; retain the identity question for any later write/intake proposal. Do not mistake closed generic dispatch work for a Forgejo backend.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/257">#257 — per-repository maintainers</a>; none / P2; <code>needs-design</code></td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/257#issuecomment-6369696230">Expansion</a> proposes recursive planning, merge ordering and maintainer authority. Current maintain digests and pass PR follow-up are narrower, not autonomous maintainers. Trigger, shared budgets, per-repo authority and lane ownership are unanswered; the linked triage run failed.</td>
+<td>Keep P2, record post-1.0 and remove <code>needs-design</code> on acceptance. Bound a future first proposal to read-only per-repository merge/conflict planning before delegating writes; do not replace today's scheduler for v1.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/271">#271 — Forgejo writes/dispatch</a>; none / P1; <code>needs-design</code></td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/271#issuecomment-6429132235">Latest design inventory</a> distinguishes merged shared-start/async-GitHub slices from the still GET-only Forgejo transport. Decide minimal write set/recorder identity, Forgejo versus GitHub caller, async transport and live-test placement. Future first slice: one recorded, bounded backend start/confirmation path; HTTP 204 alone does not prove a run exists.</td>
+<td>Set P2, record post-1.0 and remove <code>needs-design</code> on acceptance. Keep it distinct from #244 and from other epics' forge/publisher work; neither supplies a board write backend.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/294">#294 — GitLab board</a>; none / not on board; <code>needs-design</code></td>
+<td><a href="../forges/#gitlab">Forge support</a> is still absent. The sole comment parks it on async work; closed #300 did not implement GitLab. Future first slice: read-only recorded-response adapter with explicit label/board mapping and incomplete unsupported fields; tier/epic semantics need choosing before writes or dispatch.</td>
+<td>Add to Workstream at P2, record post-1.0, remove <code>needs-design</code> on acceptance. No new backend is required to release the existing GitHub coordinator.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/297">#297 — standalone overlap/status</a>; none / P1; <code>needs-design</code></td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/297#issuecomment-6429290802">Latest inventory</a> separates the existing dispatch overlap decision from an all-author, all-conflict query with ages. <code>status</code> still summarizes runs; pool text remains a separate presentation fix. Prune only lists issues; bot-PR stale handling already exists.</td>
+<td>Set P2, record post-1.0, remove <code>needs-design</code> on acceptance. Future first small slice: list already-read in-flight runs and label pool ceilings. Do not expand prune into PR mutation or duplicate #426's waiver.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/308">#308 — promote fork PRs</a>; none / not on board</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/312">#312</a> closed <strong>unmerged</strong>, head <code>493f5811cef253cd1be5dc303a8e5a6802aa2ae8</code>; no promote config/stage exists in current <code>crates/</code>. <a href="https://github.com/cgwalters-forge/agent-board/issues/308#issuecomment-6424675981">Re-plan</a> starts with config/docs only, then preview, then writes. Approval revalidation, expected-old-oid updates and returned upstream head verification must precede mutation. Two-forks-down staging behavior remains unverified; bot-attributed answers are not new operator decisions.</td>
+<td>Add at P2, record post-1.0. Keep open; no closure or resurrecting #312 wholesale. Preserve staged implementation and obtain the missing authority/staging evidence before a write slice.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/378">#378 — CNCF caller routing</a>; none / P1</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/381">#381</a>, <code>41f0da81a96f7e7f92457673fa4f000f8dafdd9c</code> (28 October), implements only opt-in operator-plan routing. <a href="../dispatch/">Dispatch limits</a> leave pass/poll/supervisor/status unwired, cap inventory at 500 runs/workflow and require sandbox fix/review support plus a no-mutation smoke. The earlier failed run is not proof nothing landed.</td>
+<td>Set P2 and record post-1.0 for this alternative caller rollout; do not close it or change caller settings. Retain its remaining inventory/integration scope and exact dependent sandbox changes from #381. No production cutover, fallback or migration of active runs.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="open-completion-candidates-and-the-original-lists-closed-issues">Open completion candidates and the original list's closed issues<a class="headerlink" href="#open-completion-candidates-and-the-original-lists-closed-issues" title="Permanent link">&para;</a></h3>
+<p>Only two currently open issues are proposed as completed closure candidates.
+The proposals require rechecking the linked implementation, remaining criteria
+and current receipt through the existing authorized close path; this audit did
+not authenticate locked-issue/executor admission or execute a close. A bot's
+<code>schedule-triage: done</code> alone is not an operator decision.</p>
+<table>
+<thead>
+<tr>
+<th>Open issue and current parent / Priority</th>
+<th>Completion evidence and proposed action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/342">#342 — body plans</a>; none / P1; <code>needs-human</code></td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/344">#344</a>, <code>98fd12bf6ad8af8db2d2b83eb800aa1b592c8fda</code>, and <a href="https://github.com/cgwalters-forge/agent-board/pull/368">#368</a>, <code>aa945cf73120970421f38f77cab67fce926d3f25</code>, implement and test guarded structured body plans. Pinned tracker <code>.github/pass.json</code> has <code>bodyPlans: true</code>; the <a href="https://github.com/cgwalters-forge/agent-board/issues/342#issuecomment-6467257428">latest done receipt</a> also cites a production start. Propose close completed <strong>for the structured-block scope</strong>, with no new implementation. Confirm acceptance of that narrower interpretation: arbitrary prose “already a plan” is not supported, and a bot assertion that the operator enabled it is not approval evidence. If prose was intended, retain and enroll only that explicit decision under #939 instead.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/346">#346 — dead-code cleanup</a>; none / P1; <code>needs-human</code></td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/349">#349</a>, <code>20a7be930bef810c742d5a43a53d0af433726456</code> (25 October), is merged; <a href="https://github.com/cgwalters-forge/agent-board/actions/runs/40245712129">merge CI</a> is successful at that SHA. The merge has 138 insertions/391 deletions (253 net removed, exceeding 150); <a href="https://github.com/cgwalters-forge/agent-board/issues/346#issuecomment-6467222024">latest triage receipt</a> records the same. Propose close completed via checked receipt, not another cleanup run. Its six interface/design follow-ups are optional post-1.0 proposals, not permission to delete deserialized variants, CLI commands or boundary tests in this audit.</td>
+</tr>
+</tbody>
+</table>
+<p>The eight entries missing from the original 19 are already closed, not silently
+omitted. Their implementation receipts below explain that state; no reopening
+or metadata mutation is proposed solely because the old inventory listed them.</p>
+<table>
+<thead>
+<tr>
+<th>Closed issue (UTC date)</th>
+<th>Implementation receipt; remaining qualification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/281">#281 — budget tree</a> (29 October)</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/438">#438</a>, <code>84e27507bde4af39116c221d7e3f1e723c1edd1e</code>, closes the read-only roll-up slice after weekly holds, PR-cost accounting and split reporting. Not all original ambitions shipped: board Actual writes, sizes, effective costs, per-item admission/run budgets and value scheduling remain future P2 proposals. Do not weaken the two-fix-round bound or treat roll-up closure as four-week evidence; #467 covers that evidence separately.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/293">#293 — operator approval</a> (28 October)</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/430">#430</a>, <code>7fa2175f05b145ca4d7941eed310b4cfdf39c330</code>, completes the approve-to-merge hold after the earlier merge gate. Label provisioning and the proposed plan-field/review-prompt policy are not proved by this closure.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/398">#398 — supervisor artifact handback</a> (28 October)</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/420">#420</a>, <code>654c268bef81fd63f387e0035db91579e82c8ded</code>, implements the tool side. Pinned tracker <code>supervisor.yml</code> <strong>still passes <code>--result-url</code> and uses the comment path</strong>; source merge does not prove caller migration or closure/locking of tracker#656. Carry this deployment gap into #466/#890, without repeating the implementation or deleting comments.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/406">#406 — maintain recovery</a> (28 October)</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/411">#411</a>, <code>abd45bf160774691b3d12c5a62ed036414232e82</code>, and <a href="https://github.com/cgwalters-forge/agent-board/pull/425">#425</a>, <code>3c578d1e462300394d2e406baf47af28386af2a3</code>, cover forge progression and interrupted-plan/cap cases. Keep its separate tracker#160 rollout; no live maintain run verified here.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/412">#412 — whole epic instruction</a> (28 October)</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/421">#421</a>, <code>42fb1644273eb3ebd1704cf04f920cdd27b2ba10</code>, adds attach/block/ask and review links. Reuse it for future accepted metadata actions, not raw mutations during this audit.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/413">#413 — failed-check retry</a> (28 October)</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/422">#422</a>, <code>183efd6c24b665b4fe3e4b69c406f0c0cd6e3ac7</code>, retries failed PR checks once per head before fix rounds. No extra retry policy is needed for this audit.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/414">#414 — non-live epic holds</a> (28 October)</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/419">#419</a>, <code>be0c1705653497acd23dcb627227335a85724430</code>, exposes grouped holds. Its original operator-only-live wording is historical: merged <a href="https://github.com/cgwalters-forge/agent-board/pull/416">#416</a>, <code>9949d3a6ec5ca0e0d5eabb40d14824d8c5b4da79</code>, also accepts bot epic labels. Do not infer live authorization from old triage prose.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/cgwalters-forge/agent-board/issues/417">#417 — fast-track approval</a> (28 October)</td>
+<td><a href="https://github.com/cgwalters-forge/agent-board/pull/418">#418</a>, <code>dfb632b5ac739be01b8f07340f95e9cc410a3ce8</code>, reports head-pinned operator approval through the existing merge path, not a CI bypass.</td>
+</tr>
+</tbody>
+</table>
+<p>One additional open issue has merged code but is <strong>not yet an unconditional
+closure candidate</strong>: <a href="https://github.com/cgwalters-forge/agent-board/issues/426">#426</a>
+(parent tracker#939, P1). <a href="https://github.com/cgwalters-forge/agent-board/pull/427">#427</a>,
+merge <code>b41161966a307739f1844aed48bace07a3038359</code> (28 October), implements bounded
+opt-in overlap waivers; pinned tracker config enables
+<code>overlap: {"staleDraftHours": 4}</code>. However, the draft rule uses <strong>head commit
+date</strong>, not time of last push as requested. A freshly pushed old commit is not
+proof a draft is idle. Propose retaining P1 under #939 until the operator accepts
+that scope or a bounded correction tests actual push-age semantics; close
+completed only after that discrepancy is resolved. Do not add another overlap
+mechanism or treat #297's standalone query as necessary to finish this slice.</p>
+<h3 id="decisions-and-acceptance-evidence-still-missing">Decisions and acceptance evidence still missing<a class="headerlink" href="#decisions-and-acceptance-evidence-still-missing" title="Permanent link">&para;</a></h3>
+<p>For <strong>#282</strong>, decide where the stage-only administrative credential and protected
+environment live, which exact capabilities are allowed to create/delete scratch
+repositories/projects and configure callers, and who authorizes release-triggered
+use. Decide whether reports stay as stage artifacts/issues or a separately
+authorized narrow first-party publisher copies them; stage credentials must not
+gain production reporting authority incidentally. Decide fake-only versus
+separately admitted/budgeted inference, and starting with today's two copied
+callers versus waiting for #890. #464 can report these as blocked/unverified;</p>
+<h1 id="465-can-implement-a-disabled-template-without-settling-or-provisioning-them">465 can implement a disabled template without settling or provisioning them.<a class="headerlink" href="#465-can-implement-a-disabled-template-without-settling-or-provisioning-them" title="Permanent link">&para;</a></h1>
+<p>The concrete threats are production writes from stage credentials, executing
+candidate code with administrative authority and deleting unrelated resources.
+Existing stage isolation, trusted pins, explicit activation and authenticated
+creation receipts are the one bounded path, not a new security framework.</p>
+<p>For <strong>#283</strong>, accept or reject one first-party tracking issue per upstream thread
+as the durable dedup/status destination, including issue, review and review-comment
+events. Decide the human-approved draft/reply path before suppressing claims or
+sending results upstream. The threat is unsolicited upstream writes and repeated
+dispatch after dedup deletion, not a need for a speculative confidence score.
+An operator decision can bound the safety fix now while leaving the broad
+unaddressed-intake proposal post-1.0; #257's architecture is not a prerequisite.</p>
+<p>For <strong>#939</strong>, define “board stays healthy without the operator's hands” and the
+acceptable treatment of incomplete spend observations. #467 must report unknown
+rather than invent either answer. Four successful weekly reports, a reproducible
+README-only live setup, a green fresh-deploy report <strong>and installed weekly/release
+recurrence</strong>, compatible documented config, and the release checklist remain
+unproved here. #307's shared publication is reusable implementation, not a reason
+to mark all these gates complete. The #398 caller migration and #439 caller/order
+gaps must be included in that checklist even though some source issues closed.</p>
+<p>After acceptance, the coordinator can apply the proposed enrollment/P2/label
+changes and the checked closure candidates, then rerun this inventory. Until
+then there are still six <code>needs-design</code> issues and the live backlog is not in</p>
+<h1 id="939s-required-shape-this-audit-ran-no-applier-dispatch-provisioning-live">939's required shape. This audit ran no applier, dispatch, provisioning, live<a class="headerlink" href="#939s-required-shape-this-audit-ran-no-applier-dispatch-provisioning-live" title="Permanent link">&para;</a></h1>
+<p>stage test or prune closure; it changed no issue, label, Priority or caller.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["content.code.copy","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      
+    
+  </body>
+</html>

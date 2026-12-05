@@ -1,0 +1,3329 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Coordinate coding agents through a forge&#x27;s project board, its issues and their pull requests.">
+      
+      
+      
+        <link rel="canonical" href="/docs/pass/needs-you/">
+      
+      
+      
+        <link rel="prev" href="../midstream-migration/">
+      
+      
+        <link rel="next" href="../next-pass/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../favicon.svg">
+      <meta name="generator" content="zensical-0.1.1">
+    
+    
+      
+        <title>Needs you - agent-board</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="agent-board" class="md-header__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            agent-board
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Needs you
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="agent-board" class="md-nav__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    agent-board
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  agent-board
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Docs
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../broker-probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broker probe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ci-health/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Rolling CI health
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A day's agent spend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Design
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../digest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly digests
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../dispatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Dispatch
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../epic-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../eval/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Three-arm role evaluation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../forges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../github-workqueue-comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../job-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Job plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator interaction
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../poll/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pull request follow-up
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../prune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release-train/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Release train
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  v1 release readiness
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../review-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review drafts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Setup
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../supervisor-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_26" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2_26" id="__nav_2_26_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_26_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2_26">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Pass
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../action-first/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Action-first pull requests (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../admission/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Candidate admission
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../blockers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Blockers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../board-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Board status
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bot-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First-party bot drafts (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly budget
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../built/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What is built
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../change-walk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Change-driven pull request walk
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../conditional-responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Persisting conditional responses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One configuration file
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local GitHub credentials
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../daily-sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Daily sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../discovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Top-down discovery
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../drop-list/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drop list
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../epic-focus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic focus
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../epics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../features-left-off/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supported features left off
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../followed-intake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Followed issue intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../graphql-reuse/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GraphQL item reuse (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../holds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The holds snapshot
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../infrastructure-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Infrastructure stops
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../issue-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Living issue status (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lean-reads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Lean reads (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../leases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Leases
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../local-defaults/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local configuration defaults
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../maintain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintain
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../midstream-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Midstream issue migration
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#epic-activity-comment-memo" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Epic activity comment memo
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#approval-evidence-optional-v2-extension" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Approval evidence (optional v2 extension)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#act-now-optional-v2-extension" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Act now (optional v2 extension)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#semantic-operator-requests-optional-v2-extension" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Semantic operator requests (optional v2 extension)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../next-pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The next pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../one-pr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pull request on demand (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator-direction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub operator-direction intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator-questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator questions, not engineering parking
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../order/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Order and effects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../outcome/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass outcome
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../overdue-runs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Overdue dispatch runs
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass-view/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass view
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Largest-headroom pool routing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pr-backpressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository PR backpressure
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../public-state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Public state
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quiet-waits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quiet pull request waits (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Trying a pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../repository-guidance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository guidance
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../request-budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The request budget from the rate limit
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reruns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reruns
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reserve-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reserving the operator
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review setup diagnostic
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reviews
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../revisits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revisits
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../stall-alarms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Stall alarms
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../start-failures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Start failures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../starts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Starting work
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../state-store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The state store
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../today/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Today
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Usage pacing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../weekly-sweep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The weekly sweep
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#epic-activity-comment-memo" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Epic activity comment memo
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#approval-evidence-optional-v2-extension" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Approval evidence (optional v2 extension)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#act-now-optional-v2-extension" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Act now (optional v2 extension)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#semantic-operator-requests-optional-v2-extension" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Semantic operator requests (optional v2 extension)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+
+<h1 id="needs-you">Needs you<a class="headerlink" href="#needs-you" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>This text is LLM generated.</p>
+</blockquote>
+<p>With <code>holds.needsYou</code> set (off unless set; tracker#976), the snapshot also
+has <code>needs_you</code>, after <code>pass</code> and any <code>leases</code>: the ranked list of what waits
+on the operator, for the control app's needs-you view, so that the control app need not work
+out its own. It goes only where the hold snapshot goes, the bot's own
+comment in a private repository, and is made from the published holds and
+from what the pass read of its followed pull requests, proposals and
+digest, nothing inferred. Its schema is <code>agent-board/needs-you/v2</code> (v1 had
+only the holds; a reader that knows only v1 treats v2 as unknown):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="nt">"schema"</span><span class="p">:</span><span class="s2">"agent-board/needs-you/v2"</span><span class="p">,</span><span class="nt">"complete"</span><span class="p">:</span><span class="kc">true</span><span class="p">,</span><span class="nt">"validated_at"</span><span class="p">:</span><span class="s2">"2026-10-30T09:30:00Z"</span><span class="p">,</span><span class="nt">"changed_at"</span><span class="p">:</span><span class="s2">"2026-10-30T09:00:00Z"</span><span class="p">,</span><span class="nt">"sources"</span><span class="p">:{</span><span class="nt">"epics"</span><span class="p">:</span><span class="s2">"complete"</span><span class="p">,</span><span class="nt">"items"</span><span class="p">:</span><span class="s2">"complete"</span><span class="p">,</span><span class="nt">"reviews"</span><span class="p">:</span><span class="s2">"complete"</span><span class="p">,</span><span class="nt">"proposals"</span><span class="p">:</span><span class="s2">"complete"</span><span class="p">,</span><span class="nt">"digest"</span><span class="p">:</span><span class="s2">"off"</span><span class="p">},</span><span class="nt">"summaries"</span><span class="p">:</span><span class="s2">"complete"</span><span class="p">,</span><span class="nt">"omitted"</span><span class="p">:</span><span class="mi">0</span><span class="p">,</span><span class="nt">"count"</span><span class="p">:</span><span class="mi">2</span><span class="p">,</span><span class="nt">"items"</span><span class="p">:[</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="p">{</span><span class="nt">"key"</span><span class="p">:</span><span class="s2">"cgwalters-forge/tracker#446"</span><span class="p">,</span><span class="nt">"item"</span><span class="p">:</span><span class="s2">"cgwalters-forge/tracker#446"</span><span class="p">,</span><span class="nt">"source"</span><span class="p">:</span><span class="s2">"items"</span><span class="p">,</span><span class="nt">"kind"</span><span class="p">:</span><span class="s2">"needs-human"</span><span class="p">,</span><span class="nt">"priority"</span><span class="p">:</span><span class="s2">"P0"</span><span class="p">,</span><span class="nt">"waiting_since"</span><span class="p">:</span><span class="s2">"2026-10-29T18:24:18Z"</span><span class="p">,</span><span class="nt">"ask"</span><span class="p">:</span><span class="s2">"Ship 1.0 today?"</span><span class="p">,</span><span class="nt">"recommendation"</span><span class="p">:</span><span class="s2">"Yes, CI is green."</span><span class="p">,</span><span class="nt">"target"</span><span class="p">:</span><span class="s2">"https://github.com/cgwalters-forge/tracker/issues/446"</span><span class="p">,</span><span class="nt">"head"</span><span class="p">:</span><span class="kc">null</span><span class="p">,</span><span class="nt">"action"</span><span class="p">:{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"issue"</span><span class="p">,</span><span class="nt">"repository"</span><span class="p">:</span><span class="s2">"cgwalters-forge/tracker"</span><span class="p">,</span><span class="nt">"number"</span><span class="p">:</span><span class="mi">446</span><span class="p">},</span><span class="nt">"source_ref"</span><span class="p">:{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"hold"</span><span class="p">,</span><span class="nt">"repository"</span><span class="p">:</span><span class="s2">"cgwalters-forge/tracker"</span><span class="p">,</span><span class="nt">"number"</span><span class="p">:</span><span class="mi">446</span><span class="p">}},</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="p">{</span><span class="nt">"key"</span><span class="p">:</span><span class="s2">"cgwalters-forge/bot-ops#5/comment-21"</span><span class="p">,</span><span class="nt">"item"</span><span class="p">:</span><span class="s2">"cgwalters-forge/bot-ops#5"</span><span class="p">,</span><span class="nt">"source"</span><span class="p">:</span><span class="s2">"proposals"</span><span class="p">,</span><span class="nt">"kind"</span><span class="p">:</span><span class="s2">"operator-action"</span><span class="p">,</span><span class="nt">"priority"</span><span class="p">:</span><span class="kc">null</span><span class="p">,</span><span class="nt">"waiting_since"</span><span class="p">:</span><span class="s2">"2026-10-20T00:00:00Z"</span><span class="p">,</span><span class="nt">"ask"</span><span class="p">:</span><span class="s2">"Label tracker#3"</span><span class="p">,</span><span class="nt">"recommendation"</span><span class="p">:</span><span class="s2">"Because."</span><span class="p">,</span><span class="nt">"target"</span><span class="p">:</span><span class="s2">"https://github.com/cgwalters-forge/bot-ops/issues/5#issuecomment-21"</span><span class="p">,</span><span class="nt">"head"</span><span class="p">:</span><span class="kc">null</span><span class="p">,</span><span class="nt">"action"</span><span class="p">:{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"operator_action"</span><span class="p">,</span><span class="nt">"repository"</span><span class="p">:</span><span class="s2">"cgwalters-forge/bot-ops"</span><span class="p">,</span><span class="nt">"number"</span><span class="p">:</span><span class="mi">5</span><span class="p">,</span><span class="nt">"comment"</span><span class="p">:</span><span class="mi">21</span><span class="p">},</span><span class="nt">"source_ref"</span><span class="p">:{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"comment"</span><span class="p">,</span><span class="nt">"repository"</span><span class="p">:</span><span class="s2">"cgwalters-forge/bot-ops"</span><span class="p">,</span><span class="nt">"number"</span><span class="p">:</span><span class="mi">5</span><span class="p">,</span><span class="nt">"comment"</span><span class="p">:</span><span class="mi">21</span><span class="p">}}]}</span>
+</code></pre></div>
+<p>The asks come from five sources, each named by an item's <code>source</code>:</p>
+<ul>
+<li><code>epics</code> (stage 3), <code>items</code> (stage 4) and <code>pass</code> (an alarm on the holds
+  issue): a <a href="../holds/">hold</a> with <code>operator</code> true on an issue that is not
+  <code>closed</code>; not a hold the pass releases itself (a run in flight or rerun, a
+  cooldown, an epic it retries), nor <code>needs-design</code> or board Blocked. An
+  answered question stays listed until its hold goes (its label is removed
+  or its Why changes): the holds record no answer. <code>kind</code> is the hold's.</li>
+<li><code>reviews</code> (stage 2, where <code>follow</code> is set): each followed pull request
+  whose step waits on the operator, at the head the poll read: <code>review-approve</code>
+  (labelled <code>needs-operator-approval</code>, it waits on the operator's approval of
+  the head), <code>review-withheld</code> (the review job withheld its approval, so a
+  person approves), <code>review-promote</code> (a clean, green draft of the bot on a
+  <code>pr.noMerge</code> base, which only the operator promotes), <code>review-untested</code>
+  (such a draft that says it is untested, with <code>continuation.untested</code> off;
+  listed alone, not grouped with promotions) and
+  <code>review-needs-human</code> (labelled <code>needs-human</code>, or
+  stopped so by this pass's step, a draft with no checkpoint outside
+  <code>pr.noMerge</code> among them, or
+   a round outside the fix bounds it leaves to the operator, labelled or not).
+   Stranded <code>review-needs-human</code> pull requests are grouped by repository and
+   reason (drafts to inspect/promote, blocked fix rounds, exhausted fix rounds,
+   otherwise the step's reason), and <code>review-promote</code> ones by repository as
+   drafts waiting for promotion. Approval and withheld-review decisions stay
+   separate. A group uses its lowest numbered PR's existing key, item and
+   action, the earliest wait, and optional <code>group: {"reason", "numbers"}</code>
+   metadata with sorted PR numbers. Its <code>target</code> links the repository's open
+   PR list (drafts only for draft groups); that list may include other PRs,
+   but also includes stops not yet labelled. Existing v2 readers, including the control app's
+   <code>src/github/holds.ts</code>, ignore the optional field and still open the
+   representative PR via <code>action</code>; group-aware readers can show the full list.
+  What the poll goes on with by itself is not listed: a run, check, review,
+   queue or rerun it waits for, or an answer it already acts on.
+   A controller PR in a followed repository also produces <code>review-approve</code>
+   when its current head has the review workflow's authenticated approval,
+   green checks and known mergeability, and only the operator's review counts
+   for merging it. This is read-only inbox metadata: the poll's merge gate
+   still refuses to use that branch's own job approval as authorization.</li>
+<li><code>proposals</code> (with <code>holds.proposals</code>): each
+  <a href="../../cli/#agent-board-action-check">operator-action</a> proposal, <code>operator-action</code>, on the open issues of
+  <code>holds.proposals.repository</code> labelled <code>holds.proposals.label</code>, oldest
+  first, at most 10 issues and 10 proposals an issue. A proposal counts only
+  in a comment by the operator or the bot, last edited by them, and only
+  where <code>action check</code> would accept it under <code>holds.proposals.repositories</code>
+  and <code>org</code>. Each proposal is its own ask, keyed by its comment, so one
+  issue's three proposals are three asks to act on one by one.</li>
+<li><code>digest</code> (with <code>maintain</code>): each entry of the newest
+  <a href="../maintain/#maintain">maintain digest</a> the bot wrote and last edited on the digest
+  issue, at most 50, <code>digest-approve</code>, <code>digest-closer</code>, <code>digest-waiting</code> or
+  <code>digest-stale</code> by its group, on a pull request of the day's maintain
+  repositories (an entry on another is left out).</li>
+</ul>
+<p><code>key</code> is the same for an ask from pass to pass: the issue's or pull
+request's <code>OWNER/REPO#N</code> in lower case for a hold or a review wait,
+<code>…/comment-ID</code> for a proposal and <code>…/digest</code> for a digest entry. An issue
+held twice (the holds issue's two <a href="../stall-alarms/#stall-alarms">stall alarms</a>) is listed
+once, where it ranks first, its asks joined by <code>;</code>. An issue held on the
+operator's approval of its pull request (<code>approve pull request REPO#N to
+merge</code>) and that pull request's review wait, read this pass or carried, are
+one ask, the review's, with the hold's Priority and question and the earlier
+<code>waiting_since</code>. Two such holds on one pull request are one ask too, the one
+with the most urgent Priority, waiting since the earlier.</p>
+<p><code>ask</code> is the one-line question and <code>recommendation</code> the one-line advice, or
+null. For a hold, they are the newest summary comment on its issue (a
+<code>blocking</code> hold's pull request) that the bot wrote and last edited, read
+as data: the rest of its first
+<code>Decision needed:</code>, <code>Question for the operator:</code>, <code>Question:</code> or <code>Q:</code> line, and
+<code>Recommendation:</code> or <code>Recommended:</code> line. Labels are case-insensitive, may
+be plain or bold (the colon inside or outside the bold), and may be list
+items. Lines inside fenced code blocks and unlabelled opening sentences do
+not count. A newer authenticated triage verdict supersedes older summaries
+even when it asks nothing: done/obsolete prose is not made into a question
+and does not itself release a hold. Such a line left
+empty is absent, and the ask falls back to the
+board Why's question (a Why starting <code>Q:</code>), else the hold's reason. The
+summaries of every listed held issue are read, and <code>summaries</code>
+says whether they all were (<code>complete</code> or <code>partial</code>). A hold whose summary
+was not read (the pass's request/time bound was reached, or the read failed) keeps the <code>ask</code> and
+<code>recommendation</code> published for it, while its <code>kind</code>, <code>since</code> and Why
+question stay the same, rather than fall back. Summaries
+are cached in optional v2 <code>summary_cache</code> metadata for the listed holds.
+Each pass validates all comment identities, edit times, authors and editors
+with bounded, paginated metadata reads; unchanged bodies are not downloaded
+again. New comments, deletions and edits invalidate the cached summary,
+including edits by someone other than the bot. Metadata still costs API
+reads; a cache miss additionally reads bodies within the same existing pass
+bounds, reserving room for both reads and hold publication. This adds no
+option or mutation authority; it remains off unless <code>holds.needsYou</code> is set.
+Summaries add detail to asks but don't create them, so they do not make the list incomplete. A review
+wait asks its step's reason; a proposal its title, recommending the first
+line of its <code>why</code>; a digest entry what its group asks, recommending its
+reason, concern or drafted reply. Every text is its first line, cut to 500
+characters.</p>
+<p><code>action</code> says what to act on and <code>source_ref</code> where the ask was read, each
+<code>{"type", "repository", "number"}</code> with <code>comment</code> and <code>head</code> where they
+apply: <code>issue</code>, <code>pull_request</code>, <code>approve_pull_request</code>,
+<code>review_pull_request</code>, <code>reply_pull_request</code>, <code>close_pull_request</code> or
+<code>operator_action</code> for an action, and <code>hold</code>, <code>pull_request</code> or <code>comment</code> for
+a source. They are data: the pass makes each from validated parts, and
+<code>target</code> is the address it makes from <code>action</code>, never a link read from a
+comment. <code>head</code> is the full head commit an approval or review is at: the
+head stage 2 read, or the head the digest assessed, else null. <code>priority</code> is
+the hold's board Priority; the other sources' asks have none, unless joined
+with a hold. <code>waiting_since</code> is a hold's <code>since</code>; for a review wait, when the
+list first had it at that head (a new head starts it again); for a proposal
+or a digest entry, its comment's time. Items are sorted by Priority in the
+board's option order (one the board does not list after, none last; where
+the pass did not read the board, the order the published list had), then
+the longest waiting, then <code>key</code>. There is no 100-decision cap. <code>identities</code> is
+the ranked lightweight inventory, each entry with <code>key</code>, <code>item</code>,
+<code>detail_key</code>, <code>source</code>, <code>kind</code>, <code>priority</code>, <code>waiting_since</code>, <code>carried</code>, <code>epic</code> and
+<code>topEpic</code>. It is published compact, leaving out what is derivable or default:
+<code>key</code> where it is <code>item</code> in lower case, <code>detail_key</code> where it is <code>key</code>, <code>topEpic</code>
+where it is <code>epic</code>, <code>priority</code> where there is none (null) and <code>carried</code> where false.
+The pass reads back the compact and the earlier full form alike. The control app's
+<code>src/github/holds.ts</code> does not read <code>identities</code> yet.
+<code>count</code> is the number of decisions; normally it is the inventory's length.
+<code>items</code> is the detailed projection joined by
+identity <code>detail_key</code> to item <code>key</code>, and may be shorter. Grouped PR cards retain
+an identity and independent epic context for every member.
+Consumers must render identities even when no detail record fits. <code>omitted</code>
+is normally zero; where even the compact inventory cannot fit, it counts the
+lowest ranked identities left out of publication and <code>complete</code> is false. <code>count</code>
+remains every decision, so <code>count = identities.length + omitted</code>. <code>details_omitted</code>
+counts decisions without a detail card, including any omitted identities.</p>
+<p>Each identity and detailed item has <code>epic</code> (nearest live epic, including the
+item itself if live) and <code>topEpic</code> (highest live ancestor), resolved through
+native sub-issue parents across repositories. <code>none</code> means no live epic;
+<code>unknown</code> means the chain could not be read whole, was cyclic, or a PR had
+multiple closing issues with no unique parent. A PR uses its closing issue's
+chain. <code>epics</code> maps live epic identities to <code>active</code>, <code>activeWhy</code> and
+<code>complete</code>. Activity reasons are <code>focus</code> (this epic is <code>epics.focus</code>),
+<code>recent-run</code> (a descendant's dispatched run started or completed within 48
+hours), <code>open-pr</code> (a descendant has an open closing PR), and
+<code>operator-comment</code> (the operator commented on this epic or a descendant in
+the last seven days). Windows include their boundary and exclude future
+timestamps. Completed runs use GitHub's <code>updated_at</code> completion clock.</p>
+<p>Context reads share the existing pass request/time budget, reserving publication
+requests. Lightweight state, labels and upward parent/closing-issue reads run
+first, before summaries and downward activity expansion. They batch at most
+100 distinct identities per request, breadth-first across repositories, and
+deduplicate parents across all identities, including carried decisions and
+members whose detail card was evicted. A missing node, incomplete labels or
+closing-issue connection, ambiguous PR parent or cycle is <code>unknown</code>, never
+<code>none</code>. A complete chain without a live epic proves <code>none</code>; no membership is
+inferred from a percentage target. Epic label provenance checks still apply.
+Only after upward resolution does spare budget expand epic activity.
+Label connections are capped at 100 and PR closing issues at two (only zero
+or one gives an unambiguous chain).
+Each issue activity context reads at most 100 children and the latest 100
+comments; incomplete connections and unread descendants make epic activity
+<code>complete: false</code>, not proof of inactivity. All live epics already found by the
+pass remain listed even when their context is unread. This adds no option or
+mutation authority and remains off behind existing <code>holds.needsYou</code>; callers
+already publishing the inbox need no setting change.</p>
+<h2 id="epic-activity-comment-memo">Epic activity comment memo<a class="headerlink" href="#epic-activity-comment-memo" title="Permanent link">&para;</a></h2>
+<p><code>holds.memoEpicActivity</code> saves work in the optional needs-you epic activity
+walk. With trusted private state, the pass batches current issue reads and
+reuses the saved operator comment dates and dispatch run IDs only when the
+issue ID, <code>updatedAt</code>, and comment count still match. It reads full comments
+on a miss or incomplete read. It never saves comment bodies in this memo.</p>
+<p>An update in the same second can leave <code>updatedAt</code> unchanged, so recent or
+clock-skewed versions are not reused. A full read is due again after four
+hours even if GitHub still reports the same version. Epic membership,
+open PR counts, run status, and the activity time windows are evaluated in
+the current pass. Scheduling and pre-dispatch reads do not use this memo.
+Use the <a href="../conditional-responses/#persisting-conditional-responses">trusted response cache</a>
+to carry it across passes; a public state export cannot warm it. Upgrading
+or enabling the memo does not reset saved scheduling waits.</p>
+<h2 id="approval-evidence-optional-v2-extension">Approval evidence (optional v2 extension)<a class="headerlink" href="#approval-evidence-optional-v2-extension" title="Permanent link">&para;</a></h2>
+<p>With <code>holds.approvalEvidence</code> (off unless set; needs <code>holds.needsYou</code>, GitHub
+only), the list also has <code>approval_evidence</code>, so that a compact approval row
+can show its size, CI and review without the app reading the pull request
+itself. The threat it stops is a row that shows green or reviewed for a head
+other than the one approval would apply to: evidence is bound to one head, read
+in this pass, and never inferred from labels or prose.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">"approval_evidence"</span><span class="p">:{</span><span class="nt">"schema"</span><span class="p">:</span><span class="s2">"agent-board/approval-evidence/v1"</span><span class="p">,</span><span class="nt">"observed_at"</span><span class="p">:</span><span class="s2">"2026-11-05T12:00:00Z"</span><span class="p">,</span><span class="nt">"omitted"</span><span class="p">:</span><span class="mi">0</span><span class="p">,</span><span class="nt">"items"</span><span class="p">:{</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nt">"cgwalters-forge/tracker#1261"</span><span class="p">:{</span><span class="nt">"assessed_head"</span><span class="p">:</span><span class="s2">"aaaa…"</span><span class="p">,</span><span class="nt">"diff"</span><span class="p">:{</span><span class="nt">"additions"</span><span class="p">:</span><span class="mi">12</span><span class="p">,</span><span class="nt">"deletions"</span><span class="p">:</span><span class="mi">3</span><span class="p">},</span><span class="nt">"ci"</span><span class="p">:{</span><span class="nt">"state"</span><span class="p">:</span><span class="s2">"green"</span><span class="p">,</span><span class="nt">"complete"</span><span class="p">:</span><span class="kc">true</span><span class="p">},</span><span class="nt">"review"</span><span class="p">:{</span><span class="nt">"verdict"</span><span class="p">:</span><span class="s2">"approved"</span><span class="p">,</span><span class="nt">"at"</span><span class="p">:</span><span class="s2">"2026-11-05T11:00:00Z"</span><span class="p">}}}}</span>
+</code></pre></div>
+<p><code>items</code> is keyed by a <code>reviews</code> row's <code>key</code>. An entry exists only for an
+uncarried, ungrouped <code>approve_pull_request</code> row of stage 2 whose <code>head</code> is the
+entry's <code>assessed_head</code>; a row carried from the published list, read at another
+head, or past the bounds below has none, and none means unknown, never green or
+reviewed. Nothing of it is carried from one pass to the next. Its facts are those
+stage 2 already read of the pull request for its step, at no extra request:
+<code>diff</code> is the pull request's <code>additions</code> and <code>deletions</code>, or <code>"unavailable"</code>.
+<code>ci.state</code> judges every check on the head, as a direct merge does: <code>unknown</code>
+where the checks read are another commit's, else <code>failing</code> if any failed, else
+<code>unknown</code> unless <code>ci.complete</code> (every check page read, of the head commit), else
+<code>pending</code> or <code>green</code>. A head with no checks and none required is <code>green</code>, as a
+direct merge judges it. <code>review</code> is the review job's newest
+verdict on the head (<code>approved</code>, <code>changes_requested</code> or <code>withheld</code>) and when it
+was submitted, only where its run was verified as the review workflow's run for
+the head, else null.</p>
+<p>At most 50 rows (<code>MAX_APPROVAL_EVIDENCE</code>) are described, highest ranked first.
+Over the comment limit, entries are left out after the summary cache and context
+and before any hold or detail card, lowest ranked first; <code>omitted</code> counts both
+kinds, among rows still qualifying after identity revalidation. Retired, carried,
+grouped or moved-head rows neither consume the cap nor add to <code>omitted</code>; freed
+slots are filled from this pass's existing observations, without another read.
+The identity inventory, counts and order are unchanged by it. The schema
+is versioned inside the extension; needs-you stays v2, and readers that do not
+know it, including the control app's current <code>src/github/holds.ts</code>, ignore it.
+<code>observed_at</code> is this pass's clock, and alone neither moves <code>changed_at</code> nor
+forces a write. No request, write, action or permission is added: stage 2's
+existing pull request query now also asks for <code>additions</code> and <code>deletions</code>, and
+the evidence is made for every approve wait but published only with the option.
+The <a href="file:///home/runner/work/_temp/agent-home/work/agent-board/fixtures/approval-evidence-needs-you.json">shared fixture</a> has current,
+non-green, moved-head and evicted rows; a producer test binds and serializes
+those entries into exactly its <code>approval_evidence</code>, and poll tests build the
+evidence itself from pull request reads.</p>
+<h2 id="act-now-optional-v2-extension">Act now (optional v2 extension)<a class="headerlink" href="#act-now-optional-v2-extension" title="Permanent link">&para;</a></h2>
+<p>With <code>holds.actNow</code> (off unless set; needs <code>holds.needsYou</code> and
+<code>holds.approvalEvidence</code>, GitHub only; agent-board#760), the list also has <code>act_now</code>, the shortlist the control app's Act now
+section shows above the rest. The threat it stops is the app showing as the
+operator's to act on what waits on CI, an agent or an upstream author, or
+guessing from prose what one decision unblocks: the pass picks the records
+from its own typed facts, and the app only renders them.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">"act_now"</span><span class="p">:[{</span><span class="nt">"key"</span><span class="p">:</span><span class="s2">"o/t#20"</span><span class="p">,</span><span class="nt">"unblocks"</span><span class="p">:</span><span class="mi">63</span><span class="p">,</span><span class="nt">"priority"</span><span class="p">:</span><span class="s2">"P2"</span><span class="p">,</span><span class="nt">"waiting_since"</span><span class="p">:</span><span class="s2">"2026-11-06T12:00:00Z"</span><span class="p">,</span><span class="nt">"action"</span><span class="p">:{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"issue"</span><span class="p">,</span><span class="nt">"repository"</span><span class="p">:</span><span class="s2">"o/t"</span><span class="p">,</span><span class="nt">"number"</span><span class="p">:</span><span class="mi">20</span><span class="p">}},</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="p">{</span><span class="nt">"key"</span><span class="p">:</span><span class="s2">"o/a#1"</span><span class="p">,</span><span class="nt">"unblocks"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"priority"</span><span class="p">:</span><span class="kc">null</span><span class="p">,</span><span class="nt">"waiting_since"</span><span class="p">:</span><span class="s2">"2026-10-28T08:00:00Z"</span><span class="p">,</span><span class="nt">"action"</span><span class="p">:{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"approve_pull_request"</span><span class="p">,</span><span class="nt">"repository"</span><span class="p">:</span><span class="s2">"o/a"</span><span class="p">,</span><span class="nt">"number"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"head"</span><span class="p">:</span><span class="s2">"aaaa…"</span><span class="p">}}]</span>
+</code></pre></div>
+<p>Each record joins the <code>items</code> card of the same <code>key</code>, which has the question;
+<code>priority</code>, <code>waiting_since</code> and <code>action</code> are that card's, <code>action</code> with the
+full <code>head</code> where an approval or review is bound to one. A card qualifies
+where it is not carried, its kind is neither <code>stalled</code> (the pass is stuck;
+there is no one action) nor <code>digest-waiting</code> (the pull request waits on its
+author), and every <a href="#semantic-operator-requests-optional-v2-extension">request</a>
+it has is of quality <code>decision</code> (fresh and concrete, so not a hold's bare
+reason or a generic question). An approval among them also needs this pass's
+<a href="#approval-evidence-optional-v2-extension">approval evidence</a> for the card,
+with <code>ci.state</code> <code>green</code> and a <code>review</code> verdict: otherwise it may still wait
+on CI, a fix round or the review job, and an approval without evidence (past
+its 50 rows, read at another head, or a digest's) is left out rather than
+guessed at, as is a hold on the operator's approval of a pull request
+(<code>approve pull request REPO#N to merge</code>) that stage 2 did not join to that
+pull request's approval wait. <code>unblocks</code> is how many items wait on the decision, from what the
+pass decided, never from a reason's text: a group's members, the open
+children held under a parent that is not a live epic, the items a
+<a href="../blockers/#blockers">blocker</a> holds by overlap, and 1 otherwise, at most 10,000. Some
+of those may have other holds besides. Records are ranked by <code>unblocks</code>,
+most first, then in the list's order (Priority, then the longest waiting),
+and at most 10 are kept. An empty array means nothing qualifies; absent, the
+option is off. A card left out to fit the comment takes its record along,
+and no other takes its place. The records are at most a few
+kilobytes, and are made again each pass from what it read, never carried.
+They are display and ranking data, not authority: the app re-reads the
+target before any write. The <a href="file:///home/runner/work/_temp/agent-home/work/agent-board/docs/act-now.schema.json">schema</a> describes the
+array, and the <a href="file:///home/runner/work/_temp/agent-home/work/agent-board/fixtures/act-now-needs-you.json">shared fixture</a> is a
+producer test's publication of a list with a 63-child epic, a blocker, a
+question, a green and reviewed approval and the asks it leaves out.</p>
+<h2 id="semantic-operator-requests-optional-v2-extension">Semantic operator requests (optional v2 extension)<a class="headerlink" href="#semantic-operator-requests-optional-v2-extension" title="Permanent link">&para;</a></h2>
+<p><code>needs_you.requests</code> is optional list-level metadata. Each descriptor joins a legacy
+card by <code>key</code>; multiple distinct decisions can describe one combined legacy card.
+New readers identify decisions by <code>identity</code> plus <code>revision</code>, not by card key;
+<code>requests.length</code> counts decisions and <code>count</code> still counts legacy cards. Each
+descriptor includes its own clipped question and recommendation. It adds no fields to the strict v2 <code>Ask</code> record: old consumers,
+including the control app's <code>src/github/holds.ts</code>, can keep reading <code>items</code>, <code>action</code> and
+<code>source_ref</code>. Existing grouping, summary parsing, cache validation and request/time
+caps remain in force. Descriptors derive only from existing reads; the publication
+size cap cuts descriptors with their detail card, preserving inventory identities
+unless the last resort below is needed.
+Optional <code>request_sources</code> retains validated source-specific asks (including digest
+aliases hidden by deduplication), observation clocks and source edit times, so an
+unread source can still carry its own wait. Source records take precedence over
+combined legacy display cards during recovery; a refreshed equivalent review does
+not refresh an unread digest's clock. Grouped records retain their full membership.</p>
+<p>Each descriptor has a canonical <code>identity</code>, independent of source and revision,
+plus <code>forge</code> (including a Forgejo instance's scheme, port and path), <code>target</code> and
+<code>revision</code> (full PR head, summary metadata revision, or proposal
+edit time where known). Live PR and digest approvals at the same head count once;
+different heads do not. Distinct proposal comments stay independent even with
+identical titles. Issue question identities hash whitespace-normalized question
+text before display clipping: typed-action/exact-question equivalence, not fuzzy language matching. Distinct
+questions are not collapsed merely because they share an issue. Pass alarms keep
+their combined card. Priority then oldest-wait ordering remains; a live decision
+supplies the representative when a digest duplicates it.</p>
+<p><code>requested_operator</code> names the configured operator. <code>requester</code> describes the
+known role (pass policy, authenticated bot digest, or authenticated operator-or-bot
+proposal author), without guessing the proposal author's login. <code>ownership_evidence</code>
+explains the existing policy/author check; <code>sources</code> retains equivalent references.
+<code>facts</code> is the hold reason or source question, not an inference from a bot verdict.
+<code>observed_at</code> is the read clock (the last matching decision observation for carried
+data, or null if unknown; repeated unread publications never advance it);
+<code>source_time</code> is the proposal/digest edit time when known. Null revision or source
+time means unknown: publication time and wait age do not prove target freshness.</p>
+<p><code>quality</code> is <code>decision</code>, <code>missing-concrete-decision</code>, <code>unknown-request</code>, or
+<code>unverified-carried</code>. Generic asks stay visible as diagnostics, not silently
+discarded or marked complete. This is not a general-language question validator.
+A <code>needs-human</code> hold with a bot <strong>done</strong> verdict stays pending until its underlying
+label/Why/policy changes; a verdict is not human acceptance. Reruns, in-flight work,
+design/bot parking, and waits the poll already acts on remain machine work, not new
+human cards. Unknown/unread sources retain the existing completeness indicators.</p>
+<p><code>actions</code> and <code>resolution</code> describe next steps, not write authority. Fresh head-bound
+PR reviews and scoped <code>action check</code> proposals use existing backend paths.
+Promotion, merge/enqueue, reply and close are explicitly unavailable here with
+reasons: promotion writes are not implemented, the poll alone revalidates merge
+policy, and publication has no checked reply/close endpoint or acknowledgement
+protocol. Manual source inspection is still possible. Approval only releases its
+approval wait, not checks or merge policy. The concrete threat avoided is treating
+stale digest/bot prose or a done verdict as operator authorization for a changed
+head or an unresolved human hold. No option, endpoint, credential or write is added.</p>
+<p>Caller/control app compatibility: publication stays off by default behind existing
+<code>holds.needsYou</code>; deployments already using it need no config change. The control app can
+adopt descriptors independently, must retain legacy rendering when absent, show
+quality diagnostics, and re-read targets before acting. No caller option is added.
+Replay tests cover generic holds, digest/live equivalence, distinct proposal
+comments, changed heads and answered waits. Authorized live
+<code>cgwalters-forge/bot-ops</code> data was inaccessible (HTTP 404) during implementation;
+acceptance uses existing synthetic/redacted offline fixtures, not a saved live
+publication or authenticated control app rendering. Live parity checks, including the</p>
+<h1 id="621-done-verdict-held-for-human-pattern-remain-unverified">621 done-verdict-held-for-human pattern, remain unverified.<a class="headerlink" href="#621-done-verdict-held-for-human-pattern-remain-unverified" title="Permanent link">&para;</a></h1>
+<h2 id="decisions-and-review-draft-inbox-sources">Decisions and review-draft inbox sources<a class="headerlink" href="#decisions-and-review-draft-inbox-sources" title="Permanent link">&para;</a></h2>
+<p>With <code>holds.needsYou</code>, the existing top-level <code>decisions: {repository, issue}</code>
+also supplies outstanding <code>### D&lt;n&gt;</code> entries before <code>## Done</code>. The document
+must be open, authored and last edited by the configured operator or bot.
+Fenced examples do not count; duplicate IDs, malformed headings and unclosed
+fences leave the source unread. Checked answers stay pending until the entry
+moves to Done. At most 50 entries are published; a longer document is partial.
+Its issue's edit clock is <code>source_time</code>, not the creation time of every entry.
+Document keys include the stable decision ID, so two entries on one issue
+remain distinct. No resolution or answer-application mechanism is added.</p>
+<p><code>holds.drafts: "OWNER/REPO"</code> optionally adds open <code>review-draft</code> issues from
+that repository. The concrete threat this scope control stops is collecting
+unrelated draft threads as requests for this operator; it gives no send
+authority. It requires <code>holds.needsYou</code> and supports GitHub only. One listing
+of at most 100 issues is read, oldest first, with at most 10 threads read
+within the pass's existing request/time reserve. A full listing page or a
+skipped/failed thread is partial. Draft selection, author/editor checks and
+parsing reuse the review-send path. Closed/unlabelled issues and threads with
+a send claim supply no new ask. A draft's PR head is quoted as source data,
+not represented as a freshly validated PR head or permission to send it.</p>
+<p>The optional <code>decisions</code> and <code>drafts</code> source statuses use the same complete,
+partial, unread and carry-forward contracts as the other sources; absent
+configuration omits these statuses. No collector runs without <code>holds.needsYou</code>.</p>
+<p><code>counts: {decisions, groups, members}</code> gives canonical known totals of the
+asks read or carried this pass, before fitting: distinct semantic requests,
+grouped requests, and their represented membership (an ungrouped request
+contributes one member). These totals are not a census of unread sources and
+do not imply completeness; fitting never changes them. <code>omitted_sources</code>
+splits <code>omitted</code>, the identities fitting left out, by each one's <code>source</code>,
+and is absent when nothing is left out.</p>
+<p><code>context</code> is the non-actionable status beside the asks, from what the pass
+already read; nothing is read again for it. It has WIP and <code>items</code>, each with
+a <code>source</code>, <code>item</code>, <code>kind</code>, clipped <code>reason</code>, <code>url</code>, <code>since</code> (when it began,
+where known) and <code>observed_at</code>, in source order:</p>
+<ul>
+<li><code>hold</code>: at most 20 holds that do not wait on the operator, <code>kind</code> the
+  hold's. Carried holds retain their previous observation time, or null if
+  unknown.</li>
+<li><code>step</code>: at most 10 of stage 2's controller decisions on followed pull
+  requests that no person takes, <code>kind</code> <code>moving</code>, <code>waiting</code>, <code>held</code> or
+  <code>unreviewed</code> and <code>reason</code> the step's action and reason; one only a person
+  takes is a review ask instead.</li>
+<li><code>run</code>: at most 10 of the caller's runs that failed in the last day (with
+  <code>reruns</code> or <code>starts</code>), <code>kind</code> their conclusion, <code>reason</code> their title and
+  <code>url</code> made from their repository and id.</li>
+</ul>
+<p><code>limits</code> lists, by pool name, each pool of the usage snapshot that holds new
+runs, with its reason, used and limit percentages, reset, next dispatch and
+observation time, and, under <code>budget</code>, the weekly budget and trailing spend
+where a budget hold holds. <code>context.sources</code> says whether stage 2's steps,
+the failed-run listing and the usage snapshot were read this pass
+(<code>complete</code>, <code>partial</code>, <code>unread</code>, <code>off</code>): an unread one lists nothing, which
+says nothing of what it would have. Its own <code>omitted</code> counts facts left out,
+not decisions; context never changes actionable counts. Context is cut,
+runs first and holds last, before actionable cards when fitting the private
+comment. The context's facts, observation clocks and the limits' readings
+alone do not change <code>changed_at</code> or force a write, or a step's checks would
+write every pass; a source read or unread, or a pool that starts or stops
+holding, does, and hourly confirmation still refreshes the rest.</p>
+<p><code>fixtures/needs-you-real-2026-11-03.json</code> is the control app's redacted copy of the
+real 3 November publication and holds, spend removed. <code>real_publication_replay</code>
+replays it: Priority/age order, canonical counts, fitting, an unchanged pass
+that keeps <code>changed_at</code> while <code>validated_at</code> advances, and one source read and
+then failing, its ask carried. The saved publication was itself partial and
+truncated, so this does not validate a complete live inbox or frontend
+rendering. There is no per-source age field beyond each request source's
+<code>observed_at</code> and the context facts' own clocks.</p>
+<p>For #668, the private <code>bot-ops</code> comments endpoint again returned HTTP 404;
+the 4 November snapshot and complete historical state/label/parent responses
+were not accessible. The 3 November fixture above has no complete parent
+evidence and cannot establish an epic-unknown percentage.
+<code>fixtures/needs-you-approval-fit-174.json</code> is derived, not recorded: the
+published snapshot of a public, synthetic board shaped like tracker#976's
+inbox, 174 decisions with mixed Priorities, two groups, large holds and
+descriptors, and a <code>pr.operatorPaths</code> approval ranked last. The test
+<code>approvals_survive_fitting_the_174_decision_board</code> builds it from stage 2's
+waits, fits it past the cap and checks that every approval keeps its card,
+head, descriptor and source record, that the totals stay, and that the same
+board next pass writes nothing. The control app can replay the fixture with its parser;
+this repository does not run the control app's parser.
+<code>fixtures/needs-you-chains-sanitized.json</code> is an explicitly representative
+model, not a historical API recording. It asserts the reported
+<code>composefs-rs#33</code> → <code>tracker#160</code> assignment and synthetic cross-repository
+and proven-none cases. Its complete modeled parent evidence and the full-pass
+transport regression require fewer than 5% unknown (currently zero); missing
+evidence must instead become unknown. This is not proof of the percentage on
+the real 214-identity inbox. Deployment acceptance still requires a complete
+authenticated historical replay and comparison after updating tracker's
+<code>.github/workflows/poll.yml</code> <code>env.AGENT_BOARD_REV</code> to the reviewed commit.</p>
+<p>Caller follow-up is in <code>cgwalters-forge/tracker</code>, not this repository:
+<code>.github/pass.json</code> needs <code>decisions = {"repository":
+"cgwalters-forge/operator", "issue": 1}</code> (already present only in the
+separate poll config), and <code>holds.drafts = "cgwalters-forge/tracker"</code>;
+keep <code>holds.needsYou = true</code>. Its <code>.github/workflows/poll.yml</code>
+<code>env.AGENT_BOARD_REV</code> must advance to the reviewed commit containing this
+change, not a moving branch. A producer merge alone is not deployment or
+acceptance; compare the private publication with the control app's authenticated
+rendering after that caller change.</p>
+<p><code>sources</code> says how much of each source the pass read: <code>complete</code>;
+<code>partial</code>, read but not whole: an issue it could not read (an <code>unreadable</code>
+hold), in stage 4 a candidate it did not consider (the WIP limit, pools or
+the time bound stopped it partway, or the consideration failed), a followed
+repository outside the pass's envelope or not read, a labelled issue past
+the bound or not read, the proposals' listing left unread for the request
+or time bound, or a proposal or digest entry it did not accept, any
+of which may wait on the operator; <code>unread</code>, where it was not read at all
+(<code>live_epics</code> or <code>candidates</code> null, stage 2 failed, the proposals' listing
+failed, or no maintain day is known); or <code>off</code> (stage 3 without <code>epics</code>,
+stage 2 without <code>follow</code>, no <code>holds.proposals</code>, no <code>maintain</code>). Where a
+source is <code>unread</code>, the asks it published before are kept, and where it is
+<code>partial</code>, those of the repositories and issues it did not read; each has
+<code>"carried": true</code>, and is listed again only while well formed. Each pass also
+revalidates carried identities against current state and labels: closed or merged
+targets are dropped, as are label-backed <code>needs-human</code> waits whose label was cleared and
+operator-action proposals whose configured proposal label was cleared. Other
+hold causes still depend on their source's full read. Review identities record
+<code>label_backed</code> before grouping: an unlabelled policy refusal (or an older identity
+without that evidence) needs a full review-source decision, not just a cleared label.
+State/labels alone cannot
+prove, for example, that a board question has been answered. A missing, failed,
+truncated or budget-skipped check keeps the identity and its source records as
+unverified carry data, leaves the list incomplete, and retries next pass; it never
+refreshes stale carry data as current. Detail cards,
+group membership and source carry records are pruned with the inventory. If a group's
+representative is removed, its semantic request follows the surviving representative
+without carrying over facts or authority bound to the removed PR's head.
+No part of a published list is carried, including its <code>waiting_since</code>, questions or
+<code>changed_at</code>, unless GitHub says the bot both wrote and last edited its
+comment (one GraphQL read): anyone with write access may edit it. Stage 4's
+holds are carried as above.</p>
+<p>Before publication, the lightweight batch revalidates the carried targets'
+state and labels, ahead of optional summary/activity reads and within the
+existing request/time and publication reserves. Closed/merged targets retire;
+<code>needs-human</code> item/epic holds retire on proven label removal, approval holds
+on removal of <code>needs-operator-approval</code>, and review drafts on removal of
+<code>review-draft</code>. Other poll stops, proposals, digests and policy holds are not
+cleared merely because they lack <code>needs-human</code>: only their own source/policy
+read or a closed target can prove retirement. A newly reread digest or comment
+cannot resurrect an ask on a target proven closed in the same pass.
+Cards, group representatives,
+source evidence, inventory and counts are rebuilt together. This adds no
+control or write authority, and stays off unless <code>holds.needsYou</code> is set.</p>
+<p>An unchecked carried hold is never a fresh decision. <code>carried</code> remains true
+even on a hold projected from the previous snapshot. Optional list-level
+<code>carry_validation</code>, keyed by target identity, records <code>status</code> as
+<code>state-labels-checked</code> or <code>unknown</code> and <code>checked_at</code>, the last successful cheap
+check's clock (null if unknown). A failed, truncated or budget-skipped check
+keeps the old clock and decision evidence, marks the list incomplete, and
+does not imply resolution. Consumers must show unknown/stale evidence and
+age it from <code>checked_at</code> and the decision's separate <code>observed_at</code>, not the
+new publication clock. A successful state/label check does not refresh an
+old policy decision, summary or head-bound approval: its carried quality and
+decision observation time remain unchanged. Detail fitting can omit the check
+along with its inventory identity; absence means unknown, not fresh.</p>
+<p><code>complete</code> is true only where each source is
+<code>complete</code> or <code>off</code> and none was omitted, so an empty list is "nothing
+waits" only then. A pass whose stage 3 or 4 failed publishes nothing, as
+above. A read that fails is a <code>needs-you … error: …</code> line, not a failure:
+the list says it. These reads leave the hold snapshot's own requests, and
+stop where the pass's request or time bound would not.
+<code>validated_at</code> is the clock of the pass that last wrote the list, and
+<code>changed_at</code> that of the pass that last changed it (<code>validated_at</code> and
+<code>summaries</code> aside), carried over while it stays the same. An unchanged list is written again,
+with the snapshot's <code>at</code>, once the published <code>validated_at</code> is an hour old,
+so a reader treats a list whose <code>validated_at</code> is older than that and a pass
+interval as unknown, not as current. So does a reader that finds no
+<code>needs_you</code> where it is on, as after a pass whose stages failed.</p>
+<p>The JSON is compact, one entry a line. A snapshot of up to 60,000 characters
+(under GitHub's 65,536 for a comment) is that comment as it is. A longer one
+(agent-board#774) is gzipped and its standard base64 cut into pieces of
+59,000 characters, across at most 4 comments: the first, found by its usual
+first line, says <code>{"schema": "agent-board/holds-parts/v1", "at": T,
+"encoding": "gzip+base64", "parts": N}</code> in its <code>json</code> block and has the
+first piece in a <code>text</code> block; each other has the first line
+<code>&lt;!-- agent-board-holds part v1 --&gt;</code>, <code>{"schema":
+"agent-board/holds-parts/v1", "at": T, "part": I}</code> and its piece. A reader
+joins the pieces in order, decodes them and inflates at most 8,000,000
+bytes, the plain comment the snapshot would be, whose <code>at</code> must be T. The
+pass writes the new parts last to first, to the bot's part comments that the
+published header does not use, or new comments, and then the first comment
+last. A failed write leaves the published snapshot whole, clocks and all.
+A reader that finds a part missing or of another <code>at</code> has no snapshot
+rather than a mix of two. That can happen while a pass writes, or if
+someone edits a comment. Unused parts are left as they are, so the issue
+holds at most 6 part comments. A publication that would add a comment past
+the first 100 is refused before any write. The pass reads only the first page of 100 comments on
+the holds issue, as the control app does, and past it publishes nothing
+(<code>holds error: …more than 1 pages of comments</code>). Its needs-you list carries
+over only where the bot last edited the first comment and every part used.
+The pass's line adds <code>, compressed across N comments</code>
+where there is more than one; it is still one write step. Forgejo's pass
+publishes one plain comment as before. The snapshot is also capped at
+4 comments, and at 2,000,000 characters plain: past that, the <code>summary_cache</code> goes first, which only costs the
+next pass the bodies' downloads; then item holds that do not wait on the operator are left
+out until it fits, those without a Priority first, then the lowest Priority
+(<code>P3</code> before <code>P0</code>), then the newest (the highest number), and <code>truncated</code>
+counts them (otherwise 0). Then the <a href="../pass-view/#pass-view">pass view</a> is cut down, and
+last left out. The holds a <a href="../stall-alarms/#stall-alarms">stall alarm</a> watches
+are left out only after the rest, then the alarms, each together with its
+hold, and the alarms on the holds issue last. The operator's holds and the holds of every new
+run are kept ahead of the needs-you list's detail cards. The lowest ranked detail
+records are then left out and counted in <code>details_omitted</code>, each card with its
+descriptors and source records. Actionable approvals go last
+(agent-board#722): a card whose own descriptor offers a supported
+<code>review-at-head</code> at the card's full head is left out only once no other card
+is left, lowest ranked first. Only that descriptor marks it, never a path or
+kind, so a card without one, or carried, ranks and goes as any other. The
+cards left keep their Priority, then age, order. Where approvals alone do
+not fit, the highest ranked keep their cards and the rest are counted in
+<code>details_omitted</code> as any card; an approval without its card is no action.
+The identities, kinds, priorities and epic context of the decisions whose
+cards were left out remain published and can be carried when their source
+is unread on a later pass. A fresh review wait whose card was left out keeps
+the age its identity published, as its head was not published: otherwise
+each pass would restart it and so change the list. It keeps that age even if
+its head moves while it has no card. Detail eviction alone does not make the
+inventory incomplete, and the compact inventory keeps a few hundred
+decisions within the cap. Each card costs about 3,000 characters with its
+descriptor and source record, about 1,000 of them the descriptor's fixed
+action reasons and resolution text, so that few cards fit beside a large
+inventory and many operator holds. Sharing that text between descriptors
+would need a new contract with the control app, so it is not done here.
+Should the inventory and protected holds still not
+fit once every detail card is gone, a last resort leaves out, in order, the
+source carry records no card is left for, then the lowest ranked identities,
+counted in <code>needs_you.omitted</code> (<code>count</code> stays every decision), each batch
+followed by the <code>epics</code> entries no kept identity names, then the protected holds in the order
+above, each with its alarms, counted in <code>truncated</code>; <code>complete</code> is then false.
+Last, oversized optional lease and accounting metadata is left out (unknown).
+Size never keeps the snapshot from being published, and never fails the pass.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["content.code.copy","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      
+    
+  </body>
+</html>

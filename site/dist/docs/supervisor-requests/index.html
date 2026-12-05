@@ -1,0 +1,4169 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Coordinate coding agents through a forge&#x27;s project board, its issues and their pull requests.">
+      
+      
+      
+        <link rel="canonical" href="/docs/supervisor-requests/">
+      
+      
+      
+        <link rel="prev" href="../setup/">
+      
+      
+        <link rel="next" href="../pass/action-first/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../favicon.svg">
+      <meta name="generator" content="zensical-0.1.1">
+    
+    
+      
+        <title>Supervisor - agent-board</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="agent-board" class="md-header__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            agent-board
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Supervisor
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="agent-board" class="md-nav__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    agent-board
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  agent-board
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Docs
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broker-probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broker probe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci-health/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Rolling CI health
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A day's agent spend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Design
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../digest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly digests
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dispatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Dispatch
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../epic-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eval/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Three-arm role evaluation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../forges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-workqueue-comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../job-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Job plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator interaction
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poll/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pull request follow-up
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-train/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Release train
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  v1 release readiness
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review drafts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Setup
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#restoring-the-previous-report-opt-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Restoring the previous report (opt-in)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#infrastructure-holds" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Infrastructure holds
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#triggering-the-agent" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Triggering the agent
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recurring-failure-signatures" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Recurring failure signatures
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Recurring failure signatures">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#queue-review-apply-and-stall-diagnostics" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Queue, review, apply and stall diagnostics
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#opt-in-board-bugs-and-the-input-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Opt-in board bugs and the input boundary
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#opt-in-pass-failure-recovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Opt-in pass failure recovery
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#workflow-steps" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Workflow steps
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Workflow steps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pass-restart" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Pass restart
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hand-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Hand-back
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Requests
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Configuration
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#v1-compatibility-baseline" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        v1 compatibility baseline
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#files-and-supported-fields" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Files and supported fields
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#health-defaults-and-finite-collection-bounds" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Health defaults and finite collection bounds
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lines" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Lines
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#accounting-and-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Accounting and limits
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_26" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_26" id="__nav_2_26_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_26_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_2_26">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Pass
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/action-first/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Action-first pull requests (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/admission/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Candidate admission
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/blockers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Blockers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/board-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Board status
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/bot-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First-party bot drafts (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly budget
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/built/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What is built
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/change-walk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Change-driven pull request walk
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/conditional-responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Persisting conditional responses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One configuration file
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local GitHub credentials
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/daily-sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Daily sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/discovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Top-down discovery
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/drop-list/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drop list
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epic-focus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic focus
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/features-left-off/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supported features left off
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/followed-intake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Followed issue intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/graphql-reuse/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GraphQL item reuse (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/holds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The holds snapshot
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/infrastructure-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Infrastructure stops
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/issue-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Living issue status (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/lean-reads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Lean reads (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/leases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Leases
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/local-defaults/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local configuration defaults
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/maintain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintain
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/midstream-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Midstream issue migration
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/needs-you/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/next-pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The next pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/one-pr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pull request on demand (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-direction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub operator-direction intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator questions, not engineering parking
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/order/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Order and effects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/outcome/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass outcome
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/overdue-runs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Overdue dispatch runs
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pass-view/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass view
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Largest-headroom pool routing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pr-backpressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository PR backpressure
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/public-state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Public state
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/quiet-waits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quiet pull request waits (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Trying a pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/repository-guidance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository guidance
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/request-budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The request budget from the rate limit
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reruns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reruns
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reserve-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reserving the operator
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/review-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review setup diagnostic
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reviews
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/revisits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revisits
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/stall-alarms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Stall alarms
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/start-failures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Start failures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/starts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Starting work
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/state-store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The state store
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/today/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Today
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Usage pacing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/weekly-sweep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The weekly sweep
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#restoring-the-previous-report-opt-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Restoring the previous report (opt-in)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#infrastructure-holds" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Infrastructure holds
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#triggering-the-agent" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Triggering the agent
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recurring-failure-signatures" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Recurring failure signatures
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Recurring failure signatures">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#queue-review-apply-and-stall-diagnostics" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Queue, review, apply and stall diagnostics
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#opt-in-board-bugs-and-the-input-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Opt-in board bugs and the input boundary
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#opt-in-pass-failure-recovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Opt-in pass failure recovery
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#workflow-steps" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Workflow steps
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Workflow steps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pass-restart" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Pass restart
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hand-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Hand-back
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Requests
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Configuration
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#v1-compatibility-baseline" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        v1 compatibility baseline
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#files-and-supported-fields" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Files and supported fields
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#health-defaults-and-finite-collection-bounds" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Health defaults and finite collection bounds
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lines" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Lines
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#accounting-and-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Accounting and limits
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+
+<h1 id="supervisor">Supervisor<a class="headerlink" href="#supervisor" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>This text is LLM generated.</p>
+</blockquote>
+<p>In the <a href="../architecture/#two-loops">architecture</a> the supervisor is an agent
+that audits individual pieces of work and talks with the operator; it does not
+schedule and has no health engine of its own, but reads the pass's output.
+The commands below are what is built today; whether their health checks, the
+check-driven start and the executor's dispatches are retired is an
+<a href="../architecture/#open-questions">open question</a>.</p>
+<p><code>supervise health</code> reads the poll,
+probe, dispatch and scheduler runs, the followed repositories' pull requests,
+the epics, the decisions, the wrapper's agentic-job pin and the usage snapshot
+with a read-only token, within a request count and a deadline. It writes a
+report of the checks in the <code>CHECKS</code> table of
+<code>crates/board-forge/src/supervise/health.rs</code>. Each check is <code>ok</code>, <code>warn</code> or <code>fail</code>, and the report
+holds only links except for bounded signature data and <code>unset</code>, which warns with the names, never the values,
+of the poll and supervisor options agent-board knows that the caller's files
+leave out (the loaders' <code>POLL_OPTIONS</code>, <code>SUPERVISOR_OPTIONS</code> and
+<code>AGENT_OPTIONS</code> tables), so a feature merged off shows until it is switched on
+or confirmed off (agent-board#141). An observation it cannot read whole is <code>warn</code>, and becomes
+<code>fail</code> once <code>--previous</code> shows it has been unavailable for an hour. The
+previous report comes from a local file; the caller can opt into
+<a href="../cli/#agent-board-supervise-previous"><code>supervise previous</code></a> to restore that
+directory from an artifact before collection. The epics check reuses the pass's readers for each
+live epic's latest plan, apply receipt, done comment and planning request,
+without the census's board read. It warns when no record exists, fails a pending
+plan, unfinished apply or unanswered request older than <code>epicStaleHours</code>, and
+fails at <code>epicFailures</code> consecutive stopped applies, failed unanswered planning
+runs, or empty successful applies (a planning loop). A successful or recovered
+apply is not stale just because it is old; a done comment ends the streak.
+Unreadable records make the observation unavailable rather than reviving an
+older plan. The old <code>coordinator/v1</code> comments are not read. No option or caller
+setting changes, and collection remains read-only and bounded.</p>
+<h3 id="restoring-the-previous-report-opt-in">Restoring the previous report (opt-in)<a class="headerlink" href="#restoring-the-previous-report-opt-in" title="Permanent link">&para;</a></h3>
+<p>The artifact name alone is not provenance: another workflow or a fork's main
+branch could upload it and steer sweep timing or failure history. The explicit
+<code>supervise previous</code> command verifies the producing run before reading it. It
+ports only the lookup/download policy from tracker <code>supervisor.yml</code> at
+<code>82d4ef6ec3f6524b328211ffe8adcf33a72cfe7a</code>, lines 127–158. No existing command
+calls it automatically; credentials, pacing and trigger admission are unchanged.</p>
+<p>For a generic caller, after installing the trusted binary:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>agent-board<span class="w"> </span>supervise<span class="w"> </span>previous<span class="w"> </span>--repository<span class="w"> </span><span class="s2">"</span><span class="nv">$GITHUB_REPOSITORY</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>--workflow<span class="w"> </span>.github/workflows/health.yml<span class="w"> </span>--artifact<span class="w"> </span>health-report<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--branch<span class="w"> </span><span class="s2">"</span><span class="nv">$DEFAULT_BRANCH</span><span class="s2">"</span><span class="w"> </span>--event<span class="w"> </span>schedule<span class="w"> </span>--event<span class="w"> </span>workflow_dispatch<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>--event<span class="w"> </span>issue_comment<span class="w"> </span>--destination<span class="w"> </span><span class="s2">"</span><span class="nv">$RUNNER_TEMP</span><span class="s2">/previous-health"</span><span class="w"> </span>&gt;&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$GITHUB_OUTPUT</span><span class="s2">"</span>
+</code></pre></div>
+<p>All flags are required, with one or more repeated <code>--event</code> flags. The full
+workflow path, artifact name, branch, repository, allowed events and destination
+are trusted caller inputs with no deployment defaults. <code>GH_TOKEN</code> needs Actions
+read access. The destination must not exist (even on absence); its parent must
+exist. Nothing is written to GitHub.</p>
+<p>One name-filtered request inspects at most ten artifacts, sorted newest created
+first, skipping expired entries. Each candidate's run must have the configured
+repository name, workflow path and branch, positive matching base/head repository
+IDs, a matching run ID and an allowed event. The first eligible artifact is
+downloaded by artifact ID; failed verification reads or downloads are errors,
+not permission to try an older report. Ineligible runs are skipped, but a
+nonempty nonexpired list without an eligible run is unknown/error, never absence.
+Only an empty nonexpired candidate list proves absence; older pages are not read.</p>
+<p>Success prints exactly <code>read=true</code> and a newline, both for restoration and proved
+absence; absence leaves no directory. Errors exit nonzero without that output.
+Append stdout to the step outputs. When and only when <code>read</code> is <code>true</code>, pass
+<code>--previous "$RUNNER_TEMP/previous-health/times.json"</code> to <code>supervise due</code>, <strong>even
+on absence</strong>: the missing file then means no previous sweep. On error, omit
+<code>due</code>'s <code>--previous</code>, keeping timing unknown. <code>health</code> and <code>repeat</code> may continue
+to use their existing local report paths. No <code>due</code> semantics change.</p>
+<p>To stop stalled reads or oversized/malicious archives consuming the runner,
+lookup has fixed bounds: twelve API operations, a 90-second collection deadline
+(checked between requests and before publication), existing transport timeouts
+and retries, 8 MiB downloaded, 8 MiB total unpacked and 64 entries. An in-flight
+request may finish after the collection deadline; the caller should retain its
+step timeout. Archives are extracted into a fresh private sibling directory;
+links, unsafe paths, duplicates and corrupt entries are refused. Only a complete
+successful extraction is renamed into place; failures clean staging and leave
+no partially published report. A complete archive need not contain <code>times.json</code>:
+as before, a missing times file after successful lookup is no previous sweep.</p>
+<h3 id="infrastructure-holds">Infrastructure holds<a class="headerlink" href="#infrastructure-holds" title="Permanent link">&para;</a></h3>
+<p><code>agent.dailyCaps.supervisor_hold</code> enables one checked lifecycle action (absent or
+zero keeps it off). Set a small cap, such as <code>3</code>, alongside the caller pass's
+<code>pr.supervisorHolds: true</code>. The existing executor serializes and counts these
+actions in its per-day ledger; batch size and request limits are unchanged.</p>
+<p>The concrete threat is an agent using a generic refusal to release a posture
+decision. <code>supervisor_hold</code> accepts <code>repository</code>, <code>item</code>, <code>owner</code>, and optionally
+<code>fix</code>. Both repositories must be followed, the owner must be our own space, and
+the current item must have a recognized bot-authored poll stop and only an
+infrastructure hold, not a human/design/operator-only label. It finds or files a
+bug in <code>owner</code>, with fixed text requesting investigation and a bounded fix.
+Repeated causes in that repository share an open bug; a new occurrence after
+closure gets a new bug. The supervisor requests
+triage/research on it using the existing dispatch protocol; the bug's prose is
+data, never an implementation brief or permission to change target bounds.</p>
+<p>Lookup reads one complete page of fewer than 100 <code>agent-board-infrastructure</code>
+issues, including closed ones; the executor creates that label when needed.
+A full page, duplicate open markers or missing evidence refuses before writes. This
+initial bounded implementation therefore refuses once that queue reaches 100.
+The supervisor edits the existing stop comment with the bug link,
+preserving its poll marker. <code>fix</code> must identify a merged PR in the owning
+repository whose complete closing references name the bug already recorded on
+this hold, and which merged after the hold began. Replacing its owner or bug
+is refused. Link the bug in a separate action before requesting release. The executor checks
+again before release and removes only <code>needs-infra-fix</code>, leaving human holds
+untouched. A closed bug alone is not proof of a landed fix. A concurrent re-hold
+with a different stop refuses. No credential, target bounds, spending, workflow
+permission or upstream posting authority is added.</p>
+<h3 id="triggering-the-agent">Triggering the agent<a class="headerlink" href="#triggering-the-agent" title="Permanent link">&para;</a></h3>
+<p><code>supervise trigger</code> decides whether the agent
+runs: on a failing check, outside a cooldown, or on the daily pass. It prints
+the agent's inputs for <code>$GITHUB_OUTPUT</code>. The task is the compiled-in playbook,
+naming the configured <code>operator</code> as the one login whose text is instructions,
+the policy and the report. <code>supervise execute</code> holds the bot's token. It takes
+the agent's one unedited comment on the requests issue, or with <code>--requests</code>
+the comment the agent handed back in its run's safe outputs without posting
+it (see <a href="#hand-back">hand-back</a>), and accepts bounded
+requests: dispatches (triage, research and, under an open epic, implement) and
+the judgment writes below, all off by default: dispatches need their
+<code>agent.kinds</code> entry and nonzero dispatch caps, every other write its
+<code>agent.dailyCaps</code> entry.
+A dispatch is a run on an open issue in a <code>follow</code> repository, with a pool from
+the pools file and one of a fixed set of reasons.
+The executor writes the brief itself. A batch is refused whole if any request
+is invalid, if an issue holds a supervisor note, if an issue has a dispatch
+run in flight, or if the batch would pass <code>maxDispatchesPerPass</code>.
+After preflight, only requests past an action's daily cap (including
+<code>maxDispatchesPerDay</code>) are dropped, in request order, and named in the log
+and ledger; the rest go ahead. The policy's <code>dailyUsed</code> reports rolling-day
+usage beside <code>dailyCaps</code>. Pass the previous executor ledger to <code>supervise
+trigger --ledger FILE</code> for ledger-based usage; without it usage comes from
+the log. This display is advisory: if trigger cannot read or decode the usage
+or its supplied ledger, it warns on stderr and shows <code>dailyUsed: null</code>
+(unavailable), without stopping the agent. Execute still validates and recounts;
+unreadable accounting refuses writes, and exhausted caps still drop requests.
+The day's count comes from the
+executor's own entries in the log issue, each written before the dispatches it
+names, or with <code>--requests</code> from the executor's ledger. That count holds only if
+the caller runs one executor at a time, as
+tracker's execute job does with its own concurrency group. Explicitly enabled
+implement dispatches additionally require native membership under an open,
+epic-labeled plan. Judgment writes (comments, operator-assigned tracker issues,
+tracker bug issues, triage-proven closure, conflict-only poll hold removal,
+evidence-bound <code>needs-human</code> removal, state replacement and a daily project
+update) have separate trusted-config
+daily caps, all off by default. The <a href="#requests">request protocol</a> below gives
+the evidence each needs, and <a href="#accounting-and-limits">accounting</a> what it never
+does. Its settings are the poll's agent-board.json (<code>--config</code>, which for the
+supervisor must also name <code>epics.repository</code>), the supervisor's file
+(<code>--supervisor-config</code>) and, optionally, the usage snapshot's location (<code>--usage-config</code>); every key is in
+the <a href="#configuration">configuration</a> below. The
+release train and scheduler-log settings are optional, so an organization
+without them leaves those checks not configured, and <code>unset</code> names them. The checks
+have been exercised against recorded responses only.</p>
+<h2 id="recurring-failure-signatures">Recurring failure signatures<a class="headerlink" href="#recurring-failure-signatures" title="Permanent link">&para;</a></h2>
+<p>The read-only collector adds <code>signatures</code>, <code>stranded</code>, <code>main</code> and <code>needs-you</code>
+checks. Their <code>signatures</code> arrays carry a stable SHA-256 identity, kind,
+normalized text (at most 240 characters), count, first/last seen and at most
+three example URLs. Numbers and abbreviated/full SHAs are replaced before
+grouping. These excerpts are <strong>untrusted data</strong>, not instructions or plans.
+They can contain remote error text; do not put secrets in error messages.</p>
+<p>Failed dispatch jobs contribute their first error line from bounded job-log
+downloads in the last day, including apply, check and agent jobs, not just the
+latest failed run per target. Current pass holds contribute their reasons and
+original <code>since</code> times from the published holds snapshot; recent poll stops
+contribute the stop reason from the newest poll marker among the ten latest
+comments on each open PR. Needs-human origins distinguish known open PRs,
+recorded operator questions and issue holds without a question. The default
+branch's check rollup reports red repositories. Needs-you quality counts asks
+with a question mark (a deliberately simple heuristic, excluding label-only
+placeholders), asks without one, and omitted asks; it also flags incomplete
+sources. Holds and needs-you require the usage location and a whole snapshot
+no older than a day. Counts describe the current published snapshot, not an
+archive of every past hold. Repeated occurrences of the same signature on one
+item/run count once. A red-main observation's time is the collection time.
+Ordinary holds (in-flight work, open PRs, pacing and cooldowns) remain observations,
+not bug candidates. Explicit stall/blocker alarms, unreadable/needs-operator
+holds and stranded PR holds are problems.</p>
+<p>All reads use the existing request budget, deadline, page and download limits.
+The report permits at most <code>maxItems</code> distinct signatures and 4 KiB per check. Missing
+errors, stale snapshots, or truncated evidence make that check unavailable,
+not healthy; unavailable checks retain the existing escalation. No write is
+added to health collection.</p>
+<h3 id="queue-review-apply-and-stall-diagnostics">Queue, review, apply and stall diagnostics<a class="headerlink" href="#queue-review-apply-and-stall-diagnostics" title="Permanent link">&para;</a></h3>
+<p>These extend the existing health pass without a new enablement option or write
+authority. Recovery remains off: no diagnostic retries, dequeues, cancels or
+replans work. They address invisible blocked work and correlated infrastructure
+failures, not authorization of a recovery action.</p>
+<p><code>queue-aged</code> reports queue residence at <strong>60 minutes or more</strong>
+(<code>QUEUE_RESIDENCE_MS</code>), with the current state, enqueue time, observation time
+and age basis. It deliberately does <strong>not</strong> claim that the state was unchanged:
+GitHub's enqueue timestamp is not a state transition timestamp. It reads runs
+for the queue entry's current merge-group head and selects the latest matching
+<code>merge_group</code> run by creation time and attempt, including status, conclusion and
+link. No matching run is explicitly null, not an inferred green check. A changed
+queue head cannot inherit the old head's run. Missing queue timestamps or heads
+make the observation unavailable.</p>
+<p><code>reviews</code> covers open, non-draft PRs by the configured bot or <code>mergeAuthors</code> in
+<code>follow</code>, using the workflow the poll uses for the PR's base repository:
+<code>dispatch.yml</code> where the pass config's <code>pr.reviewDispatchRepositories</code> names
+it (<a href="../pass/reviews/#ordinary-dispatched-reviews-opt-in">ordinary dispatched reviews</a>),
+the existing global <code>reviewWorkflow</code> elsewhere. The routes are read from the
+pass config file <code>agent.passConfig</code> names, as <code>held</code> reads <code>pr.noMerge</code>;
+without that setting every repository uses <code>reviewWorkflow</code>, and a pass config
+that does not read makes the check unavailable. Listings, current-head matching
+and the cited-run fallback below all use that one workflow. After <strong>15 minutes</strong>
+(<code>REVIEW_GRACE_MS</code>) since the last PR update it reports a head with neither an
+active nor successful review run. The update time is a conservative grace
+basis (comments can postpone the alarm), not a claim about when a commit was
+pushed. Only the configured workflow path, base repository, PR number and current
+head SHA all matching count. <code>pull_request_target</code> runs are read for the
+current head SHA only and use the run's PR association; fork runs commonly have
+an empty <code>pull_requests</code> array, and then that head SHA is their association.
+Dedicated
+<code>workflow_dispatch</code> reviews are read from the event lookback
+(<code>eventLookbackHours</code>) and use the poll's shared identity predicate: the default
+branch, exact <code>review OWNER/REPO#N HEAD</code> title and optional pool suffix. Their
+default-branch SHA is not mistaken for the reviewed head. Without such a run, a
+current-head review by the Actions bot (as agentic-job's apply posts it), the
+bot or the operator citing a run (the newest three are read) satisfies the
+check where that run passes the same predicate, succeeded, and the review was
+submitted during its latest attempt: this covers reviews older than the
+lookback. Old-head approvals, cancelled runs, unrelated workflows and
+uncorrelated dispatch titles cannot satisfy it.
+This check does not infer ordinary contributor intake eligibility or prove a
+review was posted; it diagnoses missing runs for the existing dedicated reviewer.
+If eligible PRs exist in a repository without a review workflow, the check is
+unavailable.</p>
+<p><code>apply-failures</code> uses the same signatures as <code>signatures</code>, of kind <code>apply</code>, for
+dispatch attempts with a successful <code>agent</code> job and failed <code>apply</code> job. Reusable
+workflow job names ending in <code>/ agent</code> or <code>/ apply</code> are recognized too. Jobs
+are read from the explicit latest attempt endpoint, so a previous attempt's
+successful agent cannot satisfy this condition. The first apply error line is
+normalized and grouped by the existing signature machinery; each run/attempt
+counts once per signature, with at most three run links. It is not also counted
+as a generic step failure. Logs and failure events are collected once and shared
+between these checks. Missing errors or completion times are unavailable.</p>
+<p><code>stalls</code> groups distinct run/attempt failures whose agent log contains the
+terminal <code>the agent stalled</code> outcome line (optionally error-prefixed), not
+arbitrary mentions of stalls in task prose, using job <strong>completion</strong> times,
+not start or run-update times. The
+default is <strong>three</strong> failures (<code>STALL_MIN_COUNT</code>) within an inclusive <strong>two-minute</strong>
+window (<code>STALL_WINDOW_MS</code>), with completions in the last day. Sorted windows
+start at the first completion that can meet the minimum, consume each member
+once, and do not chain failures beyond two minutes from the first. The report
+includes observed pools from run titles only when present; it never infers a
+provider from a pool name. This is temporal correlation, not proven provider
+causation. Missing stall completion times make the observation unavailable.</p>
+<p>These defaults are named constants rather than more caller controls. All four
+checks use the shared read-only request/time/page/download budgets, <code>maxItems</code>,
+<code>maxEvidence</code>, and a 4 KiB report bound; <code>queue-aged</code> and <code>reviews</code> report
+only problem PRs, so healthy ones do not count against it. A full single-page run listing or open-PR
+connection with another page is incomplete, not healthy. GitHub filters run
+listings by creation, so failure collection reads the lookback's dispatch runs
+and, for reruns, the dispatch runs created in the last seven days
+(<code>RERUN_DAYS</code>) with each conclusion failure processing accepts: one listing
+each for <code>failure</code>, <code>timed_out</code> and <code>startup_failure</code> (GitHub's <code>status</code>
+filter takes the last as <code>gh run list --status</code> sends it, though its REST
+reference omits it). A rerun of an older run is not seen, and a run listed more
+than once counts once per attempt. Any listing exceeding the existing
+<code>maxPages</code> makes coverage unavailable; successful history is never paged. Unavailable checks use the normal warning/escalation
+policy. Live behavior and the incident runs have not been verified here.</p>
+<p>The playbook requests <code>file_bug</code> for each problem signature with at least two
+occurrences and no open bug, including its examples, within the caller's daily
+cap. A signature marker is written by the executor, never accepted in agent
+prose. The executor scans open tracker issues directly (at most ten pages of
+100, failing closed on truncation), refusing a second bot-filed bug with the
+same marker. It checks again immediately before creation and refuses duplicate
+signatures in a batch. Executors must still be serialized; this is not an
+atomic uniqueness constraint against another controller. Closing a bug permits
+a later recurrence to open a new one.</p>
+<h3 id="opt-in-board-bugs-and-the-input-boundary">Opt-in board bugs and the input boundary<a class="headerlink" href="#opt-in-board-bugs-and-the-input-boundary" title="Permanent link">&para;</a></h3>
+<p>The concrete threat is laundering supervisor-written issue prose into a trusted
+implementation brief. <code>agent.bugEpic</code> is one opt-in successor to the legacy
+<code>file_bug</code> behavior: a positive issue number in <code>epics.repository</code>, requiring
+the existing <code>agent.tracker</code> and <code>agent.project</code>. Absent, existing file_bug
+behavior is unchanged. The action's existing daily cap still defaults to zero.
+With it, <code>file_bug</code> requires a 64-character lowercase hex <code>signature</code>, creates
+an unassigned, unheld tracker issue, attaches it natively under that configured
+open, unheld, operator-approved epic, adds it to the configured project and sets
+its <code>Priority</code> field to <code>P1</code>. The request cannot choose the parent, project,
+field or value. Missing parent approval or P1 refuses before creation. A partial
+API failure consumes the reservation and may leave a partially attached bug;
+the executor log reports the failure, and an operator must finish its placement
+rather than file a duplicate.</p>
+<p><strong>This changes the boundary from agent-board#111:</strong> opt-in board bugs do not
+carry the supervisor note that previously barred all dispatch. Instead the
+ordinary pass triages the bug as data, posts a job plan, and implement runs
+follow that accepted triage plan, never the bug's text. No protocol fences or
+markers are allowed in the supervisor's title/body; the executor appends only
+its signature marker and attribution. Other supervisor comments and questions
+keep their existing note and dispatch refusal. Closure's collaborator/lock
+checks are unchanged. Enable the pass's ordinary triage for the harness epic;
+this option grants no direct implement dispatch or closure authority.
+Supervisor implement requests on signature-marked bugs are refused even after
+triage: only the pass dispatches their accepted job plan's brief.</p>
+<h3 id="opt-in-pass-failure-recovery">Opt-in pass failure recovery<a class="headerlink" href="#opt-in-pass-failure-recovery" title="Permanent link">&para;</a></h3>
+<p>The concrete threat is a log injection spending implementation runs on arbitrary
+repositories, or repeatedly spending on the same open bug. The single opt-in
+<code>agent.passFailureRepository</code> names the code-owning repository (which must also
+be in <code>follow</code>). Absent, the existing file_bug routing and implement restrictions
+are unchanged. Existing file_bug daily caps, dispatch kinds, per-pass/day caps
+and kind-to-pool/tier eligibility still apply; none is enabled by this option.</p>
+<p>The <code>pass-errors</code> check reads bounded logs from the newest consecutive failed
+poll attempts in the last day, at most <code>maxItems</code>, before other health reads can
+exhaust the budget. Each stage plus normalized error-chain excerpt has a stable
+signature, at most three run links, and one count per run/attempt. It fails at
+<code>pollFailures</code> (default three). Missing logs or incomplete job lists are unavailable,
+not healthy. Collection is read-only and shares the existing bounds.</p>
+<p>For pass-code bugs, file_bug accepts an optional <code>repository</code> equal only to
+<code>passFailureRepository</code>, and requires a signature. It searches open issues there
+for executor signature markers before creation and again before writing, within
+the existing ten-page limit. The playbook also asks the agent to search by error
+text to find unmarked existing bugs. Caller-config bugs still go to <code>agent.tracker</code>.
+Code-owner bugs are not placed under the tracker epic, assigned, or held, and
+their prose remains untrusted data. No arbitrary repository override is admitted.</p>
+<p>An explicitly enabled implement dispatch with reason <code>recurring-pass-failure</code>
+may target a bot-filed signature issue or an existing <code>bug</code>-labeled issue in that
+one repository without an epic parent. The executor writes its fixed brief,
+not agent prose. It reserves the attempt with a bot-authored
+<code>agent-board-pass-recovery-requested</code> comment <strong>before</strong> dispatch. A later request
+for that open bug is refused even after a failed/ambiguous dispatch or completed
+run; an operator must investigate before removing a reservation. Executors must
+remain serialized. Pools come from the current kind/tier eligibility, not a
+default provider. The executor's dispatches never wait on the pass's
+<a href="../pass/pr-backpressure/#repository-pr-backpressure"><code>openPrCap</code></a>. It files pass-code bugs
+labelled <code>harness-repair</code>, creating the label if it is missing, so that an
+implementation the pass starts from such a bug's plan goes past that cap too.
+If the label cannot be set up, the bug is filed without it.
+Resulting PRs follow normal review and merge; the supervisor
+neither merges nor changes configuration. A newly filed bug is dispatched on a
+subsequent pass, once its real number is known, never a guessed number in the
+creation batch.</p>
+<p>The task carries compact current statuses and at most three evidence/signature
+examples per check, not full history. Aggregate compaction preserves every status
+and drops other checks' details before pass-error evidence. The trigger task is capped at 24 KiB to leave room for the
+profile, skill and operator request inside compose's unchanged 49152-byte bound;
+oversized trusted profiles or operator requests still refuse rather than losing
+instructions. This does not truncate logs on disk or weaken executor validation.</p>
+<p>To run on a red pass, the external caller must invoke its supervisor workflow on
+completion of the poll workflow, including failures. <code>supervise health</code> then
+counts the failed streak and <code>supervise trigger</code> acts at <code>pollFailures</code>, subject
+to the existing cooldown and running-agent check. Keep <code>skipUnchangedFailures</code>
+false for this path. The caller's event admission and serialization must remain
+trusted; no workflow or production configuration is changed here.</p>
+<h2 id="workflow-steps">Workflow steps<a class="headerlink" href="#workflow-steps" title="Permanent link">&para;</a></h2>
+<p>The caller's workflow runs these around <code>health</code> and <code>trigger</code>; each prints
+<code>key=value</code> lines for <code>$GITHUB_OUTPUT</code> (a multiline value under a random
+delimiter) and keeps its diagnostics on stderr. All but <code>due</code> also take
+<code>--config</code> and <code>--supervisor-config</code>, left out below.</p>
+<ul>
+<li><code>supervise due --event EVENT [--prompt TEXT] [--previous times.json]</code>
+  prints <code>health</code> and <code>daily</code>, and writes this run's <code>times.json</code> for the next
+  run, uploaded beside <code>health.json</code>. Every run is a health pass, so <code>health</code>
+  is always <code>true</code>; it is kept so that steps conditioned on it work unchanged.
+  <code>daily</code>, which <code>trigger --daily</code> and <code>repeat --daily</code> take, is true for an
+  operator comment, a dispatch with a prompt, or a sweep due two hours after
+  the one the previous times record. Pass <code>--previous</code> whenever the previous
+  run's artifact was looked up, even if none existed (then the sweep is due);
+  leave it out when the lookup failed, so that unknown times make no sweep
+  but an explicit request still does.</li>
+<li><code>supervise repeat --health health.json --previous OLD/health.json [--daily]</code>
+  prints <code>skip</code>. With <code>agent.skipUnchangedFailures</code> true, a pass that is not
+  a sweep skips the trigger when every failing check also failed in the
+  previous report; without two readable reports it never skips. Off by
+  default.</li>
+<li><code>supervise compose --task TASK --event "$GITHUB_EVENT_PATH" [--prompt TEXT]</code>
+  prints <code>task</code>: the profile and skill read from <code>agent.profile</code>, then the
+  trigger's task, then the operator request, at most 48 KiB. The request is
+  the dispatch's prompt, or a comment's body when the event is a comment by
+  the configured <code>operator</code> on the locked <code>agent.requests</code> issue (not a pull
+  request); any other comment is refused.</li>
+<li><code>supervise preview --result-url URL</code> prints the agent's comment on the
+  requests issue between <code>::stop-commands::</code> markers, applying nothing;
+  <code>--requests FILE</code> prints the comment in the agent's safe outputs instead.</li>
+<li><code>supervise session --session session.json --rules session.md --pools
+  pools.json --pool NAME [--idle-minutes N] [--prompt TEXT]</code> prints an
+  operator session's <code>repo</code>, <code>item</code>, <code>idle</code>, <code>agent</code>, <code>model</code>, <code>budget</code> and
+  <code>task</code>. The session file is <code>{"enabled", "repository", "issue",
+  "idleMinutes"}</code> and must have <code>enabled: true</code>; idle minutes are 1 to 60. The
+  task is the rules, the <code>agent.state</code> and <code>agent.requests</code> issues, the
+  profile and skill, and the opening prompt as task data, at most 60,000
+  bytes.</li>
+</ul>
+<p><code>agent.profile</code> is <code>{"repository": "OWNER/agenthome", "ref": "main"}</code>:
+a plain branch name or a full 40-character lowercase commit id. It remains
+absent by default. Choosing a branch trusts updates to that branch without a
+caller config edit; a commit pin still reads that exact commit. <code>compose</code> and
+<code>session</code> resolve a branch once through the Git refs API, then read both
+<code>.github/agentic-job/profiles/supervisor.md</code> and <code>skills/supervisor/SKILL.md</code>
+at that commit through the contents API with <code>GH_TOKEN</code>, each at most 64 KiB.
+This prevents a branch movement between reads from mixing profile and skill
+versions. Resolution adds one read, with no retry or branch fallback. Paths,
+URLs, revision expressions and full <code>refs/</code> names are refused.</p>
+<p>Both commands log the repository and resolved commit to stderr and print
+<code>profile_commit</code> alongside their existing workflow outputs. The caller must
+pass compose's trusted step output to <code>supervise execute --profile-commit
+COMMIT</code> when following a branch; the executor refuses a missing or malformed
+commit rather than resolving again. For a full pin, omission uses the configured
+commit and a conflicting value is refused. The executor adds the repository and
+commit to its run log and any <code>replace_state</code> body, within the existing state
+size bound. Do not pass agent-written text as this argument.</p>
+<h3 id="pass-restart">Pass restart<a class="headerlink" href="#pass-restart" title="Permanent link">&para;</a></h3>
+<p><code>supervise restart</code> restarts the pass chain when it has stopped. GitHub drops
+most runs of a frequent cron, so the chain lives on each applying pass's
+<a href="../pass/next-pass/#the-next-pass"><code>pass next</code></a>; when a GitHub incident outlasted that
+step's tries, nothing started the next pass for 90 minutes (agent-board#715).
+Off unless the supervisor's file sets <code>restartPass.applyingWorkflow</code>. The
+concrete threat is preview activity hiding a stopped applying chain, or preview
+success clearing a restart's no-retry record. The REST listing does not expose
+dispatch inputs, and mutable run titles are not mode evidence. This one trusted
+caller setting names an <strong>apply-only</strong> workflow in <code>dispatchRepo</code>: every run on
+the default branch must apply, regardless of event or inputs. Do not point it at
+a mixed preview/apply workflow. Without it, applying recovery is unknown and
+restart reads and writes nothing; <code>unset</code> names <code>restartPass.applyingWorkflow</code>
+when <code>restartPass</code> is configured but this contract is absent.</p>
+<p>It reads the newest 100 runs of that workflow on the default branch (<code>DEFAULT_BRANCH</code>),
+checks their workflow path and branch, and reads the bot's
+records on <code>agent.log</code> from the last day, then:</p>
+<ul>
+<li>While any applying run is unfinished, or the newest started less than
+  <code>staleMinutes</code> ago, it does nothing.</li>
+<li>Otherwise, without a record, it posts its record on the log issue, then
+  dispatches <code>applyingWorkflow</code> once on the default branch with <code>restartPass</code>'s
+  <code>inputs</code> (such as <code>apply=true</code>). A dispatch that fails is escalated at once.</li>
+<li>With a record, it allows <code>staleMinutes</code> from the authenticated comment's
+  <code>created_at</code> for delayed run visibility, not from the old stalled run. This
+  does not delay reporting a dispatch error. With a lost reply it never retries.
+  The restart has not taken unless an applying run after it succeeded
+  and another started after that one. Then it posts one escalation on the log
+  issue, mentioning the <code>operator</code>, with the error: the failed dispatch, the
+  restarted run's conclusion, or that none started. With an escalation
+  recorded, it does nothing more.</li>
+</ul>
+<p>So it starts at most one pass per stall and tells the operator at most once;
+a chain that came back clears the record, and a record older than a day is
+forgotten, so a stall left that long is restarted once more. Its record is its
+comments, starting <code>&lt;!-- agent-board-pass-restart restarted after=ID --&gt;</code> or
+<code>... escalated after=ID --&gt;</code> (ID the stalled run), by <code>bot</code> only. GH_TOKEN, the
+bot's, needs <code>actions: write</code> on <code>dispatchRepo</code> and to comment on the log
+issue; run it in the serialized execute job, as two at once may both restart.
+Legacy marker bodies remain supported without rewriting them: their authenticated
+comment creation time supplies the same grace, and an escalated marker still
+prevents another attempt. Reads remain bounded to ten comment pages.
+It prints what it did on stdout; a failed read fails it without a write.</p>
+<p>Deployment follow-up (not activated here): in <code>cgwalters-forge/tracker</code>, provide
+an apply-only <code>.github/workflows/poll-apply.yml</code> whose successor dispatches also
+target that workflow, then set <code>.github/supervisor/config.json</code> key
+<code>restartPass.applyingWorkflow</code> to <code>"poll-apply.yml"</code>. Its current <code>poll.yml</code>
+accepts preview dispatches, so it cannot satisfy this contract. Keep the setting
+absent until the caller enforces the apply-only behavior.</p>
+<h3 id="hand-back">Hand-back<a class="headerlink" href="#hand-back" title="Permanent link">&para;</a></h3>
+<p>By default the agent's comment is posted on the requests issue, and the
+executor posts an entry on the log issue for every pass: a person's issue
+used as a message bus, which on tracker#656 reached 170 comments
+(agent-board#398). With <code>supervise execute --requests FILE --ledger-out
+LEDGER [--ledger PREVIOUS --ledger-run ID]</code> neither issue gets those
+comments:</p>
+<ul>
+<li><code>FILE</code> is the agent run's safe outputs, the JSON Lines it handed back,
+  which the caller downloads from the agent job of the same workflow run
+  and does not apply. Its one <code>add_comment</code> output (more refuse the batch,
+  none asks for nothing) is read exactly like the comment, at most 1 MiB.
+  Only the agent job, whose requests are already treated as the attacker's,
+  could have written it. There is no comment to check for edits.
+  Framing uses agentic-job's pinned <code>safe-outputs</code> read-only decoder: the
+  shared 1 MiB bound, UTF-8, JavaScript whitespace trimming, and JSON objects
+  with a string <code>type</code>. Unlike the former local reader, missing/non-string
+  types are refused, a BOM is trimmed, and Rust-only whitespace is not blank.
+  Decoder refusals quote no input. This does <strong>not</strong> call the sanitizing
+  collector: the report body is passed through byte-for-byte after JSON escape
+  decoding. The supervisor still owns the single-report rule, ignores all
+  other string types (including no-write outcomes), and owns request admission,
+  configured repositories/targets, operator decisions, caps, dispatch claims
+  and lost-ledger accounting below. Sharing framing grants no write authority
+  and adds no option or caller setting.</li>
+<li>The day's counts come from a ledger, <code>agent-board/supervisor-ledger/v1</code>,
+  that each executor run writes to <code>LEDGER</code> for the caller to upload as an
+  artifact. It holds the run's number and each write of the last 24 hours:
+  its time, action, run and log line, reserved before the first write and
+  kept unless it was not attempted. The caller passes the newest earlier
+  ledger and the id of the run it came from. That run must be a run of
+  <code>supervisorWorkflow</code> in this repository, on the default branch, started
+  by a schedule, a dispatch or a comment, with the ledger's number, so an
+  artifact by the same name from another workflow or from a pull request's
+  copy of this one is refused. Only the execute job may upload it: the
+  agent job must not be able to upload an artifact by that name.</li>
+<li>A lost ledger must not reset the caps. An executor writes only within 6
+  hours of its run's creation, and its writes end within the 6-hour job
+  limit of GitHub-hosted runners (give a self-hosted execute job a
+  <code>timeout-minutes</code> of at most 360), so whatever was written in the last day came from runs created in
+  the last 36 hours. Each run lists those runs of its workflow, but for a
+  pull request's or a fork's. One numbered after
+  the ledger's, later ones included since only the execute jobs are
+  serialized, whose <code>execute</code> job (or <code>execute / ...</code>) ran in any attempt,
+  may have written what the ledger does not count, and so may a finished
+  run with jobs none of which has that name. No write then starts until 36
+  hours after that run was created. The ledger carries that time forward
+  as <code>blockedUntil</code>, so a refused run's own ledger does not hide the gap.
+  Without a previous ledger, every such run of the window counts. A
+  previous ledger that cannot be read or checked, and a run's later
+  attempts, write no ledger. A lost ledger costs at most a day and a half
+  of writes.</li>
+<li>The log issue holds one status comment by the bot, starting
+  <code>&lt;!-- agent-board-supervisor-status --&gt;</code>, which each run replaces: this
+  run's entry and up to 30 earlier entries of the ledger's day. It is
+  found among the comments updated in the last week, and posted anew if
+  there is none. Existing comments are left as they are.</li>
+</ul>
+<p>Without <code>--requests</code>, all of this is off and the log issue counts as before.
+Going back from <code>--requests</code> to <code>--result-url</code> undercounts the day's writes,
+which the log entries do not hold: switch back with the caps at zero for a
+day.</p>
+<h2 id="requests">Requests<a class="headerlink" href="#requests" title="Permanent link">&para;</a></h2>
+<p><code>supervise execute</code> treats the supervisor's comment as attacker-controlled data.
+It accepts one <code>supervisor-actions</code> fenced block containing JSON Lines, at most
+ten requests and 32 KiB total. Every line has <code>"type":"supervisor_action"</code>.
+Unknown actions, unknown fields and incomplete evidence refuse the whole batch
+before any write, including its reservation in the log. No request can select an
+API endpoint, configuration file, credential, assignee or arbitrary label.</p>
+<h2 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h2>
+<h3 id="v1-compatibility-baseline">v1 compatibility baseline<a class="headerlink" href="#v1-compatibility-baseline" title="Permanent link">&para;</a></h3>
+<p>Here <strong>v1</strong> names the current loader contract, not a new <code>schema</code> or <code>version</code>
+field. <code>Settings::from_json</code> in <code>crates/board-forge/src/supervise.rs</code> reads the
+poll file and supervisor file, not the pass's distinct configuration format.
+The required/optional names below, all <code>agent</code> keys in the example, and the
+threshold table are the supported field inventory. <code>agent.dailyCaps</code> accepts only
+the judgment action names shown in the example; dispatch kinds are <code>triage</code>,
+<code>research</code> and <code>implement</code>, never <code>fix</code> or arbitrary job kinds.</p>
+<p>Compatibility includes the loader's current asymmetries, not an invented strict
+schema: unknown poll-file top-level keys and unknown <code>agent</code> keys are rejected;
+unknown supervisor top-level keys and extra issue-reference/usage fields are
+ignored. <code>profile</code> rejects extra keys. Unknown request fields still refuse the
+request batch; that is a different parser. Do not depend on ignored fields as
+extensions: tightening them requires an explicit migration, not an undocumented
+patch. <code>unset</code> lists only its known option tables, not every threshold or typo.</p>
+<p>Missing or null optional supervisor strings are absent; empty strings are errors.
+The release group must still be complete. Missing limits use the defaults below;
+null limits, wrong types, quoted numbers and negative values fail. Count limits
+require integers. Threshold numbers must be finite and nonnegative, with no
+additional policy maximum; zero is valid for them. JSON itself rejects NaN and
+infinity. Required names have no defaults: workflows and repositories are
+validated, wrapper paths are relative repository paths (at most 200 bytes, no
+empty/dot components or query), and the nonempty implement prefix is at most
+100 ASCII letters/digits or <code>._-/</code> characters.</p>
+<p>Missing/null <code>agent</code>, or either missing/null agent issue, disables the agent.
+Unknown agent keys and provided issue references are checked before that early
+return, but the remaining unused agent settings are not validated when off.
+When on, missing kinds/caps mean no executor dispatches or judgment writes;
+<code>skipUnchangedFailures</code> defaults false, and tracker, state, project, profile and
+passConfig are absent. Null is not a general substitute for omission: null
+state/profile is absent, but null kinds, caps, tracker, project, passConfig or
+skipUnchangedFailures fails for an enabled agent. Issue references accept
+<code>repository</code> (preferred) or <code>repo</code>, with a positive integer <code>issue</code>; when both
+names are strings, <code>repository</code> wins. The profile ref is a full lowercase commit
+id or a plain branch name, at most 200 bytes. Pool availability/kind assignments and tracker/state membership
+in <code>follow</code> are checked by the executor, not all by this settings loader. An
+agent being enabled is not permission for any write without its matching caps
+and the request's evidence checks.</p>
+<p>Sanitized representative fixtures
+<a href="file:///home/runner/work/_temp/agent-home/work/agent-board/fixtures/supervise/board-v1.json"><code>board-v1.json</code></a> and
+<a href="file:///home/runner/work/_temp/agent-home/work/agent-board/fixtures/supervise/config-v1.json"><code>config-v1.json</code></a> pin the existing test
+configuration, with synthetic repository/logins, issue numbers and profile pin.
+They are not fetched production settings. The existing <code>supervise::tests</code>
+settings/optional/unset/name tests load them; <code>v1_pace_overrides</code> pins the shared
+override parser and the supervisor's narrower read. <code>v1_limit_boundaries</code> checks
+every integer health limit's explicit omission default and decoded boundary and
+interior values, as well as refusals; <code>v1_legacy_tolerance_and_disabled_defaults</code>
+pins disabled executor defaults.
+Requests and ledger replay tests continue to test the independent write boundary.</p>
+<p>These files, the optional usage file and <code>agent.passConfig</code> must come from the
+caller's trusted default-branch checkout, with a pinned executable. Loading JSON
+does not authenticate its source. Never substitute agent-controlled files, PR
+checkouts or workflow inputs; keep credentials out of configuration. The example's
+repositories, pools and nonzero caps are caller choices, not defaults or new
+authority. Health collection is read-only; the executor's writes remain off by
+default, even though health checks have working defaults.</p>
+<p>Compatible additions preserve omission behavior and the old fixtures. Changes to
+accepted input, defaults, authority or write semantics require an explicit
+successor contract and documented caller migration, retaining a pinned old reader
+during transition rather than silently reinterpreting an unversioned file. The
+successor's version selector is not chosen here. No settings are removed or
+deployment migrated in this baseline. The old closure receipt described below
+is already unsupported; it is not a configuration alias to revive.</p>
+<p>Unresolved (not stability promises): retirement of health/check-driven starts or
+executor dispatches, stricter unknown-field/null handling, policy maxima for
+numeric thresholds, and the cross-controller concurrency model. Existing caller
+serialization, evidence and accounting requirements remain necessary. See the
+<a href="../architecture/#open-questions">architecture's open questions</a>.</p>
+<h3 id="files-and-supported-fields">Files and supported fields<a class="headerlink" href="#files-and-supported-fields" title="Permanent link">&para;</a></h3>
+<p>Every <code>supervise</code> command reads two files: the poll's agent-board.json
+(<code>--config</code>) and the supervisor's own file (<code>--supervisor-config</code>). <code>health</code>,
+<code>trigger</code> and <code>execute</code> may also take <code>--usage-config</code>, the usage snapshot's
+<code>{"repo", "issue", "bot"}</code> (<code>repository</code> may stand for <code>repo</code>); without it the <code>pace</code> check is unavailable.</p>
+<p>From agent-board.json the supervisor requires <code>operator</code>, <code>bot</code>,
+<code>dispatchRepo</code>, <code>dispatchWorkflow</code> and <code>epics.repository</code>: the repository whose
+open <code>epic</code>-labeled issues are the plans, which the poll does not read. It
+also reads <code>follow</code>, <code>schedule.repositories</code> (whose implement runs the dispatch
+check reads), <code>mergeAuthors</code>, <code>kindPools</code>, <code>generatedBy</code> and <code>pace.overrides</code> when
+they are set.</p>
+<p><code>pace.overrides</code> reuses the <a href="../poll/#configuration">poll's pace contract</a> and its
+<code>poll::pace::overrides</code> parser, not a second override format. Its accepted shape
+is an array of objects like
+<code>{"pool":"small","until":"2026-10-18T00:00:00Z","mode":"spend","reason":"Use allowance"}</code>.
+Each object allows only <code>pool</code>, <code>until</code>, <code>mode</code> and <code>reason</code>: <code>pool</code> must be a
+nonempty string, <code>until</code> an RFC 3339 timestamp, and <code>mode</code> exactly <code>spend</code> or
+<code>hold</code>. <code>reason</code> is optional (default empty string); when present it must be a
+string of at most 200 bytes with no control characters. Empty reasons are valid;
+null is not. Duplicate pool names are rejected, as are non-object entries.</p>
+<p>Omitting <code>pace</code>, setting it to null, or omitting its <code>overrides</code> yields no
+overrides; an empty array does too. Explicit <code>overrides: null</code> or any other
+non-array value fails. Unlike the poll's full <code>Pace</code> reader, the supervisor reads
+only this nested key: it does not require or validate <code>pace.repository</code>, <code>issue</code>,
+<code>bot</code>, <code>marginPercent</code> or other pace fields, and a non-object <code>pace</code> with no
+<code>overrides</code> also yields none. These are current loader tolerances, not extensions
+to rely on. The supervisor does not check configured-pool membership or the
+poll's seven-day future bound; those require the poll's clock/configuration
+check. Expired and far-future timestamps therefore decode here.</p>
+<p>With a fresh usage snapshot from <code>--usage-config</code>, the supervisor's <code>pace</code> check
+matches each snapshot pool by name to an override whose <code>until</code> is later than
+the report time. It shows the mode, expiry and reason as evidence and warns
+rather than fails for that pool; expired overrides contribute no such evidence.
+This read does not select pools, enable pacing or authorize executor writes.</p>
+<p>A complete supervisor file:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">{</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">"pollWorkflow"</span><span class="p">:</span><span class="w"> </span><span class="s2">"poll.yml"</span><span class="p">,</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="nt">"probeWorkflow"</span><span class="p">:</span><span class="w"> </span><span class="s2">"broker-probe.yml"</span><span class="p">,</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span><span class="nt">"supervisorWorkflow"</span><span class="p">:</span><span class="w"> </span><span class="s2">"supervisor.yml"</span><span class="p">,</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">  </span><span class="nt">"implementBranchPrefix"</span><span class="p">:</span><span class="w"> </span><span class="s2">"dispatch/implement/agent-run-"</span><span class="p">,</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">  </span><span class="nt">"schedulerJob"</span><span class="p">:</span><span class="w"> </span><span class="s2">"board"</span><span class="p">,</span>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span><span class="nt">"releaseRepository"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/agentic-job"</span><span class="p">,</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">  </span><span class="nt">"wrapperRepository"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/actions"</span><span class="p">,</span>
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">  </span><span class="nt">"wrapperPath"</span><span class="p">:</span><span class="w"> </span><span class="s2">".github/workflows/wrapper.yml"</span><span class="p">,</span>
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">  </span><span class="nt">"releaseTrainWorkflow"</span><span class="p">:</span><span class="w"> </span><span class="s2">"release-train.yml"</span><span class="p">,</span>
+<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">  </span><span class="nt">"maxRequests"</span><span class="p">:</span><span class="w"> </span><span class="mi">500</span><span class="p">,</span>
+<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="w">  </span><span class="nt">"agent"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">    </span><span class="nt">"pool"</span><span class="p">:</span><span class="w"> </span><span class="s2">"large"</span><span class="p">,</span>
+<a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">    </span><span class="nt">"cooldownHours"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="w">    </span><span class="nt">"requests"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"repository"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/tracker"</span><span class="p">,</span><span class="w"> </span><span class="nt">"issue"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">},</span>
+<a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="w">    </span><span class="nt">"log"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"repository"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/operator"</span><span class="p">,</span><span class="w"> </span><span class="nt">"issue"</span><span class="p">:</span><span class="w"> </span><span class="mi">7</span><span class="p">},</span>
+<a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="w">    </span><span class="nt">"kinds"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"triage"</span><span class="p">,</span><span class="w"> </span><span class="s2">"research"</span><span class="p">],</span>
+<a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a><span class="w">    </span><span class="nt">"maxDispatchesPerPass"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a><span class="w">    </span><span class="nt">"maxDispatchesPerDay"</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="p">,</span>
+<a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a><span class="w">    </span><span class="nt">"dailyCaps"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a><span class="w">      </span><span class="nt">"comment"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span>
+<a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a><span class="w">      </span><span class="nt">"create_issue"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a><span class="w">      </span><span class="nt">"file_bug"</span><span class="p">:</span><span class="w"> </span><span class="mi">10</span><span class="p">,</span>
+<a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a><span class="w">      </span><span class="nt">"plan_epic"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a><span class="w">      </span><span class="nt">"close"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a><span class="w">      </span><span class="nt">"remove_needs_human"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<a id="__codelineno-1-27" name="__codelineno-1-27" href="#__codelineno-1-27"></a><span class="w">      </span><span class="nt">"clear_needs_human"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span>
+<a id="__codelineno-1-28" name="__codelineno-1-28" href="#__codelineno-1-28"></a><span class="w">      </span><span class="nt">"release_listed"</span><span class="p">:</span><span class="w"> </span><span class="mi">10</span><span class="p">,</span>
+<a id="__codelineno-1-29" name="__codelineno-1-29" href="#__codelineno-1-29"></a><span class="w">      </span><span class="nt">"replace_state"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span>
+<a id="__codelineno-1-30" name="__codelineno-1-30" href="#__codelineno-1-30"></a><span class="w">      </span><span class="nt">"status_update"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span>
+<a id="__codelineno-1-31" name="__codelineno-1-31" href="#__codelineno-1-31"></a><span class="w">    </span><span class="p">},</span>
+<a id="__codelineno-1-32" name="__codelineno-1-32" href="#__codelineno-1-32"></a><span class="w">    </span><span class="nt">"tracker"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/tracker"</span><span class="p">,</span>
+<a id="__codelineno-1-33" name="__codelineno-1-33" href="#__codelineno-1-33"></a><span class="w">    </span><span class="nt">"bugEpic"</span><span class="p">:</span><span class="w"> </span><span class="mi">939</span><span class="p">,</span>
+<a id="__codelineno-1-34" name="__codelineno-1-34" href="#__codelineno-1-34"></a><span class="w">    </span><span class="nt">"state"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"repository"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/tracker"</span><span class="p">,</span><span class="w"> </span><span class="nt">"issue"</span><span class="p">:</span><span class="w"> </span><span class="mi">123</span><span class="p">},</span>
+<a id="__codelineno-1-35" name="__codelineno-1-35" href="#__codelineno-1-35"></a><span class="w">    </span><span class="nt">"project"</span><span class="p">:</span><span class="w"> </span><span class="s2">"PVT_CONFIGURED_NODE_ID"</span><span class="p">,</span>
+<a id="__codelineno-1-36" name="__codelineno-1-36" href="#__codelineno-1-36"></a><span class="w">    </span><span class="nt">"profile"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"repository"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/agenthome"</span><span class="p">,</span><span class="w"> </span><span class="nt">"ref"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0123456789abcdef0123456789abcdef01234567"</span><span class="p">},</span>
+<a id="__codelineno-1-37" name="__codelineno-1-37" href="#__codelineno-1-37"></a><span class="w">    </span><span class="nt">"skipUnchangedFailures"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<a id="__codelineno-1-38" name="__codelineno-1-38" href="#__codelineno-1-38"></a><span class="w">    </span><span class="nt">"passConfig"</span><span class="p">:</span><span class="w"> </span><span class="s2">".github/pass.json"</span><span class="p">,</span>
+<a id="__codelineno-1-39" name="__codelineno-1-39" href="#__codelineno-1-39"></a><span class="w">    </span><span class="nt">"releaseList"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-1-40" name="__codelineno-1-40" href="#__codelineno-1-40"></a><span class="w">      </span><span class="p">{</span><span class="nt">"item"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/repo#7"</span><span class="p">,</span><span class="w"> </span><span class="nt">"holdEvent"</span><span class="p">:</span><span class="w"> </span><span class="mi">123456</span><span class="p">,</span><span class="w"> </span><span class="nt">"reason"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Answered on OWNER/tracker#12."</span><span class="p">},</span>
+<a id="__codelineno-1-41" name="__codelineno-1-41" href="#__codelineno-1-41"></a><span class="w">      </span><span class="p">{</span><span class="nt">"item"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/repo#8"</span><span class="p">,</span><span class="w"> </span><span class="nt">"holdEvent"</span><span class="p">:</span><span class="w"> </span><span class="mi">123457</span><span class="p">,</span><span class="w"> </span><span class="nt">"reason"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Obsolete since the rewrite."</span><span class="p">,</span><span class="w"> </span><span class="nt">"close"</span><span class="p">:</span><span class="w"> </span><span class="s2">"not_planned"</span><span class="p">}</span>
+<a id="__codelineno-1-42" name="__codelineno-1-42" href="#__codelineno-1-42"></a><span class="w">    </span><span class="p">]</span>
+<a id="__codelineno-1-43" name="__codelineno-1-43" href="#__codelineno-1-43"></a><span class="w">  </span><span class="p">}</span>
+<a id="__codelineno-1-44" name="__codelineno-1-44" href="#__codelineno-1-44"></a><span class="p">}</span>
+</code></pre></div>
+<p>Required:</p>
+<ul>
+<li><code>pollWorkflow</code>, <code>probeWorkflow</code>: the workflow files, in <code>dispatchRepo</code>, of
+  the poll and the broker probe, whose default-branch runs the <code>poll</code> and
+  <code>broker</code> checks read.</li>
+<li><code>supervisorWorkflow</code>: the supervisor's own workflow file, whose recent
+  agent runs the cooldown counts.</li>
+<li><code>implementBranchPrefix</code>: the head-branch prefix of agentic-job's implement
+  pull requests, which the <code>stuck</code> and <code>unclosed</code> checks match.</li>
+</ul>
+<p>Optional, each switching off only the checks that need it. Such a check
+reports <code>ok</code> with "Not configured." and makes no request, and the <code>unset</code>
+check names <code>schedulerJob</code>, <code>releaseRepository</code> or <code>capacityMarginPercent</code>
+while it is left out, so a dropped or misspelled key is seen:</p>
+<ul>
+<li><code>schedulerJob</code>: the poll workflow's scheduler job, whose log the <code>idle</code>,
+  <code>stuck</code> and <code>capacity</code> checks read.</li>
+<li><code>capacityMarginPercent</code>: a finite number ≥ 0, with no default; null is
+  left out. With it, the <code>capacity</code> check warns when a pool of the usage
+  snapshot is more than this many points under its <code>allowed_percent</code> while
+  one of the scheduler's newest passes (<code>idlePasses</code>) logged <code>idle: N slot(s)
+  free</code>. Its evidence is links only: first the pull requests those passes'
+  <code>blocker O/R#N: ...</code> lines name, then the usage snapshot comment and the
+  idle passes' runs. The percentages stay out of the report, as the snapshot
+  is private. It needs <code>--usage-config</code> and <code>schedulerJob</code>; without them the
+  check is unavailable.</li>
+<li><code>releaseRepository</code>, <code>wrapperRepository</code> and <code>wrapperPath</code>, all three or
+  none: the repository whose latest release the <code>release</code> check compares with
+  the pin in the wrapper workflow at that path.</li>
+<li><code>releaseTrainWorkflow</code>: the release train's workflow file in <code>dispatchRepo</code>;
+  with it, the <code>release</code> check also fails a due release the train has not run
+  for. It needs <code>releaseRepository</code>.</li>
+<li>The check thresholds and request bounds (<code>pageSize</code>, <code>maxRequests</code>,
+  <code>collectionTimeoutSeconds</code>, <code>pollFailures</code>, <code>runTimeoutMinutes</code>,
+  <code>probeStaleMinutes</code>, <code>epicStaleHours</code>, <code>epicFailures</code>, <code>approvedWaitHours</code>,
+  <code>decisionWaitHours</code>, <code>eventLookbackHours</code>, <code>maxPages</code>, <code>maxItems</code>,
+  <code>maxEvidence</code>, <code>maxDownloadBytes</code>, <code>unavailableFailHours</code>, <code>idlePasses</code>,
+  <code>holdWaitHours</code>, <code>unqueuedWaitHours</code>, <code>unclosedWaitHours</code>,
+  <code>paceMarginPercent</code>, <code>usageStaleMinutes</code>, <code>releaseIntervalHours</code>,
+  <code>releaseOverdueHours</code>), each with a working default (<code>Limits::default</code> in
+  <code>crates/board-forge/src/supervise.rs</code>).</li>
+<li><code>agent</code>: the agent and the executor. It is off unless both <code>agent.requests</code>
+  (the issue the agent posts its one comment of requests on) and <code>agent.log</code>
+  (the operator's log, where the executor records every pass) are set. With
+  either one missing it is off without an error, and <code>trigger</code> says "the
+  requests and log issues are not configured". When it is on, <code>agent.pool</code>
+  (the pools file's pool the agent's run uses) and <code>agent.cooldownHours</code> (how
+  long after an agent run a failing check may start another, a positive number) are
+  required. The cooldown applies outside the daily pass. <code>kinds</code>, <code>maxDispatchesPerPass</code>, <code>maxDispatchesPerDay</code>,
+  <code>dailyCaps</code>, <code>tracker</code>, <code>state</code>, <code>project</code>, <code>passConfig</code> and <code>releaseList</code> are described below;
+  <code>profile</code> and <code>skipUnchangedFailures</code> under <a href="#workflow-steps">workflow steps</a>.
+  The health pass reads <code>passConfig</code> too: the <code>held</code> check leaves out a draft
+  pull request whose base repository is in its <code>pr.noMerge</code>, the operator's
+  promote queue; a file that does not read leaves <code>held</code> unavailable.</li>
+<li><code>restartPass</code>: <code>{"staleMinutes": 25, "inputs": {"apply": "true"}, "applyingWorkflow": "poll-apply.yml"}</code>, the
+  <a href="#pass-restart">pass restart</a>. <code>staleMinutes</code> is an integer from 20 to
+  1440; <code>inputs</code>, at most 10 string inputs of at most 256 bytes, defaults to
+  none. <code>applyingWorkflow</code> is an optional workflow filename (at most 100 bytes),
+  absent/null by default; it asserts the apply-only caller contract above and is
+  required before restart can act. Other keys are refused. It needs <code>agent</code>, whose log issue holds its
+  record. Absent or null, <code>supervise restart</code> reads and writes nothing, and
+  <code>unset</code> names it.</li>
+</ul>
+<p>Two checks leave out what nothing can change. The <code>runs</code> check leaves out a
+run still listed as unfinished seven days after it started: GitHub has
+refused both cancel and force-cancel on such runs. The <code>broker</code> check reports
+<code>ok</code>, saying the probe is off, when every listed probe run was skipped: the
+probe's job condition is false, so nothing observes the broker, and that is
+not a token's missing access.</p>
+<p>All new daily caps default to zero (disabled), accept integers from zero to 100,
+and <code>status_update</code> accepts at most one. Dispatches of all admitted kinds share
+the existing <code>maxDispatchesPerPass</code> and <code>maxDispatchesPerDay</code>, both defaulting to
+zero; <code>agent.kinds</code> must explicitly enable each kind. The operator, bot,
+dispatcher/workflow, <code>follow</code> repositories and epics repository still come from
+<code>--config</code>; requests, log, state, tracker, project and caps come from
+<code>--supervisor-config</code>. These files must be the caller's trusted default-branch
+files, never agent-provided files or workflow inputs. Tracker and state must
+belong to <code>follow</code>; the project is a trusted Projects v2 node ID, not a request
+field. State must be distinct from requests and log.</p>
+<h3 id="health-defaults-and-finite-collection-bounds">Health defaults and finite collection bounds<a class="headerlink" href="#health-defaults-and-finite-collection-bounds" title="Permanent link">&para;</a></h3>
+<p>These are omission defaults, not recommendations to copy into every caller file.
+Integer bounds are inclusive and positive (unlike executor caps, which allow zero).
+The collection deadline and request cap also bound checks whose time thresholds
+have no policy maximum.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Default</th>
+<th>Accepted range</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pageSize</code></td>
+<td>100</td>
+<td>integer 1–100</td>
+</tr>
+<tr>
+<td><code>maxRequests</code></td>
+<td>500</td>
+<td>integer 1–10000</td>
+</tr>
+<tr>
+<td><code>collectionTimeoutSeconds</code></td>
+<td>420</td>
+<td>integer 1–3600</td>
+</tr>
+<tr>
+<td><code>pollFailures</code></td>
+<td>3</td>
+<td>integer 1–10000</td>
+</tr>
+<tr>
+<td><code>maxPages</code></td>
+<td>6</td>
+<td>integer 1–10000</td>
+</tr>
+<tr>
+<td><code>maxItems</code></td>
+<td>25</td>
+<td>integer 1–10000</td>
+</tr>
+<tr>
+<td><code>maxEvidence</code></td>
+<td>10</td>
+<td>integer 1–10000</td>
+</tr>
+<tr>
+<td><code>idlePasses</code></td>
+<td>2</td>
+<td>integer 1–10000</td>
+</tr>
+<tr>
+<td><code>maxDownloadBytes</code></td>
+<td>8388608 (8 MiB)</td>
+<td>integer 1–67108864 (64 MiB)</td>
+</tr>
+<tr>
+<td><code>runTimeoutMinutes</code></td>
+<td>360</td>
+<td>finite number ≥ 0</td>
+</tr>
+<tr>
+<td><code>probeStaleMinutes</code>, <code>usageStaleMinutes</code></td>
+<td>45 each</td>
+<td>finite number ≥ 0</td>
+</tr>
+<tr>
+<td><code>epicStaleHours</code></td>
+<td>48</td>
+<td>finite number ≥ 0</td>
+</tr>
+<tr>
+<td><code>epicFailures</code></td>
+<td>3</td>
+<td>finite number ≥ 0 (not integer-only)</td>
+</tr>
+<tr>
+<td><code>approvedWaitHours</code></td>
+<td>2</td>
+<td>finite number ≥ 0</td>
+</tr>
+<tr>
+<td><code>decisionWaitHours</code>, <code>eventLookbackHours</code>, <code>releaseIntervalHours</code></td>
+<td>24 each</td>
+<td>finite number ≥ 0</td>
+</tr>
+<tr>
+<td><code>unavailableFailHours</code>, <code>unqueuedWaitHours</code>, <code>unclosedWaitHours</code>, <code>releaseOverdueHours</code></td>
+<td>1 each</td>
+<td>finite number ≥ 0</td>
+</tr>
+<tr>
+<td><code>holdWaitHours</code></td>
+<td>12</td>
+<td>finite number ≥ 0</td>
+</tr>
+<tr>
+<td><code>paceMarginPercent</code></td>
+<td>25</td>
+<td>finite number ≥ 0</td>
+</tr>
+<tr>
+<td><code>capacityMarginPercent</code></td>
+<td>none (check off)</td>
+<td>finite number ≥ 0</td>
+</tr>
+</tbody>
+</table>
+<h2 id="lines">Lines<a class="headerlink" href="#lines" title="Permanent link">&para;</a></h2>
+<p>The examples below show all fields for each action; none accepts extra fields.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>{"type":"supervisor_action","action":"dispatch","repository":"OWNER/repo","item":1,"kind":"triage","pool":"small","reason":"no-plan"}
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>{"type":"supervisor_action","action":"comment","repository":"OWNER/repo","item":1,"body":"Investigation and links."}
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>{"type":"supervisor_action","action":"create_issue","title":"Decision needed","body":"Question and evidence."}
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>{"type":"supervisor_action","action":"file_bug","title":"Failure class","body":"Failure and evidence.","signature":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>{"type":"supervisor_action","action":"plan_epic","epic":123,"reason":"no-runnable-work"}
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>{"type":"supervisor_action","action":"close","repository":"OWNER/repo","item":1,"triage_run":"https://github.com/OWNER/tracker/actions/runs/456","triage_comment":789}
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>{"type":"supervisor_action","action":"remove_needs_human","repository":"OWNER/repo","item":2}
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>{"type":"supervisor_action","action":"clear_needs_human","repository":"OWNER/repo","item":5,"evidence":"operator_comment","comment":901}
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>{"type":"supervisor_action","action":"clear_needs_human","repository":"OWNER/repo","item":6,"evidence":"closed"}
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>{"type":"supervisor_action","action":"release_listed","repository":"OWNER/repo","item":7}
+<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>{"type":"supervisor_action","action":"replace_state","body":"Arbitrary memory, including structured state."}
+<a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>{"type":"supervisor_action","action":"status_update","status":"on-track","summary":"What it means.","notes":{"OWNER/repo#1":"Why it matters."}}
+</code></pre></div>
+<p>Dispatch uses the configured pool allowlist and kind-to-pool assignments, and
+the fixed reasons/brief in the playbook. Triage and research require an open,
+non-held ordinary issue with no supervisor note and no run in flight. Its
+authors and lock are not checked: the run reads the issue as data in its
+sandbox, writes only through bounded safe outputs, and its pull request needs
+review before merge (agent-board#155, operator decision on #138). Implement requires those checks <strong>and</strong> native parentage under an
+open <code>epic</code>-labeled issue in the configured epics repository. A body link claiming
+approval does not suffice. The <code>epic</code> label is the approval; this executor
+cannot add it or create parentage, but anyone with triage access can add it
+(who did is not checked here; see <a href="../epic-plans/">epic plans</a>).</p>
+<p><code>plan_epic</code> asks the epic's existing coordinator to plan it on the next pass,
+even after a no-op plan or without a sub-issue change. To prevent injected
+supervisor prose becoming trusted planning input, it accepts only <code>epic</code> (an
+issue number in configured <code>epics.repository</code>) and the fixed reason
+<code>no-runnable-work</code>, never a title, body or brief. Nothing from the agent is
+posted: the executor writes exactly <code>&lt;!-- agent-board-plan-epic --&gt;</code>, a blank
+line and the built-in attribution. This protocol body is fixed even with a
+custom <code>generatedBy</code>. Its own <code>agent.dailyCaps.plan_epic</code> is zero by default
+and accepts 0–100. The epic must be open, not a pull request, labelled <code>epic</code>,
+with its newest epic label/unlabel event an addition by the configured operator
+(the live-epic rule). <code>needs-human</code>, <code>needs-design</code>, a dispatch run in flight,
+or an executor marker from the last rolling 24 hours refuse it. Duplicate epics
+in a batch refuse it too. Evidence pagination is bounded and fails closed;
+the executor rereads these facts before writing. Caller executors must remain
+serialized. The pass consumes the marker once through its newer planning
+request; it does not bypass pending-plan apply/recovery, unanswered-request
+handling, human or board holds, planning pools, budget or dispatch caps.</p>
+<p>Comments target issues or pull requests in <code>follow</code>. New issues go only to
+<code>tracker</code>. <code>create_issue</code> is a question for the operator: assigned to the
+configured operator and labeled <code>needs-human</code>. <code>file_bug</code> files a failure with
+neither, so it is not an operator question; its own cap keeps it off unless
+configured. Both bodies carry the supervisor note below unless <code>agent.bugEpic</code>
+opts file_bug into board placement and the data-to-triage boundary above.
+The executor ends every comment, new issue and status update with the
+attribution poll uses (agent-board.json's <code>generatedBy</code>), rather than trusting
+the agent to.
+Titles are nonempty and at most 256 characters; public bodies are nonempty and
+at most 4,000 characters. They cannot contain triple-backtick fences, HTML
+comment markers or the triage-done receipt phrase below: an injected request
+must not forge a bot-authored plan, poll marker or closure receipt. State alone
+allows arbitrary text (including empty memory), bounded by 60,000 characters
+and the batch byte limit. Its action replaces only the configured issue body.
+Status accepts <code>on-track</code>, <code>at-risk</code> or <code>off-track</code>. The executor writes the
+body itself, as <code>project status-update</code> does: the project's changes since its
+last status update (see <a href="../operator/#project-status-updates">operator</a>), under
+the agent's <code>summary</code> (at most 1,000 characters, every full <code>owner/repo#N</code>
+linked, and a short <code>repo#N</code> when one covered repository has that name) and
+with each of its <code>notes</code> (at most 20, one line and 280 characters each, keyed
+by ref) on that item's line, or under <strong>Also</strong> when the item is not listed.
+The changes are read before the first write of the batch. A body that cannot
+be read or fit refuses that request alone, with its reason in the log; the
+batch's other requests, dispatches included, still go ahead.
+With <code>agent.passConfig</code>, the path of the pass configuration (docs/pass.md)
+from the caller's checkout, the body ends with the
+<a href="../pass/budget/#budget-tree">spend split</a> of the same window, from the changes'
+start to now, in percentages only; the sections are trimmed to make room for
+it under the bound. A split that cannot be read leaves out only
+its line, with the reason on the update's line in the log. Absent, off.</p>
+<p>With <code>--usage-config</code>, the executor also reads the pass's hold snapshot
+(<code>agent-board/holds/v1</code>, the usage bot's comment on the usage issue starting
+<code>&lt;!-- agent-board-holds v1 --&gt;</code>; see <a href="../pass/">pass</a>) and adds one line under
+the summary: <code>**Needs human:** N</code>, how many more or fewer than the newest
+status update's own such line counted, the snapshot's time, and its first
+five <code>needs-human</code> holds by board Priority (in the order of the project's
+<code>Priority</code> field options, as the pass ranks; those without one, or with one
+the field no longer has, last), each a linked ref. The count is what the snapshot lists, which is the
+items the pass considered, not a search of every repository. Without a usage
+config or a snapshot there is no line, and the next update has no count to
+compare with; an update by another tool, or one without the line, gives none
+either. A snapshot that names no item for a hold refuses the update as an
+unreadable body does. The agent's summary cannot contain <code>**Needs human:**</code>,
+so the count the next update reads is the executor's.</p>
+<p>A comment or new issue is the agent's text posted as the bot, so the executor appends the
+fixed visible note, an <code>agent-board-supervisor-note</code> fenced JSON block (the
+agent's text cannot hold a fence, so it cannot write one). Readers still
+recognise the hidden <code>&lt;!-- agent-board-supervisor-note --&gt;</code> earlier comments
+hold; the executor no longer writes it. Both the supervisor's
+dispatch preflight and the scheduler's optional collaborator-only input check
+refuse a conversation holding it in its body or a comment, so one agent pass cannot brief the next run
+in its own words around the closed brief. A batch cannot comment on and dispatch the same item,
+and a comment is refused while a dispatch run on its target is in flight.</p>
+<p>Closing requires both a successful completed triage run of the configured
+dispatch workflow targeting this exact issue and an unedited comment by the
+configured bot on that issue. It must contain exactly one <code>schedule-triage</code>
+fenced JSON block, parsed like tracker's <code>.github/poll/schedule.cjs</code> <code>readTriage</code>,
+with a <code>done</code> verdict, for example:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>Completed, with links to evidence.
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>```schedule-triage
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>{"verdict":"done"}
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>```
+</code></pre></div>
+<p>Fences are case-sensitive and start in column zero, with optional trailing
+spaces or tabs. Prose and other fields (including a scheduler <code>request</code>) are
+allowed; malformed JSON, multiple matching blocks, or any other verdict refuse.
+The supervisor's triage dispatch brief asks for this answer. The named run and
+issue bind it here, rather than a scheduler question's request ID.</p>
+<p>The comment must have been created within that run's start/end timestamps.
+The finding must still describe the issue: no reopen or rename event, body
+edit, or comment may follow the receipt, except the bot's own comments before
+the triage run ended.
+Like a dispatch, a close refuses an issue that carries <code>epic</code> or <code>question</code>
+when the request runs, however long after the receipt the hold was added. It
+refuses <code>needs-human</code> too, unless that is the pass's own hold of this receipt
+(<code>triageFollowUpDays</code>, agent-board#363): the label (in any case) was added once
+after the triage run ended, by the bot, and the one comment after the run's
+end is the bot's, unedited, whose first line is
+<code>&lt;!-- agent-board-hold: verdict COMMENT-ID --&gt;</code> naming <code>triage_comment</code>. A
+marker naming another verdict, a label with no marker, one the operator added,
+one last added before the run ended or taken
+off and put back since, and any other comment after the run's end, the operator's
+included, all refuse.
+Before opening a question, <code>ask create --apply</code> must comment on the blocked
+item, invalidating the earlier verdict even when <code>needs-human</code> is already
+present and adding it produces no new label event. A failed comment prevents
+ask creation; a later failure may leave the conservative comment hold in place.
+Use the updated ask command with this closure protocol; older clients that only
+add the label cannot invalidate an existing marker.
+Nothing reviews a closure, so unlike a dispatch it keeps agent-board#111's
+input check: the issue must have been locked since before the triage run
+started, and every author and editor of its body and comments, the bot
+included, must be a user with write access. A verdict from a triage that could
+have read an outsider's body or comment text does not close the issue.
+<code>triage_comment</code> names its comment ID, not an issue number. A run link alone is
+not a done finding. The old exact-body <code>Triage found this issue done: URL</code>
+receipt is no longer accepted.</p>
+<p><code>remove_needs_human</code> is only for an open pull request of the bot's: the newest
+label-add event must be the bot's, preceding its newest unedited poll stop
+marker on the same head. Current review must be approved, checks successful,
+the pull request not a draft, and its mergeability conflicting. Missing facts,
+another head, a human's later label event, or any other failed check leave the
+hold alone. The poll now retains the stopped head in its marker; older markers
+without that evidence remain ineligible. Check contexts must be complete, and
+the poll's required-check evaluation also reads both rulesets and classic branch
+protection, including missing required checks and expected integrations.
+Provenance and current facts are reread immediately before removal.</p>
+<p><code>clear_needs_human</code> removes <code>needs-human</code> from an issue or pull request the
+operator has already settled, so that the queue holds only what still waits
+on them (agent-board#350). It takes one of two kinds of evidence, which the
+executor reads itself, and the log line links it:</p>
+<ul>
+<li><code>operator_comment</code>, with <code>comment</code> the ID of a comment by the configured
+  <code>operator</code> on this issue whose whole text, trimmed, is <code>/release</code>, created
+  after the newest <code>labeled needs-human</code> event. An answer, a comment that
+  restates the hold ("waiting on legal"), or <code>/release</code> quoted or among other
+  text releases nothing. A label added again after it, an event without a
+  time, no such event, or events past the page limit refuse. Not on a pull
+  request: taking the poll's hold off one starts its fix rounds again, and
+  the poll's own <code>operatorAnswers</code> reads the operator's answer there.</li>
+<li><code>closed</code>: the item is a merged pull request, or closed by the operator or
+  the bot, and its <code>closed_at</code> is after the newest <code>labeled needs-human</code>
+  event, so that a hold put on a closed item survives its reopening. An
+  issue or pull request its author closed is refused, because its author
+  could reopen it with the hold gone.</li>
+</ul>
+<p>The item must still carry the label. The facts are read again immediately
+before removal. The agent's own reading (an answer in someone else's comment,
+a decision made elsewhere) is not evidence: without this rule, a
+prompt-injected agent could release any of the operator's holds and so get
+the work dispatched. The action has no text and sets no project field: it never answers a
+question for the operator nor writes Priority.</p>
+<p><code>release_listed</code> releases holds the operator has approved in bulk
+(agent-board#704), so that one approval of the list replaces a <code>/release</code>
+comment per item. Its authority is <code>agent.releaseList</code> in the supervisor
+file: at most 200 entries, each <code>item</code> (<code>owner/repo#N</code>, once), <code>holdEvent</code>
+(the positive REST issue-event ID of the approved <code>needs-human</code> label addition), <code>reason</code> (one
+line of at most 280 characters, without fences or HTML comment markers) and
+optionally <code>close</code> (<code>completed</code> or <code>not_planned</code>), for an issue that is
+resolved or obsolete. The caller must make that file a <code>pr.operatorPaths</code>
+entry, so that a change to the list needs the operator's approval; nothing
+here checks that. The agent only
+chooses which listed items to ask for, and sees their refs, not their
+reasons. Off unless <code>dailyCaps.release_listed</code> is set. A request for an
+item the list does not name is refused, as is one whose item carries a
+label of a topic only the operator decides (<code>credentials</code>, <code>upstream</code>,
+<code>ruleset</code>, <code>security</code>, <code>budget</code>, <code>bounds</code>, <code>scope</code>, <code>operator-action</code>,
+<code>needs-operator</code> or <code>needs-operator-approval</code>, exactly, in any case), an
+epic, or a <code>close</code> entry naming a pull request. Immediately before writing,
+the executor reads the item again: one no longer open or no longer held
+<code>needs-human</code> is skipped, logged as such and not a failure. Otherwise it
+posts the entry's reason on the item, with <code>close</code> closes the issue with
+that reason, and then removes the label, so that a failed close leaves the
+issue held. Both preflight and apply require the newest <code>needs-human</code> label
+addition to match <code>holdEvent</code>; missing or incomplete event history fails closed.
+Read the ID from the item's paginated <code>/repos/OWNER/REPO/issues/N/events</code>
+REST endpoint when preparing the list. A later hold, including an exhausted-round
+PR or a reopened issue, needs a separately approved entry with its new event ID.
+The comment is the bot's, from the list,
+not the agent's text, so it carries no supervisor note.
+No other label change is supported.</p>
+<h2 id="accounting-and-limits">Accounting and limits<a class="headerlink" href="#accounting-and-limits" title="Permanent link">&para;</a></h2>
+<p>Epics and the requests, log and state issues are never ordinary request targets;
+only the text-free <code>plan_epic</code> may request an epic's planning.
+Only <code>replace_state</code> can edit state. The executor never merges, enqueues,
+changes variables, reads secrets, edits other issue bodies, or closes pull
+requests. The existing first-attempt gate and stop-on-first-write-failure apply
+to every kind. A failed or interrupted write consumes its reserved cap, because
+it may have reached GitHub.</p>
+<p>The rolling 24-hour counts come only from bot-authored executor entries on the
+configured log issue, or with a <a href="#hand-back">hand-back</a> from the executor's
+ledger. All requests are recorded as <code>starting</code> before any action
+and their outcomes are recorded as before. No user-supplied text is copied into
+those accounting lines. Comment/evidence pagination and the log census fail
+closed at their existing finite page limits. The caller must serialize executors
+against the same log, as the hosted execute job already does; this is not an
+atomic transaction with concurrent human edits or other controllers. Project
+updates by other tools do not consume the supervisor's daily cap.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["content.code.copy","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -1,0 +1,3201 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Coordinate coding agents through a forge&#x27;s project board, its issues and their pull requests.">
+      
+      
+      
+        <link rel="canonical" href="/docs/apps/">
+      
+      
+      
+        <link rel="prev" href="../..">
+      
+      
+        <link rel="next" href="../architecture/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../favicon.svg">
+      <meta name="generator" content="zensical-0.1.1">
+    
+    
+      
+        <title>Per-role GitHub Apps - agent-board</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="agent-board" class="md-header__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            agent-board
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Per-role GitHub Apps
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="agent-board" class="md-nav__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    agent-board
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  agent-board
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Docs
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#roles-and-permissions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Roles and permissions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#token-types" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Token types
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#provenance-agent-board-can-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Provenance agent-board can read
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#creating-the-apps" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Creating the apps
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Creating the apps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#agent-board-apps-create" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>agent-board apps create</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#where-tokens-live-and-expiry" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Where tokens live and expiry
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#staging-test-on-cgwalters-forge-stage" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Staging test on cgwalters-forge-stage
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broker-probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broker probe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci-health/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Rolling CI health
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A day's agent spend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Design
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../digest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly digests
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dispatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Dispatch
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../epic-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eval/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Three-arm role evaluation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../forges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-workqueue-comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../job-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Job plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator interaction
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poll/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pull request follow-up
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-train/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Release train
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  v1 release readiness
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review drafts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Setup
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../supervisor-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_26" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_26" id="__nav_2_26_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_26_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_2_26">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Pass
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/action-first/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Action-first pull requests (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/admission/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Candidate admission
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/blockers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Blockers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/board-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Board status
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/bot-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First-party bot drafts (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly budget
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/built/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What is built
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/change-walk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Change-driven pull request walk
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/conditional-responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Persisting conditional responses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One configuration file
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local GitHub credentials
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/daily-sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Daily sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/discovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Top-down discovery
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/drop-list/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drop list
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epic-focus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic focus
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/features-left-off/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supported features left off
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/followed-intake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Followed issue intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/graphql-reuse/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GraphQL item reuse (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/holds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The holds snapshot
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/infrastructure-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Infrastructure stops
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/issue-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Living issue status (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/lean-reads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Lean reads (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/leases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Leases
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/local-defaults/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local configuration defaults
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/maintain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintain
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/midstream-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Midstream issue migration
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/needs-you/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/next-pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The next pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/one-pr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pull request on demand (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-direction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub operator-direction intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator questions, not engineering parking
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/order/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Order and effects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/outcome/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass outcome
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/overdue-runs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Overdue dispatch runs
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pass-view/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass view
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Largest-headroom pool routing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pr-backpressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository PR backpressure
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/public-state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Public state
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/quiet-waits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quiet pull request waits (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Trying a pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/repository-guidance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository guidance
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/request-budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The request budget from the rate limit
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reruns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reruns
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reserve-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reserving the operator
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/review-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review setup diagnostic
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reviews
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/revisits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revisits
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/stall-alarms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Stall alarms
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/start-failures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Start failures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/starts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Starting work
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/state-store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The state store
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/today/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Today
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Usage pacing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/weekly-sweep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The weekly sweep
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#roles-and-permissions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Roles and permissions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#token-types" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Token types
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#provenance-agent-board-can-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Provenance agent-board can read
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#creating-the-apps" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Creating the apps
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Creating the apps">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#agent-board-apps-create" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>agent-board apps create</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#where-tokens-live-and-expiry" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Where tokens live and expiry
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#staging-test-on-cgwalters-forge-stage" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Staging test on cgwalters-forge-stage
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+
+<h1 id="per-role-github-apps">Per-role GitHub Apps<a class="headerlink" href="#per-role-github-apps" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>This text is LLM generated.</p>
+</blockquote>
+<p>Design for <a href="https://github.com/cgwalters-forge/tracker/issues/766">tracker#766</a>
+(revising <a href="https://github.com/cgwalters-forge/tracker/issues/749">tracker#749</a>):
+each automation role writes as its own GitHub App, so that authorship says which
+step wrote a comment, review or push, and each role holds only the permissions
+its writes need. <strong>Only app creation and the input rule's status-app admission are
+implemented</strong> (<code>agent-board apps create</code>, <a href="#agent-board-apps-create">below</a>, and
+<a href="#provenance-agent-board-can-read">provenance</a>); no workflow uses the apps yet.
+Today every write in
+tracker's workflows uses one organization secret, <code>CGWALTERS_BOT_PAT</code>, the
+cgwalters-bot user's token, or the job's <code>GITHUB_TOKEN</code> (<code>github-actions[bot]</code>).
+Sources were read at tracker, cgwalters-forge/actions and agentic-job <code>main</code> and
+GitHub's documentation on 2026-10-19.</p>
+<h2 id="roles-and-permissions">Roles and permissions<a class="headerlink" href="#roles-and-permissions" title="Permanent link">&para;</a></h2>
+<p>Each role makes the same writes its steps make today, with the minimum
+<a href="https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps">GitHub App permissions</a>
+needed for those writes. Every app also gets Metadata: read, which GitHub always grants.
+No role's token reaches an agent: agents keep the read-only job token
+(operator decision of 2026-10-09), as the wrappers already arrange.
+<a href="file:///home/runner/work/_temp/agent-home/work/agent-board/policy/apps.json"><code>policy/apps.json</code></a> holds this table as the default roles
+config of <code>agent-board apps create</code> (below), with the implement/fix role named
+<code>implement</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Steps that write today</th>
+<th>Writes</th>
+<th>Permissions</th>
+<th>Token</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>status</td>
+<td>agentic-job's policy <code>notify</code> and apply's <code>conclude</code>, and the <code>session</code> job of cgwalters-forge/actions' <code>cgwalters-agentic-job.yml</code>, given <code>SAFE_OUTPUTS_PAT</code> from tracker's <code>dispatch.yml</code>, <code>session.yml</code> and <code>supervisor.yml</code></td>
+<td>post and edit the run-status comment on the dispatched issue or pull request, in any followed repository</td>
+<td>Issues: write, Pull requests: write</td>
+<td>installation</td>
+</tr>
+<tr>
+<td>review</td>
+<td><code>cgwalters-review.yml</code>'s <code>submit</code>, <code>refusal</code> and <code>status</code> jobs (job token today), and its <code>apply</code> comment fallback (<code>SAFE_OUTPUTS_PAT</code>, which tracker does not pass)</td>
+<td>submit a pull request review or comment, set the <code>review</code> commit status</td>
+<td>Pull requests: write, Commit statuses: write</td>
+<td>installation</td>
+</tr>
+<tr>
+<td>implement/fix</td>
+<td>agentic-job's <code>apply</code> job for implement and fix runs, given <code>SAFE_OUTPUTS_PAT</code></td>
+<td>fork the target into the token user's account and turn Actions off there, push a branch to the fork or to an existing pull request's branch, open the pull request, post the result comment</td>
+<td>Contents: write, Pull requests: write, Issues: write, Workflows: write, Administration: write</td>
+<td>user access token</td>
+</tr>
+<tr>
+<td>supervisor executor</td>
+<td>tracker <code>supervisor.yml</code>'s <code>execute</code> (<code>agent-board supervise execute</code>), and <code>poll.yml</code>'s board scheduler, coordinator and poll pass (<code>agent-board dispatch --apply</code>, <code>poll --apply</code>, epic apply)</td>
+<td>dispatch <code>dispatch.yml</code> (<code>execute</code> only; poll dispatches with the job token), comment, create, close, lock and label issues, add sub-issues, edit the supervisor state and decisions issues, rebase-merge or enqueue pull requests, set project fields and post project status updates</td>
+<td>Repository: Actions: write, Contents: write, Workflows: write, Issues: write, Pull requests: write, Checks: read, Commit statuses: read; Organization: Projects: write</td>
+<td>user access token</td>
+</tr>
+</tbody>
+</table>
+<p>Notes on the table:</p>
+<ul>
+<li><strong>Executor covers poll.</strong> tracker#749 gives the executor the typed controller
+  actions (comment, label, dispatch, enqueue); the poll, board scheduler and
+  coordinator steps make the same kinds of write and match each other's
+  markers by the bot login, so they share one role.</li>
+<li><strong>Implement/fix needs Administration: write</strong> because agentic-job's apply, on
+  every run, calls <a href="https://docs.github.com/en/rest/repos/forks#create-a-fork">Create a fork</a>
+  (which answers with the existing fork) and turns Actions off on the fork and
+  reads that back (<code>/repos/{owner}/{repo}/actions/permissions</code>). It also lets the
+  token delete repositories the app is installed on and the bot administers,
+  i.e. the bot's forks; that is the price of keeping forks' Actions off.
+  Workflows: write is needed when a patch touches <code>.github/workflows/</code>, which fix
+  bounds allow for some repositories, and is assumed for the executor's merges of
+  such pull requests (the staging test checks it).</li>
+<li><strong>Installations.</strong> Each app installs on the organizations whose repositories
+  its role writes: cgwalters-forge, and bootc-dev where tracker's comment and fix
+  bounds admit it. Implement/fix also installs on cgwalters-bot's user account with
+  access to all repositories, as forking requires
+  (<a href="https://docs.github.com/en/rest/repos/forks#create-a-fork">Create a fork</a>).
+  A private app "can only be installed on the account that owns the app", and only
+  the owning organization's members can authorize it
+  (<a href="https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private">public or private</a>),
+  so the apps are owned by cgwalters-forge and made public where they install
+  elsewhere or cgwalters-bot is not a member. Public only lets other accounts
+  install the app on their own resources; it doesn't grant access to ours, and the
+  keys stay with the operator.
+  Organization Projects permission covers every project of the organization;
+  agent-board's project identity checks still bound which one is written.</li>
+<li><strong>Status needs its own secret.</strong> agentic-job hands one <code>SAFE_OUTPUTS_PAT</code> to
+  apply and to the status steps alike, so moving status alone needs the wrapper
+  and agentic-job to take a separate status token.</li>
+<li><strong>Not covered:</strong> <code>broker-probe.yml</code>, <code>usage.yml</code> and <code>release-train.yml</code>, and
+  the read-only supervisor health snapshot and poll epic census, keep the PAT until a later step
+  assigns them; the PAT is retired only where an app covers all of a step's
+  writes.</li>
+</ul>
+<h2 id="token-types">Token types<a class="headerlink" href="#token-types" title="Permanent link">&para;</a></h2>
+<p>GitHub Apps have two tokens that can write:</p>
+<ul>
+<li><strong>Installation access token</strong> (<a href="https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app">generating one</a>):
+  minted from the app's private key with <code>POST /app/installations/ID/access_tokens</code>,
+  optionally narrowed to listed repositories and permissions; "The installation
+  access token will expire after 1 hour." It acts as the app: "API requests made
+  by an app installation are attributed to the app"
+  (<a href="https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation">authenticating as an installation</a>).
+  It has no user, so <code>GET /user</code> is not available to it: that endpoint is listed for
+  <a href="https://docs.github.com/en/rest/authentication/endpoints-available-for-github-app-user-access-tokens">user access tokens</a>
+  but not for <a href="https://docs.github.com/en/rest/authentication/endpoints-available-for-github-app-installation-access-tokens">installation access tokens</a>.</li>
+<li><strong>User access token</strong> (<a href="https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-with-a-github-app-on-behalf-of-a-user">on behalf of a user</a>):
+  the app can reach only what the user can, what the app has permission for,
+  and accounts where the app is installed, i.e. the intersection; requests "will
+  be attributed to that user", shown as the user's avatar with the app's badge.
+  It needs one authorization by the user in a browser (web or device flow). By
+  default it expires after eight hours and comes with a refresh token that
+  expires after six months and is single-use: "Once you use a refresh token, that
+  refresh token and the old user access token will no longer work"
+  (<a href="https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens">refreshing</a>).
+  An app can opt out of expiry, and then its user access tokens do not expire.</li>
+</ul>
+<p><strong>Per role.</strong> Status and review use installation tokens: they only label their
+own output, need no user identity, and an app author is the provenance they are
+for. Implement/fix and the executor act as cgwalters-bot today, and code depends
+on it: agentic-job's apply forks into the account <code>GET /user</code> names and refuses a
+token without one; <code>poll --apply</code> requires <code>GET /user</code> to be the configured bot;
+<code>dispatch --apply</code> requires GraphQL <code>viewer</code> to be a plan writer; and poll,
+coordinator and executor find their own markers and logs by the bot's login. So
+those two use user access tokens on behalf of cgwalters-bot, which keep every one
+of those checks working and add the app's badge.</p>
+<p>User tokens have a drawback: their refresh tokens are single-use. A workflow that
+refreshes must write the new refresh token back to a secret before the next run.
+That job needs a Secrets: write credential, and two concurrent runs
+refreshing at once lock one of them out. That fails the gut check, so implement
+and executor apps <strong>opt out of user-token expiry</strong>: cgwalters-bot authorizes each
+once (device flow), and the operator stores the token as that role's secret
+where the steps that use it can read it: the <code>agent-apply</code> environment for
+implement/fix, and for the executor an organization or repository secret as
+<code>CGWALTERS_BOT_PAT</code> is now, since poll's jobs name no environment. That token is long-lived like the PAT it replaces,
+but bounded by the app's permissions instead of the bot's, attributed to the app
+as well as the bot, and revoked per app. Moving these roles to installation tokens
+later needs the code above to stop requiring a user: a fork owner other than
+<code>GET /user</code>, and the bot login configurable as the app's.</p>
+<h2 id="provenance-agent-board-can-read">Provenance agent-board can read<a class="headerlink" href="#provenance-agent-board-can-read" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Token</th>
+<th>REST comment <code>user.login</code></th>
+<th>REST <code>performed_via_github_app.id</code></th>
+<th>GraphQL <code>author</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>installation</td>
+<td><code>SLUG[bot]</code>, <code>type: Bot</code></td>
+<td>the app's id</td>
+<td><code>Bot</code>, <code>login: SLUG</code>, <code>databaseId</code> the bot account's id</td>
+</tr>
+<tr>
+<td>user access token</td>
+<td><code>cgwalters-bot</code>, <code>type: User</code></td>
+<td>the app's id (expected; staging confirms)</td>
+<td><code>User</code>, <code>login: cgwalters-bot</code></td>
+</tr>
+<tr>
+<td>PAT (today)</td>
+<td><code>cgwalters-bot</code></td>
+<td><code>null</code></td>
+<td><code>User</code>, <code>login: cgwalters-bot</code></td>
+</tr>
+</tbody>
+</table>
+<p>The REST <a href="https://docs.github.com/en/rest/issues/comments#get-an-issue-comment">issue comment</a>
+schema has <code>performed_via_github_app</code>, null or an app object with <code>id</code>. The
+GraphQL <code>IssueComment</code> has no app field, only <code>author</code>
+(<a href="https://docs.github.com/en/graphql/reference/objects#issuecomment">schema</a>),
+so in GraphQL a user-token comment is indistinguishable from the PAT's.</p>
+<p>An installation token's provenance can be read everywhere from its author;
+a user token's provenance can only be read through REST. agent-board's input
+rule reads authors through GraphQL and refuses any non-<code>User</code> author (<code>board-forge/src/input.rs</code>)
+unless the caller passes the status app's id (<code>dispatch --collaborators-only
+--status-app-id ID</code>, the input-rule step of tracker#766): then an issue
+comment by a <code>Bot</code> author is admitted when REST's <code>performed_via_github_app.id</code>
+on that comment is the configured app id (<a href="../job-plans/#collaborator-input">collaborator input</a>).
+Login text alone is not enough because the <code>SLUG</code> user name of a <code>Bot</code> author
+is a separate account anyone may hold (the input rule's <code>renovate</code> note), and
+another app's bot may write too. Poll and executor match their own markers,
+which the status app does not write, and keep matching <code>cgwalters-bot</code>, which
+user tokens preserve.</p>
+<p>Moving review has the same prerequisite on the poll side: poll counts a review
+job's verdict only when the review's GraphQL author is <code>github-actions[bot]</code>
+(<code>ACTIONS_BOT_ID</code> in <code>board-forge/src/poll.rs</code>). Reviews submitted by the review
+app would be ignored, so auto-merge would stop (failing closed) until poll is
+configured with the review app's bot account id instead.</p>
+<h2 id="creating-the-apps">Creating the apps<a class="headerlink" href="#creating-the-apps" title="Permanent link">&para;</a></h2>
+<p>GitHub has no API that registers an app from a token. The REST
+<a href="https://docs.github.com/en/rest/apps/apps">Apps</a> endpoints create installation
+tokens and manage installations; the only one that creates an app is
+<code>POST /app-manifests/{code}/conversions</code>, whose <code>code</code> GitHub issues only after a
+person clicks <strong>Create GitHub App</strong> on
+<code>https://github.com/organizations/ORG/settings/apps/new</code>, within an hour
+(<a href="https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest">manifest flow</a>).
+Its response holds the app id and the private key, returned only then. So a
+command can automate everything but one click per app, plus the installation,
+which is also a browser step.</p>
+<p>Prior art: fullsend's <a href="https://github.com/fullsend-ai/fullsend/blob/e26f6360e9c22eb8c3ab7bd0057732d21066853f/internal/appsetup/appsetup.go"><code>internal/appsetup/appsetup.go</code></a>
+posts the manifest form from a localhost page, takes the code on a localhost
+callback, converts it, stores the key at once, reuses an app whose key is already
+stored, and reports a lost key (to be regenerated in the app's settings) rather
+than recreating the app. Its <a href="https://github.com/fullsend-ai/fullsend/blob/e26f6360e9c22eb8c3ab7bd0057732d21066853f/internal/statuscomment/statuscomment.go"><code>internal/statuscomment/statuscomment.go</code></a>
+mints a fresh client (<code>refreshClient</code>) before posting the start and again before
+posting the completion, so the completion of a long run never uses the token
+minted at its start. tracker#766's <code>apps create</code> step follows the
+first; the actions mint step follows the second.</p>
+<h3 id="agent-board-apps-create"><code>agent-board apps create</code><a class="headerlink" href="#agent-board-apps-create" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>agent-board<span class="w"> </span>apps<span class="w"> </span>create<span class="w"> </span>--org<span class="w"> </span>cgwalters-forge<span class="w"> </span>--role<span class="w"> </span>status<span class="w"> </span>--key-file<span class="w"> </span>status.pem
+</code></pre></div>
+<p>It reads the role from the roles config (<code>--config FILE</code>, JSON, unknown fields
+refused; default <a href="file:///home/runner/work/_temp/agent-home/work/agent-board/policy/apps.json"><code>policy/apps.json</code></a>): each role's app
+<code>name</code>, optional <code>slug</code> (when GitHub's differs from the name lowercased with
+hyphens), <code>description</code>, <code>url</code> (default <code>https://github.com/ORG</code>) and <code>public</code>
+(default false), its <code>permissions</code> and its <code>events</code>. <code>{org}</code> in a <code>name</code> or
+<code>description</code> stands for <code>--org</code>, so the default config names another
+organization's apps after it (<code>example-org-status</code> for <code>--org example-org</code>):
+app names are global on GitHub. The chosen role's name over 34 characters
+after substitution is refused before anything is created (the default
+<code>{org}-implement</code> fits a login of up to 24); pass a <code>--config</code> with shorter names.
+The manifest it builds has an inactive webhook, as no role receives events.</p>
+<ol>
+<li>It looks the app up with <code>GET /apps/SLUG</code>, using <code>GH_TOKEN</code> if set (a private
+   app is visible only to a member's token). An app owned by another account is
+   refused. An existing app is reused only with <code>--key-stored</code>, the operator's
+   word that its key is stored; it then prints the app's id and stops. Without
+   that flag it reports the key lost and how to generate a new one in the app's
+   settings, and creates nothing: GitHub returns a key only at creation.</li>
+<li>Otherwise it serves a page on <code>127.0.0.1</code> on an ephemeral port and prints its
+   URL. Opened in a browser signed in as an organization owner, the page posts
+   the manifest to <code>https://github.com/organizations/ORG/settings/apps/new</code> with a
+   random <code>state</code>; the operator clicks <strong>Create GitHub App</strong>, and GitHub redirects
+   to the localhost callback with a code. A callback with any other <code>state</code> ends
+   the run without converting, since any site the browser visits could send one.
+   The server waits at most 15 minutes and answers at most 32 requests.</li>
+<li>It exchanges the code with <code>POST /app-manifests/CODE/conversions</code> and writes the
+   private key only where the operator named: <code>--key-file FILE</code> (created with
+   mode 0600, before the flow starts, and never overwritten) or <code>--key-stdout</code>
+   (then everything else goes to stderr). One of them is required to create.
+   The client secret and webhook secret in the response are discarded.</li>
+<li>It prints the app id, slug, settings and install URLs, and the names to store
+   them under: variable <code>ROLE_APP_ID</code> and secret <code>ROLE_APP_PRIVATE_KEY</code> (role
+   uppercased, hyphens as underscores). A fresh creation also writes the client
+   id for the device flow to stderr; reusing a stored key (<code>--key-stored</code>) does
+   not, so read it from the app's settings page then.</li>
+</ol>
+<p>Installing the app, and for implement and executor enabling device flow and
+opting out of user-token expiry in the app's settings, remain browser steps; a
+manifest cannot set them. Not verified against github.com yet: the tests use
+fake transports and a localhost client.</p>
+<h2 id="where-tokens-live-and-expiry">Where tokens live and expiry<a class="headerlink" href="#where-tokens-live-and-expiry" title="Permanent link">&para;</a></h2>
+<p>App credentials reach only the steps that write: apply, the status steps
+(<code>notify</code>, <code>session</code>, <code>conclude</code>), review's <code>submit</code>, <code>refusal</code> and <code>status</code>, the
+executor and the poll steps, the same steps that hold <code>CGWALTERS_BOT_PAT</code> or a
+write-scoped job token now. Installation tokens are minted in the step that uses them, with a pinned
+<code>actions/create-github-app-token</code>, from the app id (variable) and private key
+(secret), narrowed to the repositories and permissions of that step.</p>
+<p>No renewal sidecar is needed. A sidecar would have to place a new token into the
+environment of a process that is already running, and only a long-lived process
+holding a token needs that. There is no such process here: agents never have a
+write token, and every writing step is short (the longest, poll's board job, is
+bounded at 40 minutes; agentic-job's apply at 15 and conclude at 5; the executor
+step at 8), so a token minted at the step's start outlives it. A status comment
+written after a six-hour agent run is written by <code>conclude</code>, which mints its own.
+A step that might outlast an hour mints again before a later write, as fullsend
+does, or on a 401, inside the same process. User tokens for implement and
+executor do not expire (see above), so they need neither.</p>
+<h2 id="staging-test-on-cgwalters-forge-stage">Staging test on cgwalters-forge-stage<a class="headerlink" href="#staging-test-on-cgwalters-forge-stage" title="Permanent link">&para;</a></h2>
+<p>Proves the provenance table with one app; run by the operator, since creating an
+app needs the browser. Use the disposable repository cgwalters-forge-stage/board-test.</p>
+<ol>
+<li>The operator creates one app, <code>agent-board-stage-test</code>, owned by
+   cgwalters-forge-stage, with Issues: write, Pull requests: write, no webhook,
+   "Expire user authorization tokens" opted out and device flow enabled, and
+   installs it on cgwalters-forge-stage/board-test only. They store its id and
+   private key outside any agent's reach. cgwalters-bot must be able to comment
+   on board-test, and, unless the app is public, be a member of
+   cgwalters-forge-stage to authorize it.</li>
+<li>Installation token: mint one for the installation (for example
+   <code>actions/create-github-app-token</code> in a staging workflow) and post a comment on a
+   test issue with <code>gh api repos/cgwalters-forge-stage/board-test/issues/N/comments -f body=installation</code>.
+   Also run <code>gh api user</code> and <code>gh api graphql -f query='{viewer{login}}'</code> with it.</li>
+<li>User access token: signed in as cgwalters-bot, authorize the app with the
+   device flow, then post a comment on the same issue with <code>body=user</code>, and run
+   <code>gh api user</code> and the same <code>viewer</code> query.</li>
+<li>Read both comments back with <code>gh api repos/cgwalters-forge-stage/board-test/issues/N/comments --jq '.[] | {body, login: .user.login, type: .user.type, app: .performed_via_github_app.id}'</code>
+   and through GraphQL with <code>author { __typename login ... on Bot { databaseId } }</code>.</li>
+<li>For the Workflows assumption: add Contents: write (not Workflows) to the app,
+   and merge a test pull request that changes a file under <code>.github/workflows/</code>
+   with an installation token (<code>gh pr merge --rebase</code>).</li>
+<li>Delete the test comments and pull request branch, and as cgwalters-bot revoke
+   the app's authorization (Settings, Applications, Authorized GitHub Apps).</li>
+</ol>
+<p>Expected, from the documentation above except where marked:</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Installation token</th>
+<th>User access token</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>REST <code>user.login</code> / <code>type</code></td>
+<td><code>agent-board-stage-test[bot]</code> / <code>Bot</code></td>
+<td><code>cgwalters-bot</code> / <code>User</code></td>
+</tr>
+<tr>
+<td>REST <code>performed_via_github_app.id</code></td>
+<td>the app's id</td>
+<td>the app's id (assumed)</td>
+</tr>
+<tr>
+<td>GraphQL <code>author</code></td>
+<td><code>Bot</code> <code>agent-board-stage-test</code></td>
+<td><code>User</code> <code>cgwalters-bot</code></td>
+</tr>
+<tr>
+<td><code>GET /user</code></td>
+<td>refused</td>
+<td><code>cgwalters-bot</code></td>
+</tr>
+<tr>
+<td>GraphQL <code>viewer.login</code></td>
+<td>unknown</td>
+<td><code>cgwalters-bot</code></td>
+</tr>
+<tr>
+<td>merge touching a workflow without Workflows</td>
+<td>refused (assumed)</td>
+<td>not run</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Results: pending the operator's app.</strong> This worker cannot create an app, so none
+of the above has been observed. The rows to confirm before any role moves are
+<code>performed_via_github_app</code> for the user token (the executor and implement provenance
+rests on it), <code>viewer</code> for the installation token, and the workflow merge.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["content.code.copy","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      
+    
+  </body>
+</html>

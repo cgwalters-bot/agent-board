@@ -1,0 +1,3225 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Coordinate coding agents through a forge&#x27;s project board, its issues and their pull requests.">
+      
+      
+      
+        <link rel="canonical" href="/docs/epic-plans/">
+      
+      
+      
+        <link rel="prev" href="../dispatch/">
+      
+      
+        <link rel="next" href="../eval/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../favicon.svg">
+      <meta name="generator" content="zensical-0.1.1">
+    
+    
+      
+        <title>Epic plans - agent-board</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="agent-board" class="md-header__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            agent-board
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Epic plans
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="agent-board" class="md-nav__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    agent-board
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  agent-board
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Docs
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broker-probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broker probe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci-health/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Rolling CI health
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A day's agent spend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Design
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../digest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly digests
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dispatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Dispatch
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#format" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Format
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#refusals" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Refusals
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#who-may-write-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Who may write one
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dry-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Dry run
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#apply" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Apply
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eval/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Three-arm role evaluation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../forges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-workqueue-comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../job-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Job plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator interaction
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poll/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pull request follow-up
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-train/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Release train
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  v1 release readiness
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review drafts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Setup
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../supervisor-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_26" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_26" id="__nav_2_26_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_26_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_2_26">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Pass
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/action-first/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Action-first pull requests (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/admission/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Candidate admission
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/blockers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Blockers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/board-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Board status
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/bot-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First-party bot drafts (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly budget
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/built/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What is built
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/change-walk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Change-driven pull request walk
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/conditional-responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Persisting conditional responses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One configuration file
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local GitHub credentials
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/daily-sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Daily sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/discovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Top-down discovery
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/drop-list/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drop list
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epic-focus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic focus
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/features-left-off/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supported features left off
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/followed-intake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Followed issue intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/graphql-reuse/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GraphQL item reuse (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/holds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The holds snapshot
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/infrastructure-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Infrastructure stops
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/issue-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Living issue status (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/lean-reads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Lean reads (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/leases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Leases
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/local-defaults/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local configuration defaults
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/maintain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintain
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/midstream-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Midstream issue migration
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/needs-you/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/next-pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The next pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/one-pr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pull request on demand (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-direction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub operator-direction intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator questions, not engineering parking
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/order/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Order and effects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/outcome/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass outcome
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/overdue-runs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Overdue dispatch runs
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pass-view/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass view
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Largest-headroom pool routing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pr-backpressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository PR backpressure
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/public-state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Public state
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/quiet-waits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quiet pull request waits (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Trying a pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/repository-guidance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository guidance
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/request-budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The request budget from the rate limit
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reruns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reruns
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reserve-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reserving the operator
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/review-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review setup diagnostic
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reviews
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/revisits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revisits
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/stall-alarms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Stall alarms
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/start-failures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Start failures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/starts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Starting work
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/state-store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The state store
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/today/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Today
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Usage pacing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/weekly-sweep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The weekly sweep
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#format" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Format
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#refusals" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Refusals
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#who-may-write-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Who may write one
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dry-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Dry run
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#apply" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Apply
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+
+<h1 id="epic-plans">Epic plans<a class="headerlink" href="#epic-plans" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>This text is LLM generated.</p>
+</blockquote>
+<p>An epic plan is a coordinator's proposed changes to an epic's sub-issues,
+written as a comment on the epic (slice 2 of
+<a href="https://github.com/cgwalters-forge/tracker/issues/572">tracker#572</a>). Like a
+<a href="../job-plans/">job plan</a> it is a proposal: agent-board checks it against bounds
+from the caller's configuration, and only those bounds limit what it may change.
+<code>epic plan --dry-run</code> prints the GitHub mutations a plan would make.
+<code>epic apply ISSUE --config FILE</code> previews by default; <code>--apply</code> acts with the
+configured bot's token. Ordering is expressed only by sub-issue Priority.
+A child job plan's optional <code>effort</code> survives child-plan creation, but omit it
+for now: no caller accepts it yet (<a href="../job-plans/#model-effort-caller-deployment-required">model effort</a>).</p>
+<p>Apply and its preview require positive evidence of the parent's <code>epic</code> label;
+apply checks it again after claiming. This prevents the planner from starting
+decompositions on ordinary issues or its own new children. Anyone with triage
+access to the repository can add the label, and so can the bot; the plan's
+bounds are the limit. With <code>label_by_operator</code> in the <a href="#apply">configuration</a>,
+the newest <code>epic</code> labeling must also be the configured operator's or bot's.
+A closed epic refuses every plan, in the dry run, the preview and apply (again
+after claiming): closing it is the operator's decision that the decomposition
+is finished or dropped, so a plan written before may not add to or change it.
+Only where the configuration allows it may a plan close the epic itself
+(<a href="#format"><code>close_epic</code></a>).</p>
+<p>On a Forgejo board, <code>agent-board pass</code> applies the same plans, with
+relationship comments in place of sub-issues and <code>priority/</code> labels in place
+of the board's Priority, and refuses a whole plan with an action Forgejo has
+no mechanism for (<a href="../forges/#epics">Forgejo epics</a>). <code>epic plan</code> and
+<code>epic apply</code> read and write GitHub only.</p>
+<h2 id="format">Format<a class="headerlink" href="#format" title="Permanent link">&para;</a></h2>
+<p>One fenced block with the info string <code>agent-board-epic-plan</code>, at the start of
+a line, holding one JSON object:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="sb">```agent-board-epic-plan</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="s">{</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="s">  "schema": "agent-board/epic-plan/v1",</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="s">  "request": "coordinator-123",</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="s">  "epic": "cgwalters-forge/tracker#572",</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="s">  "actions": [</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="s">    {"type": "create_sub_issue", "repo": "cgwalters-forge/agent-board",</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="s">     "title": "epic apply", "body": "...",</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="s">     "plan": {"schema": "agent-board/job-plan/v1", "kind": "implement",</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="s">              "runner": "hosted", "brief": "..."}},</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="s">    {"type": "set_priority", "new": 1, "value": "P1"},</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="s">    {"type": "close_sub_issue", "issue": "cgwalters-forge/tracker#573", "reason": "..."},</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="s">    {"type": "rescope_sub_issue", "issue": "cgwalters-forge/agent-board#63",</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="s">     "body": "...", "reason": "..."}</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="s">  ]</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="s">}</span>
+<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="sb">```</span>
+</code></pre></div>
+<p><code>request</code> is optional correlation metadata: a string of 1 to 128 ASCII letters,
+digits or hyphens (<code>[A-Za-z0-9-]</code>). It grants no authority and is not a replay key.
+Plans without it remain valid. See <a href="file:///home/runner/work/_temp/agent-home/work/agent-board/docs/epic-plans.schema.json">the schema</a> for the
+structural format; runtime checks also enforce the bounds and relationships below.</p>
+<p><code>epic</code> must be the issue the plan is on. Each action is one of:</p>
+<table>
+<thead>
+<tr>
+<th><code>type</code></th>
+<th>Fields</th>
+<th>Mutations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>create_sub_issue</code></td>
+<td><code>repo</code>, <code>title</code>, <code>body</code>; optional <code>labels</code>, <code>question</code>, <code>plan</code>, <code>stacks_on</code>, <code>blocked_by</code></td>
+<td>Create the issue, link <code>blocked_by</code>, link it to the epic, enroll it in the project with its Priority, and post <code>plan</code> as a job plan</td>
+</tr>
+<tr>
+<td><code>attach_sub_issue</code></td>
+<td><code>issue</code></td>
+<td>Link the existing issue to the epic</td>
+</tr>
+<tr>
+<td><code>post_job_plan</code></td>
+<td><code>issue</code>, <code>plan</code></td>
+<td>Post one job-plan comment on an existing open child; requires <code>existing_child_plans</code></td>
+</tr>
+<tr>
+<td><code>close_sub_issue</code></td>
+<td><code>issue</code>, <code>reason</code></td>
+<td>Comment the reason, close as not planned</td>
+</tr>
+<tr>
+<td><code>rescope_sub_issue</code></td>
+<td><code>issue</code>, <code>body</code>, <code>reason</code></td>
+<td>Replace the body, comment the reason</td>
+</tr>
+<tr>
+<td><code>set_priority</code></td>
+<td><code>issue</code> or <code>new</code>, <code>value</code></td>
+<td>Set the board's Priority</td>
+</tr>
+<tr>
+<td><code>close_epic</code></td>
+<td><code>reason</code>; optional <code>moved_to</code></td>
+<td>Comment the reason (and where the work moved) on the epic, close it as completed</td>
+</tr>
+</tbody>
+</table>
+<p><code>close_epic</code> lets a plan end an epic with nothing left to do, which would
+otherwise be replanned empty on every pass. It must be the plan's last
+action, the plan may not create a sub-issue, and every sub-issue must be
+closed, before or by an earlier <code>close_sub_issue</code> in the plan, unless
+<code>moved_to</code> (<code>OWNER/REPO#N</code>, in a configured repository, neither the epic nor
+one of its sub-issues) names the issue now tracking what is left open. Apply
+and its preview refuse it unless the configuration sets
+<a href="#apply"><code>close_epic</code></a>; the dry run, which has no configuration, shows it.</p>
+<p><code>issue</code> is <code>OWNER/REPO#N</code>; <code>new</code> is the 1-based position of an earlier
+<code>create_sub_issue</code> in <code>actions</code>. A job plan in a create's <code>plan</code> has every field of a job
+plan except <code>repo</code> and <code>item</code>, which are the new issue's. In the dry run's
+output the new issue's number is <code>NEW-k</code>, and project fields are named by field
+and option, which apply resolves to node IDs.</p>
+<p><code>post_job_plan</code> preserves planning for existing children without filing duplicate
+issues. Its <code>plan</code> takes <code>schema</code>, <code>kind</code>, <code>runner</code>, <code>brief</code>, and optional <code>pool</code>
+and <code>effort</code>, as in the schema's <code>job</code> definition; all other fields are refused,
+including <code>repo</code>, <code>item</code>, <code>target_repo</code>, <code>stacks_on</code> and <code>past_cap</code>. The controller
+binds repo and item to the action's <code>issue</code>. The target must already be an open
+child of this open epic, in a configured repository, before and after claiming;
+an issue attached by this same plan is not eligible. Duplicate job-plan actions,
+closing that child in the same plan, and closing the epic after posting a job
+plan are refused. It uses one action of the existing 20-action limit and one
+comment write, plus the plan's existing claim and receipt writes. A dry run
+shows the bound job-plan comment, and an applying pass charges its write cap.
+Only trusted epic-plan writers can propose it; the bot posts it, so child-plan
+selection must trust the bot as planner, just as for new children.</p>
+<p>Epic-idle planning must answer with exactly one comment on its own epic holding
+one <code>agent-board-epic-plan</code>, using <code>post_job_plan</code> for existing children and
+<code>create_sub_issue</code> with <code>plan</code> only for genuinely new slices. The existing epics
+controller applies that proposal. Do not post comments directly on children or
+widen fixed-item comment bounds.</p>
+<p>The failed <a href="https://github.com/cgwalters-forge/tracker/actions/runs/42561654848">idle run 42561654848</a>
+and <a href="https://github.com/cgwalters-forge/tracker/actions/runs/42561645145">idle run 42561645145</a>
+received the child-comment brief as a <code>workflow_dispatch</code> task input in
+<code>dispatch.yml</code>, at caller revision <code>38169f45cf43c9e25ef93f93361b7facfd37e4f9</code>.
+Their <code>run / check / check</code> jobs refused <code>item_number</code> outside the caller's
+fixed item. That input is not <code>pass/epics.rs::planning_brief</code>: at revision
+<code>549179c05eac95321c5e860e80aaed2c93c7622e</code> it already requests an epic-level
+comment. The caller's poll/supervisor workflow pin at that time was
+<code>7448aaf1deaf840e2833b79d1a61cbb56193ca24</code>; its installer release record named
+<code>819bb77db70b451874317aff4ea4b61ab174557e</code>. Neither is evidence that the pass
+produced this task. The process that supplied that dispatch input has not been
+identified; correcting this library's brief alone cannot establish deployment
+recovery. The regression fixture records the observed input separately from a
+representative corrected single-comment handback, exercised against fixed-item
+admission and controller application for both existing and new children.</p>
+<p><code>stacks_on</code> names the slice a new one builds on: <code>k</code>, an earlier
+<code>create_sub_issue</code> with an implement plan, or <code>OWNER/REPO#N</code>, an open
+sub-issue, in the same repository either way. It needs an implement <code>plan</code>,
+which gets it as its <a href="../job-plans/#stacking"><code>stacks_on</code></a> (apply fills in a
+new slice's number), so its run starts from the lower slice's pull request
+branch and its pull request targets that branch. Slices that change the same
+files should stack, in the order they can land; independent slices name no
+<code>stacks_on</code> and stay on the default branch. The planning brief that asks for
+these plans is the caller's, and should say so.</p>
+<p><code>blocked_by</code> names the issue a new one waits on: <code>k</code>, an earlier
+<code>create_sub_issue</code>, or <code>OWNER/REPO#N</code>, any issue in a configured repository
+but the epic (which closes only once its sub-issues are done, so one blocked by
+it would never be unblocked). Apply links it with GitHub's blocked-by
+dependency right after the create, before the new issue is a sub-issue or on
+the board, so no pass finds it schedulable without that dependency, even if
+the apply stops there. Unlike <code>stacks_on</code> it says nothing about branches.</p>
+<p><code>attach_sub_issue</code> links an existing issue, in a configured repository and
+not yet a sub-issue of the epic, to it. It keeps the Priority it has; a later
+<code>set_priority</code> with the same <code>issue</code> may set one, and nothing else in the plan
+may act on it, since it was not a sub-issue when the plan was checked. Apply
+and its preview refuse it unless the configuration sets
+<a href="#apply"><code>attach_sub_issue</code></a>; <code>epic plan --dry-run</code>, which has no
+configuration, shows it.</p>
+<p>Apply and its preview read each existing issue an <code>attach_sub_issue</code> or a
+<code>blocked_by</code> names before claiming the plan, so a number that is no issue (a
+typo, or a pull request's) stops it with an error before any write rather
+than part way, after the new issues are made. An issue that already has
+another parent is still refused only by GitHub, when it is attached.</p>
+<p>A new issue labelled <code>needs-human</code> (any case) needs a <code>question</code> (up to 4,000
+characters), which apply appends to its body as <code>Q: ...</code>. The label is the
+<a href="../architecture/#one-marker-for-the-operator">one marker</a> that the operator
+must act, and the question says what for; answering is acting and taking the
+label off. It is not a question issue of <code>agent-board ask create</code>: it has no
+<code>question</code> label, assignee or <code>Blocks:</code> line, so <code>ask list</code> and <code>ask resolve</code>
+do not see it. A <code>question</code> without the label is refused too: the label
+without a question holds the issue with nothing to answer, and a question
+without the label waits for an answer no one was asked for.</p>
+<p>So one operator instruction, such as "make GitLab first class, P0, and get a
+test token", is one plan's actions, applied where the configuration sets
+<code>attach_sub_issue</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">[</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"attach_sub_issue"</span><span class="p">,</span><span class="w"> </span><span class="nt">"issue"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/agent-board#300"</span><span class="p">},</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"set_priority"</span><span class="p">,</span><span class="w"> </span><span class="nt">"issue"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/agent-board#300"</span><span class="p">,</span><span class="w"> </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"P0"</span><span class="p">},</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"create_sub_issue"</span><span class="p">,</span><span class="w"> </span><span class="nt">"repo"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/agent-board"</span><span class="p">,</span><span class="w"> </span><span class="nt">"title"</span><span class="p">:</span><span class="w"> </span><span class="s2">"GitLab test token"</span><span class="p">,</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">   </span><span class="nt">"body"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span><span class="w"> </span><span class="nt">"labels"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"needs-human"</span><span class="p">],</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">   </span><span class="nt">"question"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Which GitLab account should own the test token?"</span><span class="p">},</span>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"create_sub_issue"</span><span class="p">,</span><span class="w"> </span><span class="nt">"repo"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OWNER/agent-board"</span><span class="p">,</span><span class="w"> </span><span class="nt">"title"</span><span class="p">:</span><span class="w"> </span><span class="s2">"GitLab live test"</span><span class="p">,</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">   </span><span class="nt">"body"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span><span class="w"> </span><span class="nt">"blocked_by"</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="p">,</span>
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">   </span><span class="nt">"plan"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"schema"</span><span class="p">:</span><span class="w"> </span><span class="s2">"agent-board/job-plan/v1"</span><span class="p">,</span><span class="w"> </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"implement"</span><span class="p">,</span>
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">            </span><span class="nt">"runner"</span><span class="p">:</span><span class="w"> </span><span class="s2">"hosted"</span><span class="p">,</span><span class="w"> </span><span class="nt">"brief"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">}},</span>
+<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">  </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"set_priority"</span><span class="p">,</span><span class="w"> </span><span class="nt">"new"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span><span class="w"> </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"P0"</span><span class="p">}</span>
+<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="p">]</span>
+</code></pre></div>
+<h2 id="refusals">Refusals<a class="headerlink" href="#refusals" title="Permanent link">&para;</a></h2>
+<p>The plan is refused if any action is, and every refused action is named with
+its position and reason. Only the epic the plan is on is protected as an
+epic: a sub-issue that is itself an epic is treated as any sub-issue. Refused are:</p>
+<ul>
+<li>an issue that is neither new nor a current sub-issue of the epic (read from
+  GitHub at check time), and a closed sub-issue, which a plan may not revive
+  (a <code>close_sub_issue</code> or <code>set_priority</code> of one is not refused but satisfied:
+  it makes no mutations, and the dry run and status list it as <code>satisfied</code>, so
+  a plan that went stale when its pull request merged still applies; the pass
+  plans an epic again, rather than holding it for a person, whose plan is
+  refused only for naming sub-issues closed since: while that request waits
+  for its plan (a day) the epic is held as <code>other</code>, and a stale plan that
+  answers such a request, or that request getting no plan in a day, is held
+  for the operator);</li>
+<li>a repository not given with <code>--allow-repo</code>;</li>
+<li>any change to the epic itself, whose text, priority and labels are the
+  operator's, and an <code>epic</code> label on a new issue, which would let the planner
+  start epics of its own;</li>
+<li>a Priority not given with <code>--priority-option</code>;</li>
+<li>unknown fields and action types, anywhere, including in a job plan, and a
+  <code>stacks_on</code> in a job plan rather than on its action;</li>
+<li>a <code>stacks_on</code> without an implement plan, or naming anything but an earlier
+  new slice with one or an open sub-issue, of the same repository;</li>
+<li>a <code>blocked_by</code> naming anything but an earlier new issue or an issue in a
+  configured repository, or naming the epic;</li>
+<li>an <code>attach_sub_issue</code> of the epic or of one of its sub-issues, open or
+  closed, and any action on an attached issue but its <code>set_priority</code>;</li>
+<li>a <code>needs-human</code> label (in any case) without a <code>question</code>, a <code>question</code>
+  without the label, and a question holding an <code>```agent-board-plan</code> fence;</li>
+<li>two actions of one type on one issue, or any other action on an issue the
+  plan closes, a new slice that stacks on it included: its run would start
+  unstacked once the pull request it was written to build on is abandoned;</li>
+<li>a <code>close_epic</code> that is not the last action, follows a <code>create_sub_issue</code>
+  or an <code>attach_sub_issue</code>, or, without <code>moved_to</code>, leaves a sub-issue open
+  or closes an epic that never had one;</li>
+<li>a <code>reason</code> holding an <code>```agent-board</code> fence or a <code>&lt;!--</code> marker: it is
+  posted as a comment by the applier, which may also be a plan writer, where it
+  would count as a plan or a dispatch record;</li>
+<li>a <code>body</code> holding an <code>```agent-board-plan</code> fence: the pass's <code>bodyPlans</code>
+  would take it as the issue's plan, unchecked against the issue it names;</li>
+<li>more than 20 actions, titles over 256 characters, bodies over 60,000 and
+  reasons over 4,000, and empty text;</li>
+<li>in apply and its preview (before and after claiming), more
+  <code>create_sub_issue</code> and <code>attach_sub_issue</code> actions than the epic has room
+  for: GitHub allows 100 sub-issues, closed ones included, and refuses the
+  link after the issue is created. Forgejo's relationship list allows 50
+  children. The GitHub planning brief gives the planner the remaining room,
+  including zero: a full epic can still be replanned to close or rescope
+  existing children or change their Priority. If new children are needed on
+  a full epic, the operator can file a successor epic.</li>
+</ul>
+<p>The pass treats an unclaimed plan whose only validation failures are actions
+targeting currently closed sub-issues as stale and requests a fresh whole plan.
+It never drops those actions, changes the closed children, or applies a subset.
+The classification checks the entire plan again with only the closed-target
+restriction relaxed, including the caller's opt-ins; mixed invalidity stays
+held for the operator. This does not relax <code>epic apply</code> or its preview: both
+still refuse the plan. The pass uses its existing planning-comment reuse and
+in-flight detection. It asks once for a stale plan to be replaced; an unanswered
+request after a day or a replacement that is stale again is held for the
+operator, not dispatched on every pass.
+Human holds and request, write and dispatch caps remain in force. Partial or
+ambiguous apply receipts remain held for recovery or operator inspection.</p>
+<h2 id="who-may-write-one">Who may write one<a class="headerlink" href="#who-may-write-one" title="Permanent link">&para;</a></h2>
+<p>As for job plans: only the operator's (<code>--operator</code>) and the planner's
+(<code>--planner</code>) comments count, the newest written or edited wins, and a newest
+plan that is invalid or last edited by anyone else stops the check rather than
+falling back to an older one. See <a href="../job-plans/#who-may-write-one">job plans</a>.
+For apply, the planner is the configuration's <code>planner</code>; without one it is the
+<code>bot</code>, so every comment the bot writes is then a trusted plan writer's. Name a
+separate planner when it has its own login. The bot still posts the job plans
+of the sub-issues it creates, so dispatching those needs the bot as their
+<code>--planner</code>.</p>
+<h2 id="dry-run">Dry run<a class="headerlink" href="#dry-run" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>agent-board<span class="w"> </span>epic<span class="w"> </span>plan<span class="w"> </span><span class="s2">"</span><span class="nv">$EPIC</span><span class="s2">"</span><span class="w"> </span>--dry-run<span class="w"> </span>--operator<span class="w"> </span><span class="s2">"</span><span class="nv">$OPERATOR</span><span class="s2">"</span><span class="w"> </span>--planner<span class="w"> </span><span class="s2">"</span><span class="nv">$PLANNER</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span>--allow-repo<span class="w"> </span>OWNER/REPO<span class="w"> </span>...<span class="w"> </span>--priority-option<span class="w"> </span>P0<span class="w"> </span>...
+</code></pre></div>
+<p>prints one JSON object a line per mutation, each tagged with its action's
+position, preceded by a <code>{"request":"..."}</code> metadata object when supplied
+(even for an empty plan). Apply's preview uses the same metadata object;
+successful apply and already-claimed output print <code>Request: ...</code> when supplied.
+The dry run names the plan's comment on stderr. It needs a token that can
+read the epic. The caller passes <code>--allow-repo</code> and <code>--priority-option</code> from its own trusted
+epic configuration (the <code>repositories</code> and <code>priorities</code> names of the
+<a href="#apply">Apply</a> <code>--config</code> file; tracker's <code>agent-board.json</code> is not one), never
+from a plan or a dispatcher's inputs.</p>
+<h2 id="apply">Apply<a class="headerlink" href="#apply" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>agent-board<span class="w"> </span>epic<span class="w"> </span>apply<span class="w"> </span><span class="s2">"</span><span class="nv">$EPIC</span><span class="s2">"</span><span class="w"> </span>--config<span class="w"> </span>epic-config.json<span class="w"> </span>--dry-run
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>agent-board<span class="w"> </span>epic<span class="w"> </span>apply<span class="w"> </span><span class="s2">"</span><span class="nv">$EPIC</span><span class="s2">"</span><span class="w"> </span>--config<span class="w"> </span>epic-config.json<span class="w"> </span>--apply
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>agent-board<span class="w"> </span>epic<span class="w"> </span>apply<span class="w"> </span><span class="s2">"</span><span class="nv">$EPIC</span><span class="s2">"</span><span class="w"> </span>--config<span class="w"> </span>epic-config.json<span class="w"> </span>--apply<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span>--expect-request<span class="w"> </span><span class="s2">"</span><span class="nv">$REQUEST</span><span class="s2">"</span><span class="w"> </span>--expect-comment<span class="w"> </span><span class="s2">"</span><span class="nv">$COMMENT_ID</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span>--expect-updated-at<span class="w"> </span><span class="s2">"</span><span class="nv">$UPDATED_AT</span><span class="s2">"</span>
+</code></pre></div>
+<p>To avoid applying a replacement or edited plan after checking it, callers can
+optionally supply these preconditions. Selection is unchanged: the newest trusted
+writer's plan must match every supplied expectation. <code>--expect-request</code> requires
+that exact request string (a missing field refuses); <code>--expect-comment</code> requires
+the numeric comment ID; <code>--expect-updated-at</code> requires the RFC 3339 last-edit time,
+or creation time for an unedited comment, equal as an instant without truncation.
+Preview checks them too. A mismatch reports <code>epic plan precondition failed</code> and
+exits <strong>3</strong>, distinct from an invalid plan (1) and authentication required (4).
+With no flags, behavior is unchanged.</p>
+<p>Apply checks at selection and performs one additional bounded comment read
+immediately before its first write (the claim), then checks again after claiming.
+A mismatch before the claim writes nothing; a change after the claim retains it
+for inspection. These checks do not make GitHub reads and writes transactional;
+callers must still serialize passes. Preconditions do not change replay keys.</p>
+<p>The trusted configuration is a file from the caller repository's protected
+default-branch checkout. Do not populate it from workflow inputs, a plan, or a
+dispatch branch. Its JSON object has these fields (unknown fields are refused):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p">{</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">"operator"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OPERATOR_LOGIN"</span><span class="p">,</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span><span class="nt">"planner"</span><span class="p">:</span><span class="w"> </span><span class="s2">"PLANNER_LOGIN"</span><span class="p">,</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">  </span><span class="nt">"bot"</span><span class="p">:</span><span class="w"> </span><span class="s2">"BOT_LOGIN"</span><span class="p">,</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">  </span><span class="nt">"repositories"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"OWNER/REPO"</span><span class="p">],</span>
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">  </span><span class="nt">"project"</span><span class="p">:</span><span class="w"> </span><span class="s2">"PROJECT_NODE_ID"</span><span class="p">,</span>
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="w">  </span><span class="nt">"priority_field"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Priority"</span><span class="p">,</span>
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="w">  </span><span class="nt">"priority_field_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"FIELD_NODE_ID"</span><span class="p">,</span>
+<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="w">  </span><span class="nt">"priorities"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"P0"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OPTION_ID_0"</span><span class="p">,</span><span class="w"> </span><span class="nt">"P1"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OPTION_ID_1"</span><span class="p">},</span>
+<a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="w">  </span><span class="nt">"default_priority"</span><span class="p">:</span><span class="w"> </span><span class="s2">"P1"</span><span class="p">,</span>
+<a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="w">  </span><span class="nt">"label_by_operator"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="w">  </span><span class="nt">"close_epic"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="w">  </span><span class="nt">"attach_sub_issue"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="w">  </span><span class="nt">"existing_child_plans"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="p">}</span>
+</code></pre></div>
+<p><code>attach_sub_issue</code> is optional and off by default. Off, a plan with an
+<code>attach_sub_issue</code> action is refused. On, a plan writer may link any issue in
+the configured repositories that has no parent to the epic, and every later
+plan may then close or rescope it as any sub-issue: without the opt-in a plan
+reaches only the epic's own sub-issues. <code>agent-board pass</code> does not set it.</p>
+<p>An existing child may already have completed planning or work in flight: letting
+a planner post a new dispatchable job plan can re-arm that work. To keep that
+authority opt-in, <code>existing_child_plans</code> is optional and off by default; off,
+<code>post_job_plan</code> refuses the whole plan. The pass's corresponding caller setting
+is top-level <code>existingChildPlans: true</code>. It does not bypass dispatch's approval,
+hold or active-work checks. Forgejo refuses the option and action rather than
+silently dropping them.</p>
+<p><code>close_epic</code> is optional and off by default. Off, a plan with a <code>close_epic</code>
+action is refused and closing an epic stays the operator's alone; on, a plan
+writer may close one whose sub-issues are all closed, or whose remaining
+work it says has moved (<code>moved_to</code> is its word, not checked further).</p>
+<p><code>label_by_operator</code> is optional and off by default. On, the preview and apply
+(before and after claiming) read the epic's last 100 labelings and refuse
+unless the newest <code>epic</code> one was added by a user whose login is <code>operator</code> or
+<code>bot</code>, since the operator files epics through the bot. An
+app's labeling never counts, and a newest <code>epic</code> labeling older than the last
+100 labelings refuses rather than falling back to an older one. This stops
+someone with only triage access from starting a decomposition
+that the bot then carries out; <code>operator</code> and <code>bot</code> must then differ. GitHub
+names a labeling's label as it is called now, so renaming a label the operator
+once added to <code>epic</code> (which takes write access) would also pass. It covers
+<code>epic apply</code> only, not the supervisor's implement gate
+(<a href="../supervisor-requests/">supervisor</a>).</p>
+<p><code>planner</code> is optional and defaults to <code>bot</code>. IDs and names are configuration,
+not planner-controlled values. A new sub-issue gets its Priority once, as it is
+created: the plan's <code>set_priority</code> of it, else <code>default_priority</code>; not the
+default and then a second change. The
+configured field must be a single-select field. The bot needs issue write and
+project write access. Neither command dispatches a job or changes Status.</p>
+<p>To prevent duplicate creation after a partial or ambiguous write, apply posts
+its receipt, which claims the plan <code>COMMENT-ID@CHANGE-TIME</code>, before any
+mutation and reads it back, as job dispatch does. The oldest claim wins; only
+operator/bot-authored claims count, not a separate planner's. Callers must
+serialize apply passes, since GitHub comment reads are not a transactional
+lock. A claimed plan is a no-op
+on re-run. The claim, not validation, is what stops a replay: a close the plan
+made is satisfied when it is checked again. A foreign edit to the
+plan still refuses it; accepted edits identify a new plan.</p>
+<p>A successful apply prints one line per sub-issue saying what it did, then a
+<code>Review: REVIEW-URL GITHUB-URL</code> line for each issue it wrote to, where the
+control app (<code>https://cgwalters-forge.github.io/review/#issue/OWNER/REPO/N</code>)
+and GitHub show it, then <code>Receipt: URL</code>.</p>
+<p>Apply stops on the first failed request, records each confirmed write (including
+partial actions), and retains the claim. No rollback or automatic retry occurs.
+Inspect a failed or interrupted run and edit/replace the plan to continue.
+Failure to update the receipt is also an error, not permission to retry.
+Receipt deletion by a repository writer can enable replay, as for dispatch.</p>
+<p>For <code>post_job_plan</code>, a confirmed <code>comment</code> write proves completion. An older
+job-plan comment on the child is never proof that an ambiguous new write
+succeeded. A stopped or incomplete receipt retains the claim for inspection;
+re-running it never posts another plan or creates a replacement child.</p>
+<p>The receipt is one comment on the epic, readable first: what the apply did,
+one line per sub-issue with its final state, then one fenced
+<code>agent-board-epic-apply</code> block with the machine detail. It is updated after
+each new sub-issue is created, so an apply cut short still names what it
+made, and once more when the apply ends:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>&lt;!-- agent-board-epic-apply: 1@2026-10-23T13:34:49Z --&gt;
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>Applied [<span class="nt">this epic plan</span>](<span class="na">https://github.com/OWNER/REPO/issues/7#issuecomment-1</span>) at 2026-10-23T13:41:30Z.
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="k">-</span><span class="w"> </span>Created [<span class="nt">agentic-job#715</span>](<span class="na">https://github.com/OWNER/agentic-job/issues/715</span>) (P0)
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="k">-</span><span class="w"> </span>Closed <span class="ni">#611</span> as not planned
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="sb">```agent-board-epic-apply</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="s">{</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="s">  "schema": "agent-board/epic-apply/v1",</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="s">  "plan": "1@2026-10-23T13:34:49Z",</span>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="s">  "outcome": "applied",</span>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="s">  "actions": [</span>
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="s">    {"action": 1, "type": "create_sub_issue", "issue": "OWNER/agentic-job#715",</span>
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a><span class="s">     "priority": "P0", "needs": ["create", "link", "priority", "comment"],</span>
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="s">     "writes": ["create", "link", "priority", "comment"]},</span>
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a><span class="s">    {"action": 2, "type": "set_priority", "issue": "OWNER/agentic-job#715",</span>
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a><span class="s">     "priority": "P0", "needs": ["priority"], "writes": ["folded"]},</span>
+<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a><span class="s">    {"action": 3, "type": "close_sub_issue", "issue": "OWNER/REPO#611",</span>
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a><span class="s">     "needs": ["comment", "patch"], "writes": ["comment", "patch"]}</span>
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a><span class="s">  ],</span>
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a><span class="s">  "fingerprint": [["owner/agentic-job#715", "OPEN"], ["owner/repo#611", "CLOSED"]]</span>
+<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a><span class="s">}</span>
+<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a><span class="sb">```</span>
+</code></pre></div>
+<p><code>outcome</code> is <code>claimed</code> (under way, or cut short before it could say),
+<code>applied</code>, <code>stopped</code> (a request failed) or <code>recovered</code> (cut short, and every
+action's effect later proved by <a href="../pass/built/#what-is-built"><code>agent-board pass</code></a>
+from the identities the receipt confirmed). <code>fingerprint</code> is the sorted list
+of <code>[lowercase OWNER/REPO#N, OPEN-or-CLOSED]</code> pairs for all sub-issues once the
+apply ended (absent where that read failed): membership and state, not body or
+Priority. <code>needs</code> names the writes each action was to make, and <code>writes</code> the
+requests confirmed; a create missing any is shown as <code>Created X, then stopped
+before its ...</code>, naming them. <code>folded</code> is a new sub-issue's
+Priority, set by its create's own write, and <code>blocked_by</code> its blocked-by link,
+which a pass does not read back, so a create with <code>blocked_by</code> cut short
+before that write is confirmed is never recovered. A sub-issue the apply
+created is named only by the identity its create returned, never found by its
+title.
+The hidden first line is the older receipts' claim, kept so that an earlier
+build sees it too. Older receipts, that line with a separate
+<code>&lt;!-- agent-board-epic-fingerprint: JSON --&gt;</code> comment, are still read as
+claims and receipts. A comment by the operator or the bot that looks like a
+receipt but cannot be read, or that anyone else edited, claims every plan:
+apply refuses until a person inspects it.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["content.code.copy","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      
+    
+  </body>
+</html>

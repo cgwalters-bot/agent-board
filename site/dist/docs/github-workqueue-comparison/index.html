@@ -1,0 +1,2955 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Coordinate coding agents through a forge&#x27;s project board, its issues and their pull requests.">
+      
+      
+      
+        <link rel="canonical" href="/docs/github-workqueue-comparison/">
+      
+      
+      
+        <link rel="prev" href="../forges/">
+      
+      
+        <link rel="next" href="../job-plans/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../favicon.svg">
+      <meta name="generator" content="zensical-0.1.1">
+    
+    
+      
+        <title>GitHub work queue comparison - agent-board</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="agent-board" class="md-header__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            agent-board
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              GitHub work queue comparison
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="agent-board" class="md-nav__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    agent-board
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  agent-board
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Docs
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broker-probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broker probe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci-health/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Rolling CI health
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A day's agent spend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Design
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../digest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly digests
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dispatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Dispatch
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../epic-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eval/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Three-arm role evaluation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../forges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-gh-aw-supplies" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What gh-aw supplies
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#maturity-and-integration-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Maturity and integration limits
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#side-by-side-pinned-implementation-versus-intended-design" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Side-by-side (pinned implementation versus intended design)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#options-proposed-work-not-existing-integrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Options (proposed work, not existing integrations)
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Options (proposed work, not existing integrations)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-native-scheduler--board-facade" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        (a) Native scheduler + board facade
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b-continue-ideas-not-code--chosen" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        (b) Continue, ideas not code — chosen
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#c-workqueueops-only-no-native-queue" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        (c) WorkQueueOps only, no native queue
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pinned-sources" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Pinned sources
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../job-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Job plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator interaction
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poll/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pull request follow-up
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-train/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Release train
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  v1 release readiness
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review drafts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Setup
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../supervisor-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_26" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_26" id="__nav_2_26_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_26_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_2_26">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Pass
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/action-first/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Action-first pull requests (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/admission/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Candidate admission
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/blockers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Blockers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/board-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Board status
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/bot-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First-party bot drafts (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly budget
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/built/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What is built
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/change-walk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Change-driven pull request walk
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/conditional-responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Persisting conditional responses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One configuration file
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local GitHub credentials
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/daily-sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Daily sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/discovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Top-down discovery
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/drop-list/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drop list
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epic-focus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic focus
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/features-left-off/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supported features left off
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/followed-intake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Followed issue intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/graphql-reuse/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GraphQL item reuse (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/holds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The holds snapshot
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/infrastructure-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Infrastructure stops
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/issue-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Living issue status (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/lean-reads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Lean reads (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/leases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Leases
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/local-defaults/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local configuration defaults
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/maintain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintain
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/midstream-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Midstream issue migration
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/needs-you/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/next-pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The next pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/one-pr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pull request on demand (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-direction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub operator-direction intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator questions, not engineering parking
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/order/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Order and effects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/outcome/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass outcome
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/overdue-runs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Overdue dispatch runs
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pass-view/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass view
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Largest-headroom pool routing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pr-backpressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository PR backpressure
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/public-state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Public state
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/quiet-waits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quiet pull request waits (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Trying a pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/repository-guidance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository guidance
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/request-budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The request budget from the rate limit
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reruns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reruns
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reserve-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reserving the operator
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/review-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review setup diagnostic
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reviews
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/revisits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revisits
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/stall-alarms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Stall alarms
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/start-failures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Start failures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/starts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Starting work
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/state-store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The state store
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/today/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Today
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Usage pacing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/weekly-sweep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The weekly sweep
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-gh-aw-supplies" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What gh-aw supplies
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#maturity-and-integration-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Maturity and integration limits
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#side-by-side-pinned-implementation-versus-intended-design" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Side-by-side (pinned implementation versus intended design)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#options-proposed-work-not-existing-integrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Options (proposed work, not existing integrations)
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Options (proposed work, not existing integrations)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-native-scheduler--board-facade" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        (a) Native scheduler + board facade
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b-continue-ideas-not-code--chosen" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        (b) Continue, ideas not code — chosen
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#c-workqueueops-only-no-native-queue" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        (c) WorkQueueOps only, no native queue
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pinned-sources" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Pinned sources
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+
+<h1 id="github-work-queue-comparison">GitHub work queue comparison<a class="headerlink" href="#github-work-queue-comparison" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>This text is LLM generated. It was adapted from <a href="https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-6086889617">the research comment</a>, and describes source observations, not live-tested guarantees.</p>
+</blockquote>
+<p><strong>Decision (2026-10-09):</strong> <a href="https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-6089335499">cgwalters chose option (b)</a>: continue agent-board toward a “somewhat hardened functional PoC”, with agentic-job the more important primitive. Keep watching gh-aw and share ideas and code with it and other projects where useful. “Ideas not code” below means not adopting the native scheduler now, not a prohibition on code reuse.</p>
+<p>The decisive difference is authority: gh-aw's native queue makes a Git ledger authoritative and Issues a projection; agent-board keeps the operator-edited board as the work-intent record. Adopting the queue would change that decision, not just remove duplicate code. This comparison is a snapshot of gh-aw <code>a7fd806c98b135659c106b58e582f768987c95b0</code>, agent-board <code>179f6001b50da494ae547c2fbbad39f6c09566b4</code> and agentic-job <code>ebca2031f624eab2f9e44b8d131f72411f67b5da</code>, not a statement about their latest versions. <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/README.md#L6-L22">Board purpose</a> and <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L6-L30">durable model</a> provide the baseline.</p>
+<h2 id="what-gh-aw-supplies">What gh-aw supplies<a class="headerlink" href="#what-gh-aw-supplies" title="Permanent link">&para;</a></h2>
+<p>Native version 3 is <strong>Git-only</strong>: <code>work-queue.jsonl</code>, normally on branch <code>work-queue</code>, is a causal transaction log and the only queue authority. Issues/PRs can be dependency nodes, not storage. Trusted operator/runtime writers must be allowed on the protected branch; no force-update/deletion and no queue credential in agent execution. Policy installation does not install or verify those protections. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L286-L337">Queue storage</a>, <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/guides/deploy-work-queue.md#L13-L157">deployment prerequisites</a>.</p>
+<p><strong>Work</strong> is an immutable task/DAG node; <strong>Claim</strong> authorizes one scheduler-selected attempt; <strong>Policy</strong> is administrator-installed scheduling, producer, routing and limits configuration; <strong>Pool</strong> groups worker routes/capacity; <strong>Reservation</strong> holds capacity through uncertain launch/termination; <strong>Completion</strong> durably records finishing before effects; <strong>Result</strong> follows independent verification of delivered effects, not job success. Default selection is FIFO within a shared accounting key; weighted fairness charges durable Claims, not CPU or successful results. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L6-L47">Lifecycle definitions</a>.</p>
+<p>The dispatcher stages intents; trusted processing commits assignments/reservations, authenticates the launch credential, persists a start fence, dispatches the Policy-pinned workflow SHA and binds the actual run. Activation authenticates workflow/revision/run/attempt: assignment JSON alone is insufficient. Outputs belong to an original Claim. Completion precedes effect authorization/delivery, Result follows native readback. Ambiguous launch retains capacity; uncertain delivered effects are not replayed. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L204-L268">Dispatch and effects</a>.</p>
+<p><strong>Backing Issues are mirrors, not intake.</strong> Existing Issues require exact installed projector grants, not just a label. Human title/body/discussion/unrelated fields are preserved. Closing an Issue or editing its status does not establish queue cancellation or Result. Completion projects to Verifying; verified PR delivery to Needs review; non-PR Result to Done. Default is keep-open; close-on-result must be authorized before admission and only applies to verified non-PR delivery. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L54-L136">Issue projection</a>.</p>
+<p><code>status-field</code> is a pre-provisioned organization single-select <strong>Issue field, not Projects v2 Status</strong>. Its nine options are Queued, Blocked, Assigned, Running, Verifying, Needs review, Done, Needs attention and Cancelled. Comment-only projection needs no field or Project. Native queue integration with our board is not established; it needs an adapter. There is no Issue intake scan/global repair sweeper: subsequent authorized hooks owning the same Work/Claims retry projection. Ambiguous unreceipted creation can remain pending indefinitely; automatic fence-clearing crash recovery is not implemented. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L138-L183">Projection limits</a>.</p>
+<p><strong>WorkQueueOps is a separate lightweight pattern:</strong> issue checklists or sub-issues read through GitHub tools, safe outputs marking progress and a shared Actions concurrency group. Checklists are suggested for fewer than 100 items; sub-issues preserve separate discussion/assignee/status. Neither supplies native fairness, verified dependencies or Claim authority; concurrency does not protect against humans/other workflows. Cache/repo-memory alternatives do not fit our no-second-store choice. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/patterns/workqueue-ops.md#L62-L179">WorkQueueOps</a>.</p>
+<h2 id="maturity-and-integration-limits">Maturity and integration limits<a class="headerlink" href="#maturity-and-integration-limits" title="Permanent link">&para;</a></h2>
+<p>The native machinery is recent: <a href="https://github.com/github/gh-aw/commit/cd3a64939f7205445092b131fbe6fbc7fd81b4f0">operator implementation, Oct 2</a>, <a href="https://github.com/github/gh-aw/commit/cf507f6660846524bdadc3036c43376a6e326dbd">runtime store, Oct 2</a>, <a href="https://github.com/github/gh-aw/commit/546e3d37c84ce5b0a29aa2ce280108df6daaf72b">fair-DAG/Claim-effects replacement, Oct 8</a>, <a href="https://github.com/github/gh-aw/commit/7272742a637cda76f7de78238175b59c6fe00ebf">backing-Issue mirrors, Oct 8</a> and <a href="https://github.com/github/gh-aw/commit/7dbebb0c9f5bd941d466e9af26f9e81b03498050">checkpoints/maintenance, Oct 9</a>. The <a href="https://github.com/github/gh-aw/commit/a5f2a40a9c74837fc01e048f15402bb13ffbc92f">lightweight pattern, Apr 8</a> predates it. These dates came from the research's fetched Git history.</p>
+<p>The replacement changeset describes breaking incompatibilities with the experimental protocol and no migration. Current <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/pkg/cli/work_command.go#L21-L75">CLI help</a> does not call itself experimental, but that does not establish maturity. Release v0.91.6 (Oct 8) describes mandatory fair DAG queues with Claim-scoped effects; the pinned <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/CHANGELOG.md#L1-L6">CHANGELOG</a> stops at Feb 3 and does not substantiate these changes.</p>
+<p>The <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/specs/work-queue/README.md#L8-L31">implementation coverage table</a> reports Go/JS scheduling, Claim-scoped output paths, compiler/operator integration and examples implemented. Writer-restriction automation is deferred, automatic workflow bootstrap unsupported, hosted immutable-SHA dispatch/run-details compatibility unverified, live intended-token Issue/field writes unclaimed, full runtime/host refinement unproved and live Git/API contention unverified. Formal models are bounded evidence, not a deployment-security certificate.</p>
+<p>Checked-in examples include an ESLint Factory and a daily dispatcher with ten report workers (three admitted daily). Factory tasks are independent roots, not an automatic miner→refiner→monster chain. Successful provisioned live use is not established: <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/patterns/daily-report-portfolio.md#L8-L112">Daily Portfolio</a> calls itself an orchestration example; its <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/.github/workflows/daily-report-dispatcher.md#L1-L85">dispatcher source</a> and <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/specs/work-queue-specification.md#L2666-L2698">coverage limits</a> are not hosted-run evidence.</p>
+<p>The queue is <strong>not limited to a model engine, but is not a drop-in scheduler</strong>. The Go operator CLI can read/install/submit/grant/reconcile independently; <code>dispatch-next</code> commits assignments but does not POST a launch. Go has a <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/pkg/workflow/work_queue_policy.go#L94-L123">protected embedding-host entrypoint</a>; JS exposes <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/actions/setup/js/work_queue_dispatch.cjs#L164-L240">dispatcher functions</a> with <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/actions/setup/js/work_queue_dispatch.cjs#L541-L557">trusted callbacks</a>. Full launch/activation/Claim-scoped effect hooks are wired for compiled gh-aw workflows. An ordinary-workflow or agentic-job end-to-end adapter with our sandbox is not established. It needs authenticated run/attempt binding, protected intent ingestion, effect authorization/readback and independent Completion/Result settlement, not merely an assignment input.</p>
+<p>Trusted ledger writers need Contents write; dispatch needs a Policy-matching token/App principal and Actions write; worker binding/evidence needs Actions read. Backing-Issue hooks request Contents write, Issues write and Actions read, with optional separate projector App tokens. Organization field capability and protected coordination refs need checking. Effect appliers need their resource permissions; agents receive staged intents/snapshots, not writer tokens. See <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/pkg/workflow/work_queue_dispatch_credentials.go#L7-L45">dispatch credentials</a> and <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/guides/deploy-work-queue.md#L159-L225">deployment permissions</a>. agentic-job's <a href="https://github.com/cgwalters-forge/agentic-job/blob/ebca2031f624eab2f9e44b8d131f72411f67b5da/docs/safe-outputs.md#L5-L46">existing handler pin</a> is older: native v3 integration would be an explicit pin/contract/security change.</p>
+<h2 id="side-by-side-pinned-implementation-versus-intended-design">Side-by-side (pinned implementation versus intended design)<a class="headerlink" href="#side-by-side-pinned-implementation-versus-intended-design" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Concern</th>
+<th>gh-aw native</th>
+<th>agent-board implementation / intended design</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Record/authority</td>
+<td>Git ledger; Issues projection. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L54-L136">Source</a></td>
+<td>Board for intent; issues/PRs/Actions for facts; no second live store. <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L6-L30">Design</a></td>
+</tr>
+<tr>
+<td>Human steering</td>
+<td>Queue admin cancel/reprioritize through checked ledger transactions; Issue edits cannot cancel/finish Work. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L54-L136">Source</a></td>
+<td>UI-edited Agent assignment is trusted only if all project writers may assign; operator answers/priorities/turn live on forge. <a href="https://github.com/cgwalters-forge/agent-board/issues/5#issuecomment-6083895979">Assignment decision</a>, <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L6-L30">design</a></td>
+</tr>
+<tr>
+<td>Reading/repairs</td>
+<td>Replay log and scoped Issue projection; no global intake/repair scan. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L138-L183">Source</a></td>
+<td>Paginated project/schema/items reader; missing Status→Triage, Done/open→review only, known closed reason→Done/Cancelled. Wider census/repair designed. <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/crates/board-core/src/lib.rs#L333-L409">Rules</a>, <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L208-L246">limits</a></td>
+</tr>
+<tr>
+<td>Selection/capacity</td>
+<td>Fair DAG scheduler, Claims, conservative reservations. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L204-L268">Source</a></td>
+<td>Argv-only dispatch preview; one-slot approval/budget admission designed, not implemented. <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L280-L326">Dispatch seam</a></td>
+</tr>
+<tr>
+<td>Identity</td>
+<td>Actual workflow SHA/principal/run/attempt plus original Claim scope. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L204-L268">Source</a></td>
+<td><code>check proposals --as</code> checks assignment/output/field scope, not run authentication, race prevention or complete value/bounds validation. <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/crates/board-core/src/agents.rs#L73-L211">Name gate</a></td>
+</tr>
+<tr>
+<td>Effects/results</td>
+<td>Completion→authorized effects→independently verified Result. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L204-L268">Source</a></td>
+<td>Unapplied proposals; Run/Result URL grammar is not provenance. Separate policy→agent→check→apply machines via agentic-job; board closure/readback contract incomplete. <a href="https://github.com/cgwalters-forge/agentic-job/blob/ebca2031f624eab2f9e44b8d131f72411f67b5da/docs/safe-outputs.md#L48-L110">Bounds</a>, <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L280-L326">seam</a></td>
+</tr>
+<tr>
+<td>Operator approval</td>
+<td>Policy/profile and dispatch limits; per-run human board approval not established. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/patterns/daily-report-portfolio.md#L8-L112">Example</a></td>
+<td>Explicit approval before each run/destructive request, finite budgets, unknown usage blocks admission. <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L280-L326">Decisions</a></td>
+</tr>
+<tr>
+<td>Projects/asks</td>
+<td>Issue field is not Project Status; native board/ask integration not established. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L54-L136">Source</a></td>
+<td>Projects v2 fields and operator asks central to design; ask/mutation commands not implemented. <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L6-L30">Design</a></td>
+</tr>
+</tbody>
+</table>
+<p>These are not equivalent security guarantees. The <a href="https://github.com/cgwalters-forge/agent-board/issues/5#issuecomment-6083895979">assignment decision</a> chooses CI-bound names, one shared applier, UI-edited Agent assignment and protected-main policy; the pure name gate is not authenticated run authorization. agentic-job supports <a href="https://github.com/cgwalters-forge/agentic-job/blob/ebca2031f624eab2f9e44b8d131f72411f67b5da/docs/safe-outputs.md#L48-L110">separately bounded project edits</a>, but that does not complete board integration. The design's final decisions, not its older “current support” paragraph, set one slot/approval and the strict mutation classes: project edits, create/close issues and typed requests; no agent comments, assignees or sub-issue links.</p>
+<h2 id="options-proposed-work-not-existing-integrations">Options (proposed work, not existing integrations)<a class="headerlink" href="#options-proposed-work-not-existing-integrations" title="Permanent link">&para;</a></h2>
+<h3 id="a-native-scheduler--board-facade">(a) Native scheduler + board facade<a class="headerlink" href="#a-native-scheduler--board-facade" title="Permanent link">&para;</a></h3>
+<p>Build board/issue→immutable Work admission, board priority/approval→authenticated ledger commands, Work/Claim/Result→board readback, exact backing-Issue grants and an agentic-job Claim-aware adapter (or compiled gh-aw workers). Keep reader/repairs/asks/identity; remove the planned homegrown selector/reservation/DAG lifecycle only after parity is proven. Depend on gh-aw CLI/compiler/runtime versions, Policy, protected ledger/coordination refs, dispatcher/hook/effect credentials and live-host gates. This serves multi-worker fairness/recovery, but adds two coordination surfaces for one approved slot and changes board authority. Board approval must not accidentally admit a different fair winner.</p>
+<p>Stage first an isolated one-slot/no-write queue and approved singleton worker with manually installed Policy/protections, then one bounded effect with verified Result/Issue projection and canary isolation. Defer custom agentic-job integration; two smoke runs would not validate it. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/reference/work-queue.md#L204-L268">Lifecycle</a>, <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/specs/work-queue-specification.md#L2666-L2698">coverage</a>.</p>
+<h3 id="b-continue-ideas-not-code--chosen">(b) Continue, ideas not code — chosen<a class="headerlink" href="#b-continue-ideas-not-code--chosen" title="Permanent link">&para;</a></h3>
+<p>Build the missing trusted one-slot approval/dispatch join, actual run+attempt/result recording, identity gate in check, fresh assignment check before apply and narrow readback/drift repairs, one seam at a time. Do not front-load the deferred general inventory/accounting system. Keep existing board tooling; defer <strong>multi-worker fairness, batching and general dependency/DAG scheduling</strong> from near-term scope. Borrow Claim vs launch, Completion vs delivered result, uncertainty holding capacity, immutable run identity and no blind replay. Depend on existing agentic-job/broker/Actions/Projects and already reused gh-aw safe-output handlers, not a second queue protocol. This fits one operator approving a few agents while retaining the board as record.</p>
+<p>Stage an operator-approved scripted item with refused unassigned/peer targets, then one real approved item with trusted run/result recording, readback and duplicate/ambiguous-dispatch refusal. This tests the missing seam, not a general scheduler. <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L280-L326">Board seam</a>, <a href="https://github.com/cgwalters-forge/agentic-job/blob/ebca2031f624eab2f9e44b8d131f72411f67b5da/docs/safe-outputs.md#L5-L46">handler reuse</a>, <a href="https://github.com/cgwalters-forge/agentic-job/blob/ebca2031f624eab2f9e44b8d131f72411f67b5da/docs/dispatch.md#L8-L144">dispatch contract</a>, <a href="https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-6070870618">scope decision</a>.</p>
+<h3 id="c-workqueueops-only-no-native-queue">(c) WorkQueueOps only, no native queue<a class="headerlink" href="#c-workqueueops-only-no-native-queue" title="Permanent link">&para;</a></h3>
+<p>Use existing issues (prefer human-created sub-issues over agent checklist rewriting), one approved item/run, shared concurrency and separately bounded close/project-update outputs with receipts. Build parent pagination/progress views and retry/result checks only as needed; defer native Claims/Pool/Policy/ledger and fair scheduling. Depend on GitHub issues/relationships, Actions and our checker/applier, not native queue tooling or gh-aw engines. It fits a small visible backlog, but does not replace board identity/asks/repairs or solve dispatch authorization. Do not enable the example's agent <code>update-issue</code>/comments/sub-issue mutations under our strict profile.</p>
+<p>Stage a human-created parent and two staging children with one approved scripted child, then bounded closure/project readback plus repeat-run refusal while the second child/canary stays untouched. <a href="https://github.com/github/gh-aw/blob/a7fd806c98b135659c106b58e582f768987c95b0/docs/src/content/docs/patterns/workqueue-ops.md#L62-L179">Pattern</a>, <a href="https://github.com/cgwalters-forge/agent-board/blob/179f6001b50da494ae547c2fbbad39f6c09566b4/docs/design.md#L280-L326">board authority</a>, <a href="https://github.com/cgwalters-forge/agentic-job/blob/ebca2031f624eab2f9e44b8d131f72411f67b5da/docs/safe-outputs.md#L48-L110">output bounds</a>.</p>
+<p>Option (b) can use (c)'s human-created issue organization where useful. Revisit (a) only when concurrent workers/dependency scheduling justify changing the record of authority. No live writes, workflows, builds or tests were run for the original research.</p>
+<h2 id="pinned-sources">Pinned sources<a class="headerlink" href="#pinned-sources" title="Permanent link">&para;</a></h2>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["content.code.copy","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      
+    
+  </body>
+</html>

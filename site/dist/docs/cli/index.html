@@ -1,0 +1,5473 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Coordinate coding agents through a forge&#x27;s project board, its issues and their pull requests.">
+      
+      
+      
+        <link rel="canonical" href="/docs/cli/">
+      
+      
+      
+        <link rel="prev" href="../ci-health/">
+      
+      
+        <link rel="next" href="../cost/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../favicon.svg">
+      <meta name="generator" content="zensical-0.1.1">
+    
+    
+      
+        <title>CLI reference - agent-board</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="agent-board" class="md-header__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            agent-board
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              CLI reference
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="agent-board" class="md-nav__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    agent-board
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  agent-board
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Docs
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broker-probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broker probe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci-health/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Rolling CI health
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-migrate" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board migrate
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-migrate-midstream-issues" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board migrate midstream-issues
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-intake" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board intake
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-action" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board action
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-action-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board action check
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-triage" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board triage
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-triage-apply" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board triage apply
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board check
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-check-maintain-digest" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board check maintain-digest
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-check-proposals" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board check proposals
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-check-session-batch" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board check session-batch
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-project" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board project
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-project-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board project view
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-project-init" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board project init
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-project-status-update" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board project status-update
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board changes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item list
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item view
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-search" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item search
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-add" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item add
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-edit" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item edit
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-add" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask add
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask read
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-create" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask create
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask list
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-resolve" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask resolve
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board run
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-run-record" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board run record
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-request" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board request
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-request-dispatch" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board request dispatch
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-dispatch" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board dispatch
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-pools" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board pools
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-pools-resolve" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board pools resolve
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-eval" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board eval
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-eval-summarize" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board eval summarize
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-overlap" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board overlap
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-epic" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board epic
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-epic-plan" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board epic plan
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-epic-apply" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board epic apply
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-review" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board review
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-review-send" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board review send
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-snapshot" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board snapshot
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-snapshot-create" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board snapshot create
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-reconcile" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board reconcile
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-reconcile-plan" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board reconcile plan
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-poll" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board poll
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board pass
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-pass-next" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board pass next
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-admit" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board admit
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board release
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-budget" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board budget
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-cost" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board cost
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ci-health" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ci-health
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-prune" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board prune
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-promote" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board promote
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-previous" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise previous
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-health" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise health
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-trigger" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise trigger
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-execute" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise execute
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-due" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise due
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-repeat" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise repeat
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-compose" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise compose
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-preview" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise preview
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-session" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise session
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-restart" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise restart
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board status
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-release-train" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board release-train
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-digest" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board digest
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-broker" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board broker
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-broker-probe" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board broker probe
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-apps" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board apps
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-apps-create" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board apps create
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board test
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-test-review-setup" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board test review-setup
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-test-deploy" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board test deploy
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-test-project" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board test project
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A day's agent spend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Design
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../digest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly digests
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dispatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Dispatch
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../epic-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eval/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Three-arm role evaluation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../forges/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-workqueue-comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../job-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Job plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator interaction
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poll/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pull request follow-up
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-train/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Release train
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  v1 release readiness
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review drafts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Setup
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../supervisor-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_26" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_26" id="__nav_2_26_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_26_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_2_26">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Pass
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/action-first/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Action-first pull requests (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/admission/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Candidate admission
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/blockers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Blockers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/board-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Board status
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/bot-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First-party bot drafts (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly budget
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/built/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What is built
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/change-walk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Change-driven pull request walk
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/conditional-responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Persisting conditional responses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One configuration file
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local GitHub credentials
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/daily-sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Daily sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/discovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Top-down discovery
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/drop-list/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drop list
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epic-focus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic focus
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/features-left-off/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supported features left off
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/followed-intake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Followed issue intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/graphql-reuse/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GraphQL item reuse (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/holds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The holds snapshot
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/infrastructure-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Infrastructure stops
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/issue-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Living issue status (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/lean-reads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Lean reads (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/leases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Leases
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/local-defaults/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local configuration defaults
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/maintain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintain
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/midstream-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Midstream issue migration
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/needs-you/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/next-pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The next pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/one-pr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pull request on demand (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-direction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub operator-direction intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator questions, not engineering parking
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/order/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Order and effects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/outcome/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass outcome
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/overdue-runs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Overdue dispatch runs
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pass-view/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass view
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Largest-headroom pool routing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pr-backpressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository PR backpressure
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/public-state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Public state
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/quiet-waits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quiet pull request waits (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Trying a pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/repository-guidance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository guidance
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/request-budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The request budget from the rate limit
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reruns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reruns
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reserve-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reserving the operator
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/review-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review setup diagnostic
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reviews
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/revisits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revisits
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/stall-alarms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Stall alarms
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/start-failures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Start failures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/starts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Starting work
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/state-store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The state store
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/today/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Today
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Usage pacing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/weekly-sweep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The weekly sweep
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-migrate" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board migrate
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-migrate-midstream-issues" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board migrate midstream-issues
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-intake" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board intake
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-action" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board action
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-action-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board action check
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-triage" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board triage
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-triage-apply" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board triage apply
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board check
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-check-maintain-digest" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board check maintain-digest
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-check-proposals" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board check proposals
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-check-session-batch" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board check session-batch
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-project" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board project
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-project-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board project view
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-project-init" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board project init
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-project-status-update" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board project status-update
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board changes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item list
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-view" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item view
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-search" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item search
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-add" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item add
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-item-edit" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board item edit
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-add" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask add
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-read" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask read
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-create" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask create
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask list
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ask-resolve" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ask resolve
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board run
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-run-record" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board run record
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-request" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board request
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-request-dispatch" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board request dispatch
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-dispatch" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board dispatch
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-pools" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board pools
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-pools-resolve" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board pools resolve
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-eval" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board eval
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-eval-summarize" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board eval summarize
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-overlap" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board overlap
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-epic" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board epic
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-epic-plan" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board epic plan
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-epic-apply" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board epic apply
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-review" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board review
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-review-send" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board review send
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-snapshot" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board snapshot
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-snapshot-create" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board snapshot create
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-reconcile" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board reconcile
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-reconcile-plan" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board reconcile plan
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-poll" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board poll
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board pass
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-pass-next" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board pass next
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-admit" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board admit
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board release
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-budget" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board budget
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-cost" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board cost
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-ci-health" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board ci-health
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-prune" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board prune
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-promote" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board promote
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-previous" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise previous
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-health" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise health
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-trigger" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise trigger
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-execute" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise execute
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-due" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise due
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-repeat" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise repeat
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-compose" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise compose
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-preview" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise preview
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-session" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise session
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-supervise-restart" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board supervise restart
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board status
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-release-train" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board release-train
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-digest" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board digest
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-broker" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board broker
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-broker-probe" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board broker probe
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-apps" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board apps
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-apps-create" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board apps create
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board test
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-test-review-setup" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board test review-setup
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-test-deploy" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board test deploy
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#agent-board-test-project" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        agent-board test project
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+
+<h1 id="cli-reference">CLI reference<a class="headerlink" href="#cli-reference" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>This text is LLM generated.</p>
+</blockquote>
+<p>Generated from <code>agent-board</code>'s own help by <code>agent-board help-markdown</code>; regenerate it with <code>just cli-docs</code> rather than editing it. The <code>gh-agent-board</code> binary is the same CLI, run as <code>gh agent-board</code>.</p>
+<h2 id="agent-board">agent-board<a class="headerlink" href="#agent-board" title="Permanent link">&para;</a></h2>
+<p>Typed board snapshots and preview-only proposals</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>agent-board [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-migrate"><code>migrate</code></a>: Explicit migrations; preview by default, never a scheduled pass stage</li>
+<li><a href="#agent-board-intake"><code>intake</code></a>: Report new Forgejo issues and comments; no bodies, routing or forge writes</li>
+<li><a href="#agent-board-action"><code>action</code></a>: Validate proposed operator mutations; never execute them</li>
+<li><a href="#agent-board-triage"><code>triage</code></a>: Apply an operator-reviewed triage verdict list (preview unless --apply)</li>
+<li><a href="#agent-board-check"><code>check</code></a>: Check proposals without applying them</li>
+<li><a href="#agent-board-project"><code>project</code></a>: Inspect a project's summary and schema</li>
+<li><a href="#agent-board-changes"><code>changes</code></a>: What changed in the followed and midstream repositories of --config since each one's watermark, read-only: a summary by repository, or --json for the whole diff; --commit moves the watermarks (docs/changes.md). With --since, instead, what landed, closed, opened or changed hold on the live project since a time, each line a link</li>
+<li><a href="#agent-board-item"><code>item</code></a>: List or inspect board items</li>
+<li><a href="#agent-board-ask"><code>ask</code></a>: Ask the operator a question as an issue, list or resolve asks</li>
+<li><a href="#agent-board-run"><code>run</code></a>: Propose run field updates, or write them with --apply</li>
+<li><a href="#agent-board-request"><code>request</code></a>: Prepare an operator-approved workflow dispatch (no network writes)</li>
+<li><a href="#agent-board-dispatch"><code>dispatch</code></a>: Start the job an issue's newest accepted plan comment proposes, once (--dry-run prints the request)</li>
+<li><a href="#agent-board-pools"><code>pools</code></a>: Resolve deployment-owned pool settings (offline; no inference or writes)</li>
+<li><a href="#agent-board-eval"><code>eval</code></a>: Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md)</li>
+<li><a href="#agent-board-overlap"><code>overlap</code></a>: The open pull requests of -R, of any author, and the implement runs in flight that share a path with a change, with their age and last activity and which drafts are stale, as the dispatch overlap check reads them (read-only; docs/job-plans.md#the-overlap-command)</li>
+<li><a href="#agent-board-epic"><code>epic</code></a>: Check a coordinator's plan for an epic's sub-issues</li>
+<li><a href="#agent-board-review"><code>review</code></a>: Send an operator-approved review draft as the bot</li>
+<li><a href="#agent-board-snapshot"><code>snapshot</code></a>: Save a normalized board snapshot for offline use</li>
+<li><a href="#agent-board-reconcile"><code>reconcile</code></a>: Preview deterministic board repairs; never apply them</li>
+<li><a href="#agent-board-poll"><code>poll</code></a>: One pass of the pull request poll, previewed or applied; says when the next is due</li>
+<li><a href="#agent-board-pass"><code>pass</code></a>: One scheduled pass: follow up pull requests, apply and plan live epics, then choose and start board work by Priority, WIP and pace; previews unless --apply (docs/pass.md)</li>
+<li><a href="#agent-board-admit"><code>admit</code></a>: Take a lease on a free slot for a run before any inference, reaping an ended or expired lease to take its slot, or report the one the run holds already; refused, with the reason, when wip, pacing of its pool or the budget leave none (docs/pass/leases.md#leases)</li>
+<li><a href="#agent-board-release"><code>release</code></a>: Free a run's lease, as its last step</li>
+<li><a href="#agent-board-budget"><code>budget</code></a>: What each item under the board's open epics has cost, sub-issues included, beside the board's weekly budget and each item's Budget ($) field, or with --split a window's spend split between upstream work and the harness (read-only; docs/pass/budget.md#budget-tree)</li>
+<li><a href="#agent-board-cost"><code>cost</code></a>: What one UTC day's agent runs spent, by kind, model, repository and item, from each run's agent-run artifact, as agent-board/cost-day/v1 JSON (read-only; docs/cost.md)</li>
+<li><a href="#agent-board-ci-health"><code>ci-health</code></a>: Rolling 30-day CI observations for explicit repositories/workflows; read-only, opt-in (docs/ci-health.md)</li>
+<li><a href="#agent-board-prune"><code>prune</code></a>: Open issues of the board's work repositories that are candidates to close (overtaken, duplicate, stale or triaged done), each with its reasons and evidence, unless labelled keep (read-only; docs/prune.md)</li>
+<li><a href="#agent-board-promote"><code>promote</code></a>: Preview operator /promote command evidence on configured forks, or with promote.onApproval the operator's current-head approval of a draft; standalone, not a pass stage. Policy and human-text provenance must pass. With promote.publish=true, --apply and --max-writes, revalidate all gates and the operator's current-head approval, rebase cleanly and add operator sign-offs where needed, then create an upstream draft or update an existing same-head PR with approved fork title/body, less the body's one standalone full-URL source line (Part of or Fixes <a href="https://github.com/FORK/issues/N">https://github.com/FORK/issues/N</a>) and generated dispatch footer, appending a closing reference for the source issue's optional Upstream: #N link. At most one candidate and four writes; one fork status comment and a create-only publication branch, no approved-ref updates, readiness changes or fork closure. Conflicting rebases hold. Bot-fork acceptance still needs recorded staging verification (docs/architecture.md#promote)</li>
+<li><a href="#agent-board-supervise"><code>supervise</code></a>: The controller's supervisor: a read-only health pass, whether its agent runs, and the executor of its dispatch requests</li>
+<li><a href="#agent-board-status"><code>status</code></a>: How loaded the --owner organization is: runner jobs, agent runs, pools, merge queues, needs-you and, with --project, the board (read-only; GH_TOKEN reads)</li>
+<li><a href="#agent-board-release-train"><code>release-train</code></a>: One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply)</li>
+<li><a href="#agent-board-digest"><code>digest</code></a>: Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md)</li>
+<li><a href="#agent-board-broker"><code>broker</code></a>: Probe the inference broker and keep one outage issue open while it is unreachable</li>
+<li><a href="#agent-board-apps"><code>apps</code></a>: Create the per-role GitHub Apps (docs/apps.md)</li>
+<li><a href="#agent-board-test"><code>test</code></a>: Run the credential-bearing staging integration test</li>
+</ul>
+<p>Global options:</p>
+<ul>
+<li><code>--policy &lt;POLICY&gt;</code>: Trusted identity policy; defaults to the policy compiled from this repository</li>
+<li><code>--snapshot &lt;SNAPSHOT&gt;</code>: Read an offline board snapshot instead of GitHub</li>
+<li><code>--json &lt;FIELDS&gt;</code>: Print selected comma-separated JSON fields</li>
+<li><code>--jq &lt;JQ&gt;</code>: Filter JSON output with a jq expression</li>
+<li><code>-R, --repo &lt;REPO&gt;</code>: Repository OWNER/REPO for filtering or bare item numbers</li>
+<li><code>--hostname &lt;HOSTNAME&gt;</code>: GitHub hostname (only github.com is supported for live reads) (default: <code>github.com</code>)</li>
+<li><code>--owner &lt;OWNER&gt;</code>: Organization or user owning the live project</li>
+<li><code>--project &lt;PROJECT&gt;</code>: Live project number, not its node ID</li>
+<li><code>--board-config &lt;FILE&gt;</code>: Trusted default-branch agent-board.json whose <code>board</code> names the forge (GitHub by default)</li>
+</ul>
+<h2 id="agent-board-migrate">agent-board migrate<a class="headerlink" href="#agent-board-migrate" title="Permanent link">&para;</a></h2>
+<p>Explicit migrations; preview by default, never a scheduled pass stage</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>agent-board migrate [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-migrate-midstream-issues"><code>midstream-issues</code></a>: Preview tracker issue transfers to currently admitted midstream forks (docs/pass.md)</li>
+</ul>
+<h2 id="agent-board-migrate-midstream-issues">agent-board migrate midstream-issues<a class="headerlink" href="#agent-board-migrate-midstream-issues" title="Permanent link">&para;</a></h2>
+<p>Preview tracker issue transfers to currently admitted midstream forks (docs/pass.md)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>agent-board migrate midstream-issues [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Trusted caller pass configuration; no new target authority (default: <code>.github/pass.json</code>)</li>
+<li><code>--apply</code>: Transfer issues; otherwise perform read-only preview</li>
+<li><code>--max &lt;N&gt;</code>: Positive per-run transfer cap; preview defaults to one</li>
+<li><code>--state &lt;FILE&gt;</code>: Durable transfer journal; retain it across retries. Required for apply</li>
+<li><code>--replay &lt;FILE&gt;</code>: Preview a recorded set of reads without credentials</li>
+<li><code>--record &lt;FILE&gt;</code>: Save live preview reads for offline replay (may contain issue bodies)</li>
+</ul>
+<h2 id="agent-board-intake">agent-board intake<a class="headerlink" href="#agent-board-intake" title="Permanent link">&para;</a></h2>
+<p>Report new Forgejo issues and comments; no bodies, routing or forge writes</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>agent-board intake [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--since &lt;SINCE&gt;</code>: Override stored cursors with this RFC3339 start time</li>
+<li><code>--state &lt;FILE&gt;</code>: JSON map of repository to since cursor; saved after complete reads only</li>
+</ul>
+<h2 id="agent-board-action">agent-board action<a class="headerlink" href="#agent-board-action" title="Permanent link">&para;</a></h2>
+<p>Validate proposed operator mutations; never execute them</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>agent-board action [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-action-check"><code>check</code></a>: Print the newest accepted proposal's typed mutations without writing</li>
+</ul>
+<h2 id="agent-board-action-check">agent-board action check<a class="headerlink" href="#agent-board-action-check" title="Permanent link">&para;</a></h2>
+<p>Print the newest accepted proposal's typed mutations without writing</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>agent-board action check [OPTIONS] --config &lt;FILE&gt; &lt;ISSUE&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ISSUE&gt;</code>: Issue holding the proposal: URL, OWNER/REPO#N, or N with --repo</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Repository-owned configuration from a protected default-branch checkout</li>
+</ul>
+<h2 id="agent-board-triage">agent-board triage<a class="headerlink" href="#agent-board-triage" title="Permanent link">&para;</a></h2>
+<p>Apply an operator-reviewed triage verdict list (preview unless --apply)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>agent-board triage [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-triage-apply"><code>apply</code></a>: Comment decisions, remove needs-human/needs-operator and unassign the operator</li>
+</ul>
+<h2 id="agent-board-triage-apply">agent-board triage apply<a class="headerlink" href="#agent-board-triage-apply" title="Permanent link">&para;</a></h2>
+<p>Comment decisions, remove needs-human/needs-operator and unassign the operator</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>agent-board triage apply [OPTIONS] --verdicts &lt;FILE&gt; --operator &lt;LOGIN&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--verdicts &lt;FILE&gt;</code>: Operator-reviewed JSON array of {item, verdict, decision}; not fetched from agent comments</li>
+<li><code>--operator &lt;LOGIN&gt;</code>: Operator login to unassign; other assignees are preserved</li>
+<li><code>--dry-run</code>: Print the planned requests without writing (the default)</li>
+<li><code>--apply</code>: Apply with your GH_TOKEN; this is the operator's acceptance of the list</li>
+<li><code>--max-writes &lt;MAX_WRITES&gt;</code>: Maximum write requests for the whole list, 0..100; refused before any writes if exceeded (default: <code>20</code>)</li>
+</ul>
+<h2 id="agent-board-check">agent-board check<a class="headerlink" href="#agent-board-check" title="Permanent link">&para;</a></h2>
+<p>Check proposals without applying them</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>agent-board check [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-check-maintain-digest"><code>maintain-digest</code></a>: Validate a candidate maintain digest offline; no credentials, network or publication</li>
+<li><a href="#agent-board-check-proposals"><code>proposals</code></a>: Refuse outputs outside an identity's assignment and field policy</li>
+<li><a href="#agent-board-check-session-batch"><code>session-batch</code></a>: Validate a session run's batch comment offline and print its typed actions; no credentials, network or writes</li>
+</ul>
+<h2 id="agent-board-check-maintain-digest">agent-board check maintain-digest<a class="headerlink" href="#agent-board-check-maintain-digest" title="Permanent link">&para;</a></h2>
+<p>Validate a candidate maintain digest offline; no credentials, network or publication</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>agent-board check maintain-digest [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--body &lt;FILE&gt;</code>: Candidate Markdown file; reads stdin when omitted</li>
+</ul>
+<h2 id="agent-board-check-proposals">agent-board check proposals<a class="headerlink" href="#agent-board-check-proposals" title="Permanent link">&para;</a></h2>
+<p>Refuse outputs outside an identity's assignment and field policy</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>agent-board check proposals [OPTIONS] --as &lt;IDENTITY&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--as &lt;IDENTITY&gt;</code>: Identity from the policy whose bounds the proposals must stay within</li>
+<li><code>--proposals &lt;FILE&gt;</code>: JSONL proposals file; reads stdin when omitted</li>
+</ul>
+<h2 id="agent-board-check-session-batch">agent-board check session-batch<a class="headerlink" href="#agent-board-check-session-batch" title="Permanent link">&para;</a></h2>
+<p>Validate a session run's batch comment offline and print its typed actions; no credentials, network or writes</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>agent-board check session-batch [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--body &lt;FILE&gt;</code>: Candidate comment body holding one agent-board-session block; reads stdin when omitted</li>
+<li><code>--allow-repo &lt;OWNER/REPO&gt;</code>: Repository whose issues a batch may change; repeat for each. From the caller's configuration</li>
+<li><code>--priority-option &lt;OPTION&gt;</code>: An option of the board's Priority field; repeat for each</li>
+<li><code>--ask-domain &lt;DOMAIN&gt;</code>: A domain of the caller's operatorAsk a batch may ask about; repeat for each</li>
+</ul>
+<h2 id="agent-board-project">agent-board project<a class="headerlink" href="#agent-board-project" title="Permanent link">&para;</a></h2>
+<p>Inspect a project's summary and schema</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>agent-board project [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-project-view"><code>view</code></a>: Show item counts and available fields (use --json for snapshot data)</li>
+<li><a href="#agent-board-project-init"><code>init</code></a>: Create the Turn, Run and Result fields dispatch needs, if missing (writes)</li>
+<li><a href="#agent-board-project-status-update"><code>status-update</code></a>: Publish a project status update (writes; requires project write permission)</li>
+</ul>
+<h2 id="agent-board-project-view">agent-board project view<a class="headerlink" href="#agent-board-project-view" title="Permanent link">&para;</a></h2>
+<p>Show item counts and available fields (use --json for snapshot data)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>agent-board project view [OPTIONS]
+</code></pre></div>
+<h2 id="agent-board-project-init">agent-board project init<a class="headerlink" href="#agent-board-project-init" title="Permanent link">&para;</a></h2>
+<p>Create the Turn, Run and Result fields dispatch needs, if missing (writes)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>agent-board project init [OPTIONS]
+</code></pre></div>
+<h2 id="agent-board-project-status-update">agent-board project status-update<a class="headerlink" href="#agent-board-project-status-update" title="Permanent link">&para;</a></h2>
+<p>Publish a project status update (writes; requires project write permission)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>agent-board project status-update [OPTIONS] --status &lt;STATUS&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--status &lt;STATUS&gt;</code>: Overall project health (possible values: <code>on-track</code>, <code>at-risk</code>, <code>off-track</code>)</li>
+<li><code>--body &lt;FILE&gt;</code>: Read the update body from a UTF-8 file; otherwise post the changes since the last update</li>
+</ul>
+<h2 id="agent-board-changes">agent-board changes<a class="headerlink" href="#agent-board-changes" title="Permanent link">&para;</a></h2>
+<p>What changed in the followed and midstream repositories of --config since each one's watermark, read-only: a summary by repository, or --json for the whole diff; --commit moves the watermarks (docs/changes.md). With --since, instead, what landed, closed, opened or changed hold on the live project since a time, each line a link</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>agent-board changes [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration (docs/pass.md) whose <code>follow</code> list and <code>midstream</code> owner name the repositories, and whose <code>operator</code> has comments flagged; from a trusted checkout, with credentials from GH_TOKEN, GITHUB_TOKEN or gh auth token [default: .github/pass.json]</li>
+<li><code>--state &lt;DIR&gt;</code>: Where the watermarks and ETags are kept, in changes.json [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board]</li>
+<li><code>--commit</code>: Move every read repository's watermark to this read's time; without it the next run lists the same changes again</li>
+<li><code>--replay &lt;FILE&gt;</code>: Read a recorded diff (a replay fixture) at its clock instead of the forge; needs no token, and --state, so that a fixture's watermarks never land in the cache</li>
+<li><code>--record &lt;FILE&gt;</code>: Read live, and save every read and its answer to FILE as a replay fixture</li>
+<li><code>--since &lt;SINCE&gt;</code>: Instead, what landed, closed, opened or changed hold on the live project (--owner, --project) since this time, RFC 3339 (such as 2026-10-23T00:00:00Z), each line a link; --board-config's operator counts as an author whose new pull requests are listed</li>
+<li><code>--until &lt;UNTIL&gt;</code>: End of --since's window, RFC 3339; without it, the window runs to now</li>
+<li><code>--format &lt;FORMAT&gt;</code>: --since's output format (possible values: <code>markdown</code>, <code>json</code>) (default: <code>markdown</code>)</li>
+<li><code>--public-only</code>: Leave out of --since's list the issues and pull requests of private repositories, for a list that will be published</li>
+<li><code>--max-chars &lt;N&gt;</code>: Trim --since's Markdown to at most N characters as a generated status update is trimmed: the longest sections lose their last lines first, each ending with <code>+K more</code></li>
+</ul>
+<h2 id="agent-board-item">agent-board item<a class="headerlink" href="#agent-board-item" title="Permanent link">&para;</a></h2>
+<p>List or inspect board items</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>agent-board item [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-item-list"><code>list</code></a>: List board items, including closed issues by default</li>
+<li><a href="#agent-board-item-view"><code>view</code></a>: Inspect an item by URL, OWNER/REPO#N, or N with --repo</li>
+<li><a href="#agent-board-item-search"><code>search</code></a>: Find open board issues of --config's workRepositories by title or body text (read-only)</li>
+<li><a href="#agent-board-item-add"><code>add</code></a>: Add an issue to the board, optionally setting Priority (writes with --apply)</li>
+<li><a href="#agent-board-item-edit"><code>edit</code></a>: Set single-select or text fields on a board issue (writes with --apply)</li>
+</ul>
+<h2 id="agent-board-item-list">agent-board item list<a class="headerlink" href="#agent-board-item-list" title="Permanent link">&para;</a></h2>
+<p>List board items, including closed issues by default</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>agent-board item list [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--status &lt;STATUS&gt;</code>: Filter by exact board status (for example "In Progress")</li>
+<li><code>--priority &lt;PRIORITY&gt;</code>: Filter by priority: P0 to P3</li>
+<li><code>--turn &lt;TURN&gt;</code>: Filter by whose turn it is (for example Coordinator)</li>
+<li><code>--state &lt;STATE&gt;</code>: Filter by issue state (possible values: <code>open</code>, <code>closed</code>, <code>all</code>) (default: <code>all</code>)</li>
+<li><code>-L, --limit &lt;LIMIT&gt;</code>: Maximum number of items to display (default: <code>30</code>)</li>
+<li><code>--off-board</code>: List the open issues of --config's workRepositories that are not on its board instead, without filters</li>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration (docs/pass.md), from a trusted default-branch checkout: the open issues of its <code>workRepositories</code> are read beside its <code>board</code>'s. GH_TOKEN reads; nothing is written</li>
+<li><code>--cache &lt;FILE&gt;</code>: The response cache: read if it exists, so unchanged pages are revalidated and cost no rate budget, then replaced by the responses this read used</li>
+</ul>
+<h2 id="agent-board-item-view">agent-board item view<a class="headerlink" href="#agent-board-item-view" title="Permanent link">&para;</a></h2>
+<p>Inspect an item by URL, OWNER/REPO#N, or N with --repo</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>agent-board item view [OPTIONS] &lt;ITEM&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ITEM&gt;</code>: Item URL, OWNER/REPO#N, or N with --repo</li>
+</ul>
+<h2 id="agent-board-item-search">agent-board item search<a class="headerlink" href="#agent-board-item-search" title="Permanent link">&para;</a></h2>
+<p>Find open board issues of --config's workRepositories by title or body text (read-only)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>agent-board item search [OPTIONS] &lt;TEXT&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;TEXT&gt;</code>: Text to find in a title or body, ignoring case</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration (docs/pass.md), from a trusted default-branch checkout: the open issues of its <code>workRepositories</code> are read beside its <code>board</code>'s. GH_TOKEN reads; nothing is written</li>
+<li><code>--cache &lt;FILE&gt;</code>: The response cache: read if it exists, so unchanged pages are revalidated and cost no rate budget, then replaced by the responses this read used</li>
+<li><code>-L, --limit &lt;LIMIT&gt;</code>: Maximum number of items to display (default: <code>30</code>)</li>
+</ul>
+<h2 id="agent-board-item-add">agent-board item add<a class="headerlink" href="#agent-board-item-add" title="Permanent link">&para;</a></h2>
+<p>Add an issue to the board, optionally setting Priority (writes with --apply)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>agent-board item add [OPTIONS] &lt;ITEM&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ITEM&gt;</code>: Issue URL, OWNER/REPO#N, or N with --repo</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--priority &lt;PRIORITY&gt;</code>: Priority option to set, for example P1</li>
+<li><code>--turn &lt;TURN&gt;</code>: Turn option; defaults to Coordinator when the board offers it</li>
+<li><code>--apply</code>: Write to the live board with your token; without it, only print the proposal</li>
+</ul>
+<h2 id="agent-board-item-edit">agent-board item edit<a class="headerlink" href="#agent-board-item-edit" title="Permanent link">&para;</a></h2>
+<p>Set single-select or text fields on a board issue (writes with --apply)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>agent-board item edit [OPTIONS] --field &lt;NAME=VALUE&gt; &lt;ITEM&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ITEM&gt;</code>: Issue URL, OWNER/REPO#N, or N with --repo</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--field &lt;NAME=VALUE&gt;</code>: Set a single-select or text field, for example Status=Todo (repeatable)</li>
+<li><code>--apply</code>: Write to the live board with your token; without it, only print the proposal</li>
+</ul>
+<h2 id="agent-board-ask">agent-board ask<a class="headerlink" href="#agent-board-ask" title="Permanent link">&para;</a></h2>
+<p>Ask the operator a question as an issue, list or resolve asks</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a>agent-board ask [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-ask-add"><code>add</code></a>: Append to the configured decisions document (preview unless --apply)</li>
+<li><a href="#agent-board-ask-read"><code>read</code></a>: Report edits since the bot's last write to the decisions document</li>
+<li><a href="#agent-board-ask-create"><code>create</code></a>: Open a question issue and label it and the blocked item needs-human (writes with --apply)</li>
+<li><a href="#agent-board-ask-list"><code>list</code></a>: List open board issues labelled question</li>
+<li><a href="#agent-board-ask-resolve"><code>resolve</code></a>: Comment the answer, close the ask and unlabel the item it blocked (writes with --apply)</li>
+</ul>
+<h2 id="agent-board-ask-add">agent-board ask add<a class="headerlink" href="#agent-board-ask-add" title="Permanent link">&para;</a></h2>
+<p>Append to the configured decisions document (preview unless --apply)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>agent-board ask add [OPTIONS] --context &lt;CONTEXT&gt; --option &lt;OPTIONS&gt; --recommend &lt;RECOMMEND&gt; --item &lt;ITEM&gt; --priority &lt;PRIORITY&gt; &lt;QUESTION&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;QUESTION&gt;</code>: Question shown in the decision heading</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Caller-owned agent-board.json from a trusted default-branch checkout (default: <code>agent-board.json</code>)</li>
+<li><code>--context &lt;CONTEXT&gt;</code>: Background paragraph, without headings or fences</li>
+<li><code>--option &lt;OPTIONS&gt;</code>: Alternative answer (repeat 2 to 10 times)</li>
+<li><code>--recommend &lt;RECOMMEND&gt;</code>: Reason to recommend the first option (A)</li>
+<li><code>--item &lt;ITEM&gt;</code>: Blocked issue, OWNER/REPO#N</li>
+<li><code>--priority &lt;PRIORITY&gt;</code>: Priority of the blocked decision (possible values: <code>P0</code>, <code>P1</code>, <code>P2</code>)</li>
+<li><code>--apply</code>: Update the issue with your token; otherwise only print the merged body</li>
+</ul>
+<h2 id="agent-board-ask-read">agent-board ask read<a class="headerlink" href="#agent-board-ask-read" title="Permanent link">&para;</a></h2>
+<p>Report edits since the bot's last write to the decisions document</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>agent-board ask read [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Caller-owned agent-board.json from a trusted default-branch checkout (default: <code>agent-board.json</code>)</li>
+</ul>
+<h2 id="agent-board-ask-create">agent-board ask create<a class="headerlink" href="#agent-board-ask-create" title="Permanent link">&para;</a></h2>
+<p>Open a question issue and label it and the blocked item needs-human (writes with --apply)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>agent-board ask create [OPTIONS] --item &lt;ITEM&gt; --assignee &lt;ASSIGNEE&gt; &lt;QUESTION&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;QUESTION&gt;</code>: The question to ask</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--item &lt;ITEM&gt;</code>: The board issue the question blocks: URL, OWNER/REPO#N, or N with --repo</li>
+<li><code>--assignee &lt;ASSIGNEE&gt;</code>: The operator's GitHub login; the ask is assigned to them</li>
+<li><code>--option &lt;TEXT&gt;</code>: An alternative to choose from, lettered A, B, ... in order (repeat 2 to 10 times)</li>
+<li><code>--recommend &lt;WHY&gt;</code>: Recommend the first option (A), for this reason</li>
+<li><code>--context &lt;CONTEXT&gt;</code>: Background printed before the question</li>
+<li><code>--title &lt;TITLE&gt;</code>: Issue title; defaults to the question on one line, cut to 100 characters</li>
+<li><code>--apply</code>: Open the issue, add it to the board and label the item with your token; without it, only print proposals</li>
+</ul>
+<h2 id="agent-board-ask-list">agent-board ask list<a class="headerlink" href="#agent-board-ask-list" title="Permanent link">&para;</a></h2>
+<p>List open board issues labelled question</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>agent-board ask list [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>-L, --limit &lt;LIMIT&gt;</code>: Maximum number of asks to display (default: <code>30</code>)</li>
+</ul>
+<h2 id="agent-board-ask-resolve">agent-board ask resolve<a class="headerlink" href="#agent-board-ask-resolve" title="Permanent link">&para;</a></h2>
+<p>Comment the answer, close the ask and unlabel the item it blocked (writes with --apply)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>agent-board ask resolve [OPTIONS] &lt;ITEM&gt; &lt;ANSWER&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ITEM&gt;</code>: The ask: URL, OWNER/REPO#N, or N with --repo</li>
+<li><code>&lt;ANSWER&gt;</code>: The answer, posted as a comment before the ask is closed</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Caller-owned agent-board.json from a trusted default-branch checkout (default: <code>agent-board.json</code>)</li>
+<li><code>--apply</code>: Comment, close and unlabel with your token; without it, only print proposals</li>
+</ul>
+<h2 id="agent-board-run">agent-board run<a class="headerlink" href="#agent-board-run" title="Permanent link">&para;</a></h2>
+<p>Propose run field updates, or write them with --apply</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>agent-board run [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-run-record"><code>record</code></a>: Propose recording an operator-verified run and optional applied result</li>
+</ul>
+<h2 id="agent-board-run-record">agent-board run record<a class="headerlink" href="#agent-board-run-record" title="Permanent link">&para;</a></h2>
+<p>Propose recording an operator-verified run and optional applied result</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>agent-board run record [OPTIONS] --item &lt;ITEM&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--item &lt;ITEM&gt;</code>: Dispatched issue: URL, OWNER/REPO#N, or N with --repo</li>
+<li><code>--run &lt;RUN&gt;</code>: Actions URL selected and verified by the operator, not agent prose</li>
+<li><code>--result &lt;RESULT&gt;</code>: Applied pull request or issue comment URL. Omit for admission only</li>
+<li><code>--apply</code>: Write the validated proposal to the live board with your GH_TOKEN</li>
+<li><code>--caller &lt;CALLER&gt;</code>: Dispatch caller repository to search when no Run is recorded</li>
+<li><code>--kind &lt;KIND&gt;</code>: Dispatch kind to match when looking up a run (possible values: <code>implement</code>, <code>triage</code>, <code>research</code>, <code>session</code>) (default: <code>implement</code>)</li>
+<li><code>--yes</code>: Accept the unique run printed by caller lookup</li>
+</ul>
+<h2 id="agent-board-request">agent-board request<a class="headerlink" href="#agent-board-request" title="Permanent link">&para;</a></h2>
+<p>Prepare an operator-approved workflow dispatch (no network writes)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>agent-board request [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-request-dispatch"><code>dispatch</code></a>: Print gh argv for one eligible issue; does not execute it</li>
+</ul>
+<h2 id="agent-board-request-dispatch">agent-board request dispatch<a class="headerlink" href="#agent-board-request-dispatch" title="Permanent link">&para;</a></h2>
+<p>Print gh argv for one eligible issue; does not execute it</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>agent-board request dispatch [OPTIONS] --item &lt;ITEM&gt; --caller &lt;CALLER&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--item &lt;ITEM&gt;</code>: Issue to dispatch: URL, OWNER/REPO#N, or N with --repo</li>
+<li><code>--caller &lt;CALLER&gt;</code>: Repository containing the reviewed dispatch.yml caller, not the target code</li>
+<li><code>--branch &lt;BRANCH&gt;</code>: Caller default branch; the caller independently checks this (default: <code>main</code>)</li>
+<li><code>--kind &lt;KIND&gt;</code>: Profile the caller workflow runs with (possible values: <code>implement</code>, <code>triage</code>, <code>research</code>, <code>session</code>) (default: <code>implement</code>)</li>
+</ul>
+<h2 id="agent-board-dispatch">agent-board dispatch<a class="headerlink" href="#agent-board-dispatch" title="Permanent link">&para;</a></h2>
+<p>Start the job an issue's newest accepted plan comment proposes, once (--dry-run prints the request)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a>agent-board dispatch [OPTIONS] --caller &lt;OWNER/REPO&gt; --workflow &lt;FILE&gt; --operator &lt;LOGIN&gt; &lt;ISSUE&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ISSUE&gt;</code>: Issue whose newest accepted plan comment to dispatch: URL, OWNER/REPO#N, or N with --repo. A runner profile name is forwarded unchanged; only the caller resolves it. Hosted keeps the existing default request</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--dry-run</code>: Print the workflow_dispatch request instead of sending it</li>
+<li><code>--apply</code>: Send it, unless this plan has been dispatched already, and record the run in one comment on the issue, with GH_TOKEN; the run is started with DISPATCH_TOKEN if set</li>
+<li><code>--caller &lt;OWNER/REPO&gt;</code>: Repository whose --workflow the request starts; from the caller's configuration</li>
+<li><code>--workflow &lt;FILE&gt;</code>: Workflow file in --caller that takes a plan's inputs, such as dispatch.yml</li>
+<li><code>--ref &lt;GIT_REF&gt;</code>: Ref of the caller to run --workflow from (default: <code>main</code>)</li>
+<li><code>--dispatch-routing &lt;FILE&gt;</code>: Trusted namespace routing JSON. Off without it; never read from a job plan</li>
+<li><code>--operator &lt;LOGIN&gt;</code>: Login whose plans count: the operator</li>
+<li><code>--planner &lt;LOGIN&gt;</code>: Login the planning run comments as, whose plans also count</li>
+<li><code>--batch &lt;N&gt;</code>: Add up to N small, ready sub-issues of the issue's epic, each with its own implement plan, to one run; 0 runs the issue alone. From the caller's configuration (default: <code>0</code>)</li>
+<li><code>--bot &lt;LOGIN&gt;</code>: Login that opens the implement runs' pull requests: before dispatching, compare the issue with its open pull requests and the runs in flight on the plan's repository, and wait for or run beside them. Off without it; from the caller's configuration</li>
+<li><code>--collaborators-only</code>: Refuse the plan unless each issue the run reads is locked and was written only by accounts with write access to its repository. Off without it; from the caller's configuration</li>
+<li><code>--status-app-id &lt;ID&gt;</code>: With --collaborators-only, also admit issue comments that the GitHub App with this id posted as its bot: the status app (docs/apps.md). From the caller's configuration</li>
+<li><code>--kind &lt;KIND&gt;</code>: Start the issue without a plan comment, as a run of this kind: dispatch builds a hosted plan of --task or --task-from-body on --pool, held to a plan's bounds, posts it as the token's own and dispatches it as any plan, admitted by --config's leases with GH_TOKEN; where nothing is sent, the plan is removed. Refused where a writer's plan or dispatch record is on the issue (docs/job-plans.md#without-a-plan-comment) (possible values: <code>implement</code>)</li>
+<li><code>--task &lt;TEXT&gt;</code>: With --kind, the task the run gets</li>
+<li><code>--task-from-body</code>: With --kind, the issue's body as the task: only a plan writer's own text, edited by no one else</li>
+<li><code>--pool &lt;POOL&gt;</code>: With --kind, the inference pool: one of --config's pools</li>
+<li><code>--config &lt;FILE&gt;</code>: With --kind, the pass configuration (docs/pass.md) from a trusted default-branch checkout: its leases, which must be on, admit the run under the pass's wip and pacing</li>
+</ul>
+<h2 id="agent-board-pools">agent-board pools<a class="headerlink" href="#agent-board-pools" title="Permanent link">&para;</a></h2>
+<p>Resolve deployment-owned pool settings (offline; no inference or writes)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>agent-board pools [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-pools-resolve"><code>resolve</code></a>: Print agent=, model=, budget= and skilled= lines for $GITHUB_OUTPUT</li>
+</ul>
+<h2 id="agent-board-pools-resolve">agent-board pools resolve<a class="headerlink" href="#agent-board-pools-resolve" title="Permanent link">&para;</a></h2>
+<p>Print agent=, model=, budget= and skilled= lines for $GITHUB_OUTPUT.</p>
+<p>Append stdout to $GITHUB_OUTPUT. Errors print no outputs. Nothing calls this automatically: use only the caller's trusted pools file, not a target checkout. Every pool's model and positive-integer budget string is validated on load. Heavy changes only the model; no pool and empty effort leave agent, model and budget empty for the wrapper's fallbacks.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>agent-board pools resolve [OPTIONS] --pools &lt;FILE&gt; --kind &lt;KIND&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--pools &lt;FILE&gt;</code>: Caller-owned pools.json from a trusted checkout</li>
+<li><code>--pool &lt;POOL&gt;</code>: Explicit pool; empty uses the caller's fallbacks</li>
+<li><code>--effort &lt;EFFORT&gt;</code>: Empty or heavy; heavy requires the selected pool's valid heavy.model</li>
+<li><code>--kind &lt;KIND&gt;</code>: Run kind; review rejects heavy effort</li>
+<li><code>--fallback-agent &lt;FALLBACK_AGENT&gt;</code>: Wrapper's fallback agent, also used to identify an inherited heavy pool (default: <code>opencode</code>)</li>
+<li><code>--fallback-model &lt;FALLBACK_MODEL&gt;</code>: Wrapper's fallback model; heavy inheritance needs exactly one matching pool</li>
+</ul>
+<h2 id="agent-board-eval">agent-board eval<a class="headerlink" href="#agent-board-eval" title="Permanent link">&para;</a></h2>
+<p>Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>agent-board eval [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-eval-summarize"><code>summarize</code></a>: Summarize offline evaluation runs against their frozen manifest</li>
+</ul>
+<h2 id="agent-board-eval-summarize">agent-board eval summarize<a class="headerlink" href="#agent-board-eval-summarize" title="Permanent link">&para;</a></h2>
+<p>Summarize offline evaluation runs against their frozen manifest.</p>
+<p>Both inputs are strict JSON of at most 4 MiB; RUNS is an array of at most 54 records. Nothing in either is executed or fetched. Prints the summary as JSON.stringify(summary, null, 2) would (docs/eval.md).</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>agent-board eval summarize [OPTIONS] &lt;MANIFEST&gt; &lt;RUNS&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;MANIFEST&gt;</code>: Pending or frozen evaluation manifest (eval/manifest.json)</li>
+<li><code>&lt;RUNS&gt;</code>: JSON array of run records matching the manifest</li>
+</ul>
+<h2 id="agent-board-overlap">agent-board overlap<a class="headerlink" href="#agent-board-overlap" title="Permanent link">&para;</a></h2>
+<p>The open pull requests of -R, of any author, and the implement runs in flight that share a path with a change, with their age and last activity and which drafts are stale, as the dispatch overlap check reads them (read-only; docs/job-plans.md#the-overlap-command)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>agent-board overlap [OPTIONS] --caller &lt;OWNER/REPO&gt; --workflow &lt;FILE&gt; &lt;--paths &lt;PATH&gt;...|--branch &lt;BRANCH&gt;|--pr &lt;N&gt;&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--paths &lt;PATH&gt;</code>: Paths the change touches, as files or directories</li>
+<li><code>--branch &lt;BRANCH&gt;</code>: Branch of -R whose changes against its default branch are the change</li>
+<li><code>--pr &lt;N&gt;</code>: Pull request of -R whose files (at most 100) are the change; it is not listed itself</li>
+<li><code>--caller &lt;OWNER/REPO&gt;</code>: Repository whose --workflow runs are the dispatch runs; from the caller's configuration</li>
+<li><code>--workflow &lt;FILE&gt;</code>: Workflow file in --caller that starts the runs, such as dispatch.yml</li>
+<li><code>--stale-draft-hours &lt;HOURS&gt;</code>: Hours a draft's head must be proved unchanged for it to be flagged stale, as the pass's <code>overlap.staleDraftHours</code> (default: <code>4</code>)</li>
+</ul>
+<h2 id="agent-board-epic">agent-board epic<a class="headerlink" href="#agent-board-epic" title="Permanent link">&para;</a></h2>
+<p>Check a coordinator's plan for an epic's sub-issues</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>agent-board epic [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-epic-plan"><code>plan</code></a>: Print the mutations the newest accepted epic plan on an epic would make (--dry-run only)</li>
+<li><a href="#agent-board-epic-apply"><code>apply</code></a>: Apply the newest accepted epic plan once (dry run is the default; --apply writes)</li>
+</ul>
+<h2 id="agent-board-epic-plan">agent-board epic plan<a class="headerlink" href="#agent-board-epic-plan" title="Permanent link">&para;</a></h2>
+<p>Print the mutations the newest accepted epic plan on an epic would make (--dry-run only)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>agent-board epic plan [OPTIONS] --dry-run --operator &lt;LOGIN&gt; &lt;ISSUE&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ISSUE&gt;</code>: Epic whose newest accepted epic plan to check: URL, OWNER/REPO#N, or N with --repo</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--dry-run</code>: Print the mutations instead of making them (required; use epic apply --apply to make them)</li>
+<li><code>--operator &lt;LOGIN&gt;</code>: Login whose plans count: the operator</li>
+<li><code>--planner &lt;LOGIN&gt;</code>: Login the planning run comments as, whose plans also count</li>
+<li><code>--allow-repo &lt;OWNER/REPO&gt;</code>: Repository whose issues a plan may create or change; repeat for each. From the caller's configuration</li>
+<li><code>--priority-option &lt;OPTION&gt;</code>: An option of the board's Priority field; repeat for each</li>
+</ul>
+<h2 id="agent-board-epic-apply">agent-board epic apply<a class="headerlink" href="#agent-board-epic-apply" title="Permanent link">&para;</a></h2>
+<p>Apply the newest accepted epic plan once (dry run is the default; --apply writes)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>agent-board epic apply [OPTIONS] --config &lt;FILE&gt; &lt;ISSUE&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ISSUE&gt;</code>: Epic URL, OWNER/REPO#N, or N with --repo</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Trusted configuration file from a protected default-branch checkout</li>
+<li><code>--apply</code>: Write with the configured bot's token</li>
+<li><code>--expect-request &lt;ID&gt;</code>: Refuse unless the newest trusted plan has this request identifier</li>
+<li><code>--expect-comment &lt;ID&gt;</code>: Refuse unless the newest trusted plan is this comment</li>
+<li><code>--expect-updated-at &lt;RFC3339&gt;</code>: Refuse unless the plan's last edit (or creation) is this RFC 3339 instant</li>
+</ul>
+<h2 id="agent-board-review">agent-board review<a class="headerlink" href="#agent-board-review" title="Permanent link">&para;</a></h2>
+<p>Send an operator-approved review draft as the bot</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>agent-board review [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-review-send"><code>send</code></a>: Post the newest review draft on an issue once the operator approves it (dry run unless --apply)</li>
+</ul>
+<h2 id="agent-board-review-send">agent-board review send<a class="headerlink" href="#agent-board-review-send" title="Permanent link">&para;</a></h2>
+<p>Post the newest review draft on an issue once the operator approves it (dry run unless --apply)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>agent-board review send [OPTIONS] --config &lt;FILE&gt; &lt;ISSUE&gt;
+</code></pre></div>
+<p>Arguments:</p>
+<ul>
+<li><code>&lt;ISSUE&gt;</code>: Draft issue URL, OWNER/REPO#N, or N with --repo</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Trusted agent-board.json from a protected default-branch checkout: operator, bot and review</li>
+<li><code>--dry-run</code>: Print the requests without writing (the default)</li>
+<li><code>--apply</code>: Send with the configured bot's token</li>
+<li><code>--approved-by-edit &lt;EVENT&gt;</code>: The operator's approval is their ticking the body's checkbox, not a /send comment: the <code>issues: edited</code> event payload of that edit, such as $GITHUB_EVENT_PATH, which binds the send to the body it left</li>
+</ul>
+<h2 id="agent-board-snapshot">agent-board snapshot<a class="headerlink" href="#agent-board-snapshot" title="Permanent link">&para;</a></h2>
+<p>Save a normalized board snapshot for offline use</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a>agent-board snapshot [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-snapshot-create"><code>create</code></a>: Write the complete normalized snapshot as JSON to stdout</li>
+</ul>
+<h2 id="agent-board-snapshot-create">agent-board snapshot create<a class="headerlink" href="#agent-board-snapshot-create" title="Permanent link">&para;</a></h2>
+<p>Write the complete normalized snapshot as JSON to stdout</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>agent-board snapshot create [OPTIONS]
+</code></pre></div>
+<h2 id="agent-board-reconcile">agent-board reconcile<a class="headerlink" href="#agent-board-reconcile" title="Permanent link">&para;</a></h2>
+<p>Preview deterministic board repairs; never apply them</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>agent-board reconcile [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-reconcile-plan"><code>plan</code></a>: Propose repairs from a live board or offline snapshot</li>
+</ul>
+<h2 id="agent-board-reconcile-plan">agent-board reconcile plan<a class="headerlink" href="#agent-board-reconcile-plan" title="Permanent link">&para;</a></h2>
+<p>Propose repairs from a live board or offline snapshot</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>agent-board reconcile plan [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--emit</code>: Write safe-output proposals as JSONL, not authorized mutations</li>
+<li><code>--config &lt;FILE&gt;</code>: Trusted default-branch agent-board.json; statusReconcile is off by default</li>
+</ul>
+<h2 id="agent-board-poll">agent-board poll<a class="headerlink" href="#agent-board-poll" title="Permanent link">&para;</a></h2>
+<p>One pass of the pull request poll, previewed or applied; says when the next is due</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a>agent-board poll [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Repository-owned agent-board.json from a trusted default-branch checkout, never a dispatched pull request or workflow input. File settings win</li>
+<li><code>--pools &lt;FILE&gt;</code>: Repository-owned pools file (each pool's <code>tier</code>), from the same trusted checkout, needed only where fixPools or kindPools names a tier such as tier-1</li>
+<li><code>--fix-bounds &lt;FILE&gt;</code>: The caller's agentic-job bounds file for its <code>fix</code> kind (such as .github/agentic-job/fix.toml), from the same trusted checkout, never a dispatched head or workflow input: a pull request whose repository is outside its <code>repos</code> (unless push_to_pull_request_branch's <code>own_author</code> is the pull request's author), or whose head branch is outside its push_to_pull_request_branch <code>branches</code>, gets no fix, rebase, continuation or answer round and is left to the operator, nor does a fix round on the operator's comments start there. Repeatable: a pull request is inside where any one file admits both its repository and its head branch. With <code>ownerBranches</code>, that file's <code>own-branch-repos</code> accepts the listed head repositories' own branches without their default branch's acceptance file. The policy step stays the boundary</li>
+<li><code>--dry-run</code>: Print the step a pass would take for each pull request and take none</li>
+<li><code>--apply</code>: Take the steps: start fix and continuation runs, merge an approved green head, and label needs-human, with GH_TOKEN (the bot's); fix runs are started with DISPATCH_TOKEN if set. Only in --follow repositories, and on the operator's comments where the config's operatorComments names</li>
+<li><code>--state &lt;FILE&gt;</code>: Poll state file (cached responses, the events pages last read, the idle interval); created if missing. Keep it where only the poll writes it: its bodies are trusted</li>
+<li><code>--follow &lt;OWNER/REPO&gt;</code>: Repository whose open pull requests by --bot get a step; its activity is read too. Repeatable</li>
+<li><code>--watch &lt;OWNER/REPO&gt;</code>: Repository whose activity is read, besides those on the board given by --owner/--project or --snapshot. Repeatable</li>
+<li><code>--operator &lt;LOGIN&gt;</code>: Login whose activity is direction and whose review of a head counts</li>
+<li><code>--bot &lt;LOGIN&gt;</code>: Login whose pull requests are followed and whose activity is state</li>
+<li><code>--dispatch-repo &lt;OWNER/REPO&gt;</code>: Repository whose dispatch runs the fix markers name</li>
+<li><code>--dispatch-workflow &lt;FILE&gt;</code>: Workflow file in --dispatch-repo that --apply starts fix runs with</li>
+<li><code>--review-workflow &lt;FILE&gt;</code>: Workflow file of the review job in each --follow repository. Its reviews of a head count as the verdict only with this, and only from a run of it on pull_request_target for that head of a --bot dispatch pull request from its fork into a public repository; without it only --operator's count</li>
+<li><code>--fix-pool &lt;POOL&gt;</code>: The workflow's <code>pool</code> input for each fix round in turn. Repeatable; none leaves its default</li>
+</ul>
+<h2 id="agent-board-pass">agent-board pass<a class="headerlink" href="#agent-board-pass" title="Permanent link">&para;</a></h2>
+<p>One scheduled pass: follow up pull requests, apply and plan live epics, then choose and start board work by Priority, WIP and pace; previews unless --apply (docs/pass.md)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a>agent-board pass [OPTIONS]
+<a id="__codelineno-49-2" name="__codelineno-49-2" href="#__codelineno-49-2"></a>       agent-board pass &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-pass-next"><code>next</code></a>: After an applying pass in GitHub Actions (GITHUB_REPOSITORY, GITHUB_RUN_ID): wait until --wait-minutes after this run started, wake optional stale auxiliary workflows, then dispatch --workflow unless a newer applying run of it on --branch is still to finish; GH_TOKEN needs actions: write (docs/pass/next-pass.md#the-next-pass)</li>
+</ul>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration (docs/pass.md), from a trusted default-branch checkout [default: .github/pass.json in the current directory]. Credentials come from GH_TOKEN, GITHUB_TOKEN or gh auth token (in that order), never the file; DISPATCH_TOKEN overrides the token for starts</li>
+<li><code>--cache &lt;FILE&gt;</code>: Keep GitHub responses in a separate disposable file instead of the configured state file. A live preview reads it; only --apply replaces it. Restore only a trusted previous pass's file</li>
+<li><code>--cache-bytes &lt;BYTES&gt;</code>: Positive byte budget for --cache entries (default 25165824 bytes, or 24 MiB)</li>
+<li><code>--pull &lt;OWNER/REPO#N&gt;</code>: Decide only this open GitHub PR through stage 2, skipping all other scheduling and publication. Preview by default; --apply retains pacing, holds, overlap, leases, WIP, bounds and caps. The repository must be followed by the trusted config. Example: agent-board pass --pull 'OWNER/REPO#123'; apply locally with --apply --max-dispatch 1 --max-writes 3</li>
+<li><code>--fix-bounds &lt;FILE&gt;</code>: The caller's agentic-job bounds file for its <code>fix</code> kind (such as .github/agentic-job/fix.toml), from the same trusted checkout, never a dispatched head or workflow input: a pull request whose repository is outside its <code>repos</code> (unless push_to_pull_request_branch's <code>own_author</code> is the pull request's author), or whose head branch is outside its push_to_pull_request_branch <code>branches</code>, gets no fix, rebase or continuation round and is left to the operator. Repeatable: a pull request is inside where any one file admits both its repository and its head branch. With <code>pr.ownerBranches</code>, that file's <code>own-branch-repos</code> accepts the listed head repositories' own branches without their default branch's acceptance file. The policy step stays the boundary</li>
+<li><code>--apply</code>: Take the steps: follow up pull requests, publish the usage snapshot, apply epic plans, start the chosen runs, write board Status and, with holds, publish the hold snapshot as GH_TOKEN's bot, starting runs with DISPATCH_TOKEN if set. Without it the pass previews and writes nothing. In a GitHub Actions run (GITHUB_REPOSITORY, GITHUB_RUN_ID), work starts only while no other run of its workflow is in progress. Outside one, it needs both dispatch and write caps (config or flags), and is not serialized against the scheduled workflow</li>
+<li><code>--max-dispatch &lt;N&gt;</code>: Start at most N agent runs in this pass: pull request fix, rebase and continuation rounds, an epic's planning run, and scheduled starts. The rest are held, each line saying so. Overrides config maxDispatch</li>
+<li><code>--max-writes &lt;N&gt;</code>: Take at most N other write steps in this pass: forge writes such as comments, labels, merges, the usage and hold snapshots, epic plans and Status (a pull request's comment, label, retitle, retarget, enqueue or merge step, the usage and hold comments' edits, an epic plan's receipt and each of its actions that writes, and each item's Status change). A step is taken whole or held whole, and an epic plan's steps together. A pass that made progress publishes its hold snapshot one past a full cap above 0, so its progress is kept. Overrides config maxWrites</li>
+<li><code>--max-status-changes &lt;N&gt;</code>: Refuse the board Status stage whole when it would change more than N items' Status [default: config maxStatusChanges, otherwise 50]: the first pass over a board that drifted is looked at first. Pass a higher N once to let it through</li>
+<li><code>--replay &lt;FILE&gt;</code>: Preview a recorded pass (a replay fixture) at its clock instead of reading the forge; needs no token. A Forgejo fixture replays only on the instance it was recorded on. On GitHub, with --record, it seeds the recording instead: its answers stand in for live reads, such as a usage snapshot the token cannot read or the broker's /usage</li>
+<li><code>--seed &lt;N&gt;</code>: Replay the GitHub pass shuffle with this unsigned 64-bit seed, overriding the recording's seed</li>
+<li><code>--attribute-rest-root</code>: During GitHub replay, count charged REST root reads by normalized path and repeated successful decision metadata reads</li>
+<li><code>--record &lt;FILE&gt;</code>: Preview live, and save every read and its answer to FILE as a replay fixture</li>
+<li><code>--check-config</code>: Only check --config and --fix-bounds as a pass would, and exit. Explicit repository lists need no token or forge reads; organization entries need GH_TOKEN to resolve their bounded listing before policy validation. For a caller's pull request CI, so a configuration the pass refuses fails review instead of every pass after merge</li>
+<li><code>--passes-out &lt;FILE&gt;</code>: Where the pass fails, write its outcome (docs/pass/outcome.md) to FILE, which must not exist yet: its run, mode, result and confirmed starts as an agent-board/passes/v1 document. Writes nothing to the forge. GitHub live passes only</li>
+<li><code>--verbose</code>: Show repository resolution details as well as counts</li>
+</ul>
+<h2 id="agent-board-pass-next">agent-board pass next<a class="headerlink" href="#agent-board-pass-next" title="Permanent link">&para;</a></h2>
+<p>After an applying pass in GitHub Actions (GITHUB_REPOSITORY, GITHUB_RUN_ID): wait until --wait-minutes after this run started, wake optional stale auxiliary workflows, then dispatch --workflow unless a newer applying run of it on --branch is still to finish; GH_TOKEN needs actions: write (docs/pass/next-pass.md#the-next-pass)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-50-1" name="__codelineno-50-1" href="#__codelineno-50-1"></a>agent-board pass next [OPTIONS] --workflow &lt;FILE&gt; --branch &lt;BRANCH&gt; --apply-title &lt;TITLE&gt; --wait-minutes &lt;MINUTES&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--workflow &lt;FILE&gt;</code>: The pass workflow to dispatch, such as pass.yml; its runs are the ones checked for a newer applying run</li>
+<li><code>--branch &lt;BRANCH&gt;</code>: The default branch: the ref dispatched, and the branch whose runs are read</li>
+<li><code>--input &lt;NAME=VALUE&gt;</code>: An input of the pass dispatch, such as apply=true. Repeatable</li>
+<li><code>--apply-title &lt;TITLE&gt;</code>: The run title of a dispatched pass that applies; a scheduled run always counts as applying</li>
+<li><code>--wait-minutes &lt;MINUTES&gt;</code>: The pass interval: start the next pass this many minutes after this run started, never waiting longer</li>
+<li><code>--supervisor-workflow &lt;FILE&gt;</code>: A supervisor workflow to start, before the pass, when its newest run on --branch, ignoring issue_comment runs, is at least --supervisor-stale-minutes old or is not among its newest 100. Its failures only warn</li>
+<li><code>--supervisor-stale-minutes &lt;MINUTES&gt;</code>: How old the supervisor's newest run may be before it is started</li>
+<li><code>--supervisor-input &lt;NAME=VALUE&gt;</code>: An input of the supervisor dispatch, such as session=false. Repeatable</li>
+<li><code>--train-workflow &lt;FILE&gt;</code>: A release-train workflow to start before the pass when its newest run on --branch is at least --train-stale-minutes old or is not among its newest 100. All run events count. Its failures only warn. Off unless supplied</li>
+<li><code>--train-stale-minutes &lt;MINUTES&gt;</code>: How old the train's newest run may be before it is started; independent of the supervisor</li>
+<li><code>--train-input &lt;NAME=VALUE&gt;</code>: An input of the train dispatch. Repeatable</li>
+<li><code>--dry-run</code>: Print what would wait and start; wait for and start nothing</li>
+</ul>
+<h2 id="agent-board-admit">agent-board admit<a class="headerlink" href="#agent-board-admit" title="Permanent link">&para;</a></h2>
+<p>Take a lease on a free slot for a run before any inference, reaping an ended or expired lease to take its slot, or report the one the run holds already; refused, with the reason, when wip, pacing of its pool or the budget leave none (docs/pass/leases.md#leases)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-51-1" name="__codelineno-51-1" href="#__codelineno-51-1"></a>agent-board admit [OPTIONS] --config &lt;FILE&gt; --pool &lt;POOL&gt; --item &lt;ITEM&gt; --run &lt;ID&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration (docs/pass.md), from a trusted default-branch checkout: its dispatchRepo holds the leases, and its wip, pools, usage and budget size each pool</li>
+<li><code>--pool &lt;POOL&gt;</code>: The pool the run uses, one of the configuration's pools</li>
+<li><code>--item &lt;ITEM&gt;</code>: The item the run works on: URL or OWNER/REPO#N</li>
+<li><code>--run &lt;ID&gt;</code>: The run taking the lease, in dispatchRepo (GITHUB_RUN_ID); a lease is reaped once it ends</li>
+<li><code>--override</code>: Take a slot past wip and pacing; only for GH_TOKEN of the configuration's operator, and said on stdout and in the lease</li>
+</ul>
+<h2 id="agent-board-release">agent-board release<a class="headerlink" href="#agent-board-release" title="Permanent link">&para;</a></h2>
+<p>Free a run's lease, as its last step</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a>agent-board release [OPTIONS] --config &lt;FILE&gt; --pool &lt;POOL&gt; --run &lt;ID&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration, as for admit</li>
+<li><code>--pool &lt;POOL&gt;</code>: The pool the run took its lease of</li>
+<li><code>--run &lt;ID&gt;</code>: The run whose lease to free</li>
+</ul>
+<h2 id="agent-board-budget">agent-board budget<a class="headerlink" href="#agent-board-budget" title="Permanent link">&para;</a></h2>
+<p>What each item under the board's open epics has cost, sub-issues included, beside the board's weekly budget and each item's Budget ($) field, or with --split a window's spend split between upstream work and the harness (read-only; docs/pass/budget.md#budget-tree)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-53-1" name="__codelineno-53-1" href="#__codelineno-53-1"></a>agent-board budget [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration (docs/pass.md), from a trusted default-branch checkout: its <code>epics.repository</code>, <code>board</code>, <code>bot</code>, <code>budget.weeklyUsd</code> and, for --split, <code>budget.harnessRepositories</code>. GH_TOKEN reads</li>
+<li><code>--split</code>: Instead of the tree, print the share of the window's public spend on upstream work and on the harness (<code>budget.harnessRepositories</code>), in percentages only</li>
+<li><code>--four-weeks</code>: Report the last four complete UTC Monday-to-Monday weeks, read-only. No publishing or admission changes</li>
+<li><code>--since &lt;TIME&gt;</code>: Start of the --split window, RFC 3339 (such as 2026-10-19T00:00:00Z)</li>
+<li><code>--until &lt;TIME&gt;</code>: End of the --split window, or reference clock for --four-weeks, RFC 3339; defaults to now</li>
+</ul>
+<h2 id="agent-board-cost">agent-board cost<a class="headerlink" href="#agent-board-cost" title="Permanent link">&para;</a></h2>
+<p>Report one UTC day's agent spend by kind, model, repository and item. Use this for daily accounting, including reviews that are not board items; use budget for the board's epic roll-up instead.</p>
+<p>Reads completed GitHub Actions runs created on --date and their agent-run summaries in the pass configuration's workRepositories, follow and dispatchRepo. Supply --config from a trusted default-branch checkout and GH_TOKEN with read access to those repositories' Actions runs and artifacts. The date must be YYYY-MM-DD and not after today (UTC).</p>
+<p>Prints agent-board/cost-day/v1 JSON to stdout by default; --human prints a short table. Missing model prices produce null costs, not zero. Unread artifacts are reported under unread; failed requests, exhausted read bounds or cache errors fail the command rather than silently omit runs. Reads are bounded to 1,000 requests and ten minutes.</p>
+<p>Never writes to the forge or publishes a report. With --cache, writes summaries locally in an existing directory as RUN_ID.json; cached summaries are not downloaded again. Without --cache, no summaries are saved. The pass's optional cost publication stage is separate; see docs/cost.md for accounting, schema and publication contracts.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-54-1" name="__codelineno-54-1" href="#__codelineno-54-1"></a>agent-board cost [OPTIONS] --config &lt;FILE&gt; --date &lt;DATE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration (docs/pass.md), from a trusted default-branch checkout: its <code>workRepositories</code>, <code>follow</code> and <code>dispatchRepo</code>, whose runs count, and its <code>prices</code>. GH_TOKEN reads their Actions runs and artifacts</li>
+<li><code>--date &lt;DATE&gt;</code>: The UTC day, YYYY-MM-DD, whose completed runs count; not after today</li>
+<li><code>--human</code>: Print a short table instead of the agent-board/cost-day/v1 JSON</li>
+<li><code>--cache &lt;DIR&gt;</code>: Existing directory that keeps summaries as RUN_ID.json, so a cached run is never downloaded again; omitted by default</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-55-1" name="__codelineno-55-1" href="#__codelineno-55-1"></a>Examples:
+<a id="__codelineno-55-2" name="__codelineno-55-2" href="#__codelineno-55-2"></a>  Print the JSON report for a completed UTC day:
+<a id="__codelineno-55-3" name="__codelineno-55-3" href="#__codelineno-55-3"></a>    agent-board cost --config agent-board.json --date 2026-10-28
+<a id="__codelineno-55-4" name="__codelineno-55-4" href="#__codelineno-55-4"></a>
+<a id="__codelineno-55-5" name="__codelineno-55-5" href="#__codelineno-55-5"></a>  Print a human summary of the same day:
+<a id="__codelineno-55-6" name="__codelineno-55-6" href="#__codelineno-55-6"></a>    agent-board cost --config agent-board.json --date 2026-10-28 --human
+<a id="__codelineno-55-7" name="__codelineno-55-7" href="#__codelineno-55-7"></a>
+<a id="__codelineno-55-8" name="__codelineno-55-8" href="#__codelineno-55-8"></a>  Reuse summaries between reads (create the cache directory first):
+<a id="__codelineno-55-9" name="__codelineno-55-9" href="#__codelineno-55-9"></a>    agent-board cost --config agent-board.json --date 2026-10-28 --cache cost-cache
+<a id="__codelineno-55-10" name="__codelineno-55-10" href="#__codelineno-55-10"></a>
+<a id="__codelineno-55-11" name="__codelineno-55-11" href="#__codelineno-55-11"></a>  All examples read GitHub and require GH_TOKEN; none publishes a report.
+</code></pre></div>
+<h2 id="agent-board-ci-health">agent-board ci-health<a class="headerlink" href="#agent-board-ci-health" title="Permanent link">&para;</a></h2>
+<p>Report rolling 30-day CI observations for explicit GitHub repositories and workflow files. Use this for historical first-attempt rates and recurring failure evidence, not supervise health's one-day signature check or latest-main verdict.</p>
+<p>Supply --config from a trusted local checkout and GH_TOKEN or GITHUB_TOKEN with read access to the targets' Actions runs, jobs and logs. There is no organization discovery or implicit board scope. The exclusive --until date must be YYYY-MM-DD and no later than today (UTC); it defaults to today's UTC midnight.</p>
+<p>Prints agent-board/ci-health/v1 JSON to stdout by default; --format human prints a concise summary. Exit zero means a report was produced, not that CI is healthy or coverage complete. Check complete at both report and target levels and display warnings before using rates. Invalid configuration or authentication setup fails the command. Consumers must use JSON, not scrape the human format.</p>
+<p>Reads are bounded to 500 API operations, a 120-second collection deadline, ten 100-item pages per listing, 1 MiB per log and 32 MiB aggregate decoded bytes. In-flight requests can overrun the deadline. Busy windows and unavailable logs can leave coverage incomplete.</p>
+<p>Nothing invokes this command by default. It never writes to the forge, files issues, retries runs, quarantines, dispatches, posts upstream or schedules anything. See docs/ci-health.md for window, denominator, signature and coverage contracts.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-56-1" name="__codelineno-56-1" href="#__codelineno-56-1"></a>agent-board ci-health [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Trusted JSON with explicit targets and an optional reviewed classification index</li>
+<li><code>--until &lt;UNTIL&gt;</code>: Exclusive UTC date YYYY-MM-DD; defaults to today (30 complete UTC days)</li>
+<li><code>--format &lt;FORMAT&gt;</code>: Stable JSON report or a concise human summary with coverage warnings (possible values: <code>json</code>, <code>human</code>) (default: <code>json</code>)</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-57-1" name="__codelineno-57-1" href="#__codelineno-57-1"></a>Examples:
+<a id="__codelineno-57-2" name="__codelineno-57-2" href="#__codelineno-57-2"></a>  Print the rolling report ending at today's UTC midnight:
+<a id="__codelineno-57-3" name="__codelineno-57-3" href="#__codelineno-57-3"></a>    agent-board ci-health --config ci-health.json
+<a id="__codelineno-57-4" name="__codelineno-57-4" href="#__codelineno-57-4"></a>
+<a id="__codelineno-57-5" name="__codelineno-57-5" href="#__codelineno-57-5"></a>  Print a human summary for a fixed exclusive end date:
+<a id="__codelineno-57-6" name="__codelineno-57-6" href="#__codelineno-57-6"></a>    agent-board ci-health --config ci-health.json --until 2026-10-28 --format human
+<a id="__codelineno-57-7" name="__codelineno-57-7" href="#__codelineno-57-7"></a>
+<a id="__codelineno-57-8" name="__codelineno-57-8" href="#__codelineno-57-8"></a>  Configuration shape (save as ci-health.json in the trusted checkout):
+<a id="__codelineno-57-9" name="__codelineno-57-9" href="#__codelineno-57-9"></a>    {"targets":[{"repository":"cgwalters-forge/agent-board","workflow":"ci.yml"}],"index":{}}
+<a id="__codelineno-57-10" name="__codelineno-57-10" href="#__codelineno-57-10"></a>
+<a id="__codelineno-57-11" name="__codelineno-57-11" href="#__codelineno-57-11"></a>  Configure 1 to 20 unique repository/workflow targets. Unknown fields are rejected.
+<a id="__codelineno-57-12" name="__codelineno-57-12" href="#__codelineno-57-12"></a>  The optional index maps a prior report's 64-hex signature to a reviewed
+<a id="__codelineno-57-13" name="__codelineno-57-13" href="#__codelineno-57-13"></a>  classification; observations never assign authoritative classes.
+<a id="__codelineno-57-14" name="__codelineno-57-14" href="#__codelineno-57-14"></a>  Config field contracts: crates/board-forge/src/ci_health.rs (Config, Target,
+<a id="__codelineno-57-15" name="__codelineno-57-15" href="#__codelineno-57-15"></a>  Classification). Both examples read GitHub and require a read token;
+<a id="__codelineno-57-16" name="__codelineno-57-16" href="#__codelineno-57-16"></a>  neither publishes a report.
+</code></pre></div>
+<h2 id="agent-board-prune">agent-board prune<a class="headerlink" href="#agent-board-prune" title="Permanent link">&para;</a></h2>
+<p>Open issues of the board's work repositories that are candidates to close (overtaken, duplicate, stale or triaged done), each with its reasons and evidence, unless labelled keep (read-only; docs/prune.md)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-58-1" name="__codelineno-58-1" href="#__codelineno-58-1"></a>agent-board prune [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The pass configuration (docs/pass.md), from a trusted default-branch checkout: its <code>workRepositories</code> are read, <code>board</code> gives each issue's Priority and <code>bot</code> names the bot whose activity does not count. GH_TOKEN reads; nothing is written to the forge</li>
+<li><code>--stale-days &lt;DAYS&gt;</code>: Days without activity by a person or a pull request after which an issue at neither P0 nor P1 is stale (1 to 365) (default: <code>21</code>)</li>
+<li><code>--cache &lt;FILE&gt;</code>: The response cache: read if it exists, so unchanged pages are revalidated and cost no rate budget, then replaced by the responses this read used</li>
+<li><code>--format &lt;FORMAT&gt;</code>: Output format (possible values: <code>text</code>, <code>json</code>) (default: <code>text</code>)</li>
+</ul>
+<h2 id="agent-board-promote">agent-board promote<a class="headerlink" href="#agent-board-promote" title="Permanent link">&para;</a></h2>
+<p>Preview operator /promote command evidence on configured forks, or with promote.onApproval the operator's current-head approval of a draft; standalone, not a pass stage. Policy and human-text provenance must pass. With promote.publish=true, --apply and --max-writes, revalidate all gates and the operator's current-head approval, rebase cleanly and add operator sign-offs where needed, then create an upstream draft or update an existing same-head PR with approved fork title/body, less the body's one standalone full-URL source line (Part of or Fixes <a href="https://github.com/FORK/issues/N">https://github.com/FORK/issues/N</a>) and generated dispatch footer, appending a closing reference for the source issue's optional Upstream: #N link. At most one candidate and four writes; one fork status comment and a create-only publication branch, no approved-ref updates, readiness changes or fork closure. Conflicting rebases hold. Bot-fork acceptance still needs recorded staging verification (docs/architecture.md#promote)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-59-1" name="__codelineno-59-1" href="#__codelineno-59-1"></a>agent-board promote [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--apply</code>: Publish at most one approved candidate; also requires promote.publish</li>
+<li><code>--repair-drafts</code>: One-time repair of bare references in bot-owned midstream drafts, not publication. Preview by default; --apply --max-writes 1..10 edits bodies and logs each repair. Ambiguous sources hold</li>
+<li><code>--max-writes &lt;MAX_WRITES&gt;</code>: Whole-step publication cap (three writes, or four with a rebase/sign-off branch); with --repair-bodies, the most draft bodies edited</li>
+<li><code>--repair-bodies</code>: One-time repair instead of promotion (agent-board#1002): normalize source bookkeeping in the bot's open drafts in verified midstream forks to one full-URL source line, dropping forge-internal reference lines, and log each before/after or why a draft is left for manual repair. Preview by default; --apply --max-writes N edits at most N fork draft bodies, never anything upstream, and does not need promote.publish</li>
+<li><code>--config &lt;FILE&gt;</code>: Trusted shared pass configuration. Promotion discovers midstream forks from origin=fork and bot-midstream metadata; legacy promote.forks remains readable for one release as checked parent/base hints. Without promote settings or any discovery scope, off with no token lookup. Reads use the pass's request/time bounds</li>
+<li><code>--record &lt;FILE&gt;</code>: Save live read responses projected to the evidence fields used here for offline replay. No forge writes. Record public repositories only before publishing the file; comment bodies remain in it</li>
+<li><code>--replay &lt;FILE&gt;</code>: Preview recorded reads at their recorded clock, without credentials</li>
+</ul>
+<h2 id="agent-board-supervise">agent-board supervise<a class="headerlink" href="#agent-board-supervise" title="Permanent link">&para;</a></h2>
+<p>The controller's supervisor: a read-only health pass, whether its agent runs, and the executor of its dispatch requests</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-60-1" name="__codelineno-60-1" href="#__codelineno-60-1"></a>agent-board supervise [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-supervise-previous"><code>previous</code></a>: Restore a verified previous report directory (read-only; GH_TOKEN Actions reads; explicit opt-in)</li>
+<li><a href="#agent-board-supervise-health"><code>health</code></a>: Read the health observations and write the report (read-only; GH_TOKEN reads)</li>
+<li><a href="#agent-board-supervise-trigger"><code>trigger</code></a>: Say whether the agent runs on this pass and print its inputs for $GITHUB_OUTPUT</li>
+<li><a href="#agent-board-supervise-execute"><code>execute</code></a>: Perform the agent's validated dispatch requests and log them (writes with GH_TOKEN, the bot's)</li>
+<li><a href="#agent-board-supervise-due"><code>due</code></a>: Say whether this pass is a sweep, from the previous run's times, for $GITHUB_OUTPUT (offline)</li>
+<li><a href="#agent-board-supervise-repeat"><code>repeat</code></a>: Say whether to skip the trigger because no check newly fails, for $GITHUB_OUTPUT (offline)</li>
+<li><a href="#agent-board-supervise-compose"><code>compose</code></a>: Compose the agent's task from the resolved profile, the trigger's task and the operator request (GH_TOKEN reads)</li>
+<li><a href="#agent-board-supervise-preview"><code>preview</code></a>: Print the agent's result comment without applying it (GH_TOKEN reads)</li>
+<li><a href="#agent-board-supervise-session"><code>session</code></a>: Print an operator session's wrapper inputs for $GITHUB_OUTPUT (GH_TOKEN reads)</li>
+<li><a href="#agent-board-supervise-restart"><code>restart</code></a>: Start the poll workflow once when its chain has stopped, and tell the operator once if that does not take; off unless the supervisor's file sets restartPass (writes with GH_TOKEN, the bot's: actions on dispatchRepo, comments on the log issue)</li>
+</ul>
+<h2 id="agent-board-supervise-previous">agent-board supervise previous<a class="headerlink" href="#agent-board-supervise-previous" title="Permanent link">&para;</a></h2>
+<p>Restore a verified previous report directory (read-only; GH_TOKEN Actions reads; explicit opt-in)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-61-1" name="__codelineno-61-1" href="#__codelineno-61-1"></a>agent-board supervise previous [OPTIONS] --repository &lt;REPOSITORY&gt; --workflow &lt;WORKFLOW&gt; --artifact &lt;ARTIFACT&gt; --branch &lt;BRANCH&gt; --event &lt;EVENT&gt; --destination &lt;DIR&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--repository &lt;REPOSITORY&gt;</code>: Repository OWNER/REPO holding the artifact and its run</li>
+<li><code>--workflow &lt;WORKFLOW&gt;</code>: Full workflow path, such as .github/workflows/health.yml</li>
+<li><code>--artifact &lt;ARTIFACT&gt;</code>: Exact artifact name</li>
+<li><code>--branch &lt;BRANCH&gt;</code>: Expected default branch (without refs/heads/)</li>
+<li><code>--event &lt;EVENT&gt;</code>: Allowed run event; repeat for each event (at least one required)</li>
+<li><code>--destination &lt;DIR&gt;</code>: Fresh output directory; parent must already exist</li>
+</ul>
+<h2 id="agent-board-supervise-health">agent-board supervise health<a class="headerlink" href="#agent-board-supervise-health" title="Permanent link">&para;</a></h2>
+<p>Read the health observations and write the report (read-only; GH_TOKEN reads)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-62-1" name="__codelineno-62-1" href="#__codelineno-62-1"></a>agent-board supervise health [OPTIONS] --config &lt;FILE&gt; --supervisor-config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow</li>
+<li><code>--supervisor-config &lt;FILE&gt;</code>: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent</li>
+<li><code>--usage-config &lt;FILE&gt;</code>: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable</li>
+<li><code>--previous &lt;FILE&gt;</code>: The previous pass's report, for how long an observation has been unavailable</li>
+<li><code>--out &lt;FILE&gt;</code>: Where the report is written (default: <code>health.json</code>)</li>
+</ul>
+<h2 id="agent-board-supervise-trigger">agent-board supervise trigger<a class="headerlink" href="#agent-board-supervise-trigger" title="Permanent link">&para;</a></h2>
+<p>Say whether the agent runs on this pass and print its inputs for $GITHUB_OUTPUT</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-63-1" name="__codelineno-63-1" href="#__codelineno-63-1"></a>agent-board supervise trigger [OPTIONS] --config &lt;FILE&gt; --supervisor-config &lt;FILE&gt; --pools &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow</li>
+<li><code>--supervisor-config &lt;FILE&gt;</code>: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent</li>
+<li><code>--usage-config &lt;FILE&gt;</code>: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable</li>
+<li><code>--pools &lt;FILE&gt;</code>: The pools file naming each pool's agent, model and budget</li>
+<li><code>--health &lt;FILE&gt;</code>: The report <code>health</code> wrote (default: <code>health.json</code>)</li>
+<li><code>--daily</code>: The daily pass, which runs the agent with every check passing</li>
+<li><code>--ledger &lt;FILE&gt;</code>: Previous executor ledger for advisory daily usage; omit when using the log path</li>
+</ul>
+<h2 id="agent-board-supervise-execute">agent-board supervise execute<a class="headerlink" href="#agent-board-supervise-execute" title="Permanent link">&para;</a></h2>
+<p>Perform the agent's validated dispatch requests and log them (writes with GH_TOKEN, the bot's)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-64-1" name="__codelineno-64-1" href="#__codelineno-64-1"></a>agent-board supervise execute [OPTIONS] --config &lt;FILE&gt; --supervisor-config &lt;FILE&gt; --pools &lt;FILE&gt; &lt;--result-url &lt;URL&gt;|--requests &lt;FILE&gt;&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow</li>
+<li><code>--supervisor-config &lt;FILE&gt;</code>: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent</li>
+<li><code>--usage-config &lt;FILE&gt;</code>: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable</li>
+<li><code>--pools &lt;FILE&gt;</code>: The pools file; a request must name one of its pools</li>
+<li><code>--profile-commit &lt;COMMIT&gt;</code>: The full commit printed by compose as profile_commit; required with a branch profile. Pass the trusted step output, not agent text</li>
+<li><code>--result-url &lt;URL&gt;</code>: The agent run's result URL: its comment on the requests issue</li>
+<li><code>--requests &lt;FILE&gt;</code>: The agent run's safe outputs (JSON Lines), handed back as an artifact of this run</li>
+<li><code>--ledger &lt;FILE&gt;</code>: The previous executor run's ledger, an artifact of that run; leave it out when none was found</li>
+<li><code>--ledger-run &lt;ID&gt;</code>: The id of the run whose artifact --ledger is</li>
+<li><code>--ledger-out &lt;FILE&gt;</code>: Where this run's ledger is written for the next run; with --requests, the day's count comes from it, not the log issue</li>
+</ul>
+<h2 id="agent-board-supervise-due">agent-board supervise due<a class="headerlink" href="#agent-board-supervise-due" title="Permanent link">&para;</a></h2>
+<p>Say whether this pass is a sweep, from the previous run's times, for $GITHUB_OUTPUT (offline)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-65-1" name="__codelineno-65-1" href="#__codelineno-65-1"></a>agent-board supervise due [OPTIONS] --event &lt;EVENT&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--event &lt;EVENT&gt;</code>: The event that started the run (<code>github.event_name</code>)</li>
+<li><code>--prompt &lt;PROMPT&gt;</code>: The dispatch's prompt; one makes a prompt-less dispatch an explicit request</li>
+<li><code>--previous &lt;FILE&gt;</code>: The previous run's times. Give it whenever the lookup worked, even if there was no previous run; left out, the times are unknown and only an explicit request is a sweep</li>
+<li><code>--out &lt;FILE&gt;</code>: Where this run's times are written, for the next run to read (default: <code>times.json</code>)</li>
+</ul>
+<h2 id="agent-board-supervise-repeat">agent-board supervise repeat<a class="headerlink" href="#agent-board-supervise-repeat" title="Permanent link">&para;</a></h2>
+<p>Say whether to skip the trigger because no check newly fails, for $GITHUB_OUTPUT (offline)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-66-1" name="__codelineno-66-1" href="#__codelineno-66-1"></a>agent-board supervise repeat [OPTIONS] --config &lt;FILE&gt; --supervisor-config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow</li>
+<li><code>--supervisor-config &lt;FILE&gt;</code>: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent</li>
+<li><code>--usage-config &lt;FILE&gt;</code>: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable</li>
+<li><code>--health &lt;FILE&gt;</code>: The report <code>health</code> wrote (default: <code>health.json</code>)</li>
+<li><code>--previous &lt;FILE&gt;</code>: The previous run's report</li>
+<li><code>--daily</code>: A sweep, which never skips</li>
+</ul>
+<h2 id="agent-board-supervise-compose">agent-board supervise compose<a class="headerlink" href="#agent-board-supervise-compose" title="Permanent link">&para;</a></h2>
+<p>Compose the agent's task from the resolved profile, the trigger's task and the operator request (GH_TOKEN reads)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-67-1" name="__codelineno-67-1" href="#__codelineno-67-1"></a>agent-board supervise compose [OPTIONS] --config &lt;FILE&gt; --supervisor-config &lt;FILE&gt; --task &lt;TASK&gt; --event &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow</li>
+<li><code>--supervisor-config &lt;FILE&gt;</code>: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent</li>
+<li><code>--usage-config &lt;FILE&gt;</code>: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable</li>
+<li><code>--task &lt;TASK&gt;</code>: The task <code>trigger</code> printed</li>
+<li><code>--prompt &lt;PROMPT&gt;</code>: The dispatch's prompt; an operator comment's body takes its place</li>
+<li><code>--event &lt;FILE&gt;</code>: The event payload (<code>$GITHUB_EVENT_PATH</code>)</li>
+</ul>
+<h2 id="agent-board-supervise-preview">agent-board supervise preview<a class="headerlink" href="#agent-board-supervise-preview" title="Permanent link">&para;</a></h2>
+<p>Print the agent's result comment without applying it (GH_TOKEN reads)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-68-1" name="__codelineno-68-1" href="#__codelineno-68-1"></a>agent-board supervise preview [OPTIONS] --config &lt;FILE&gt; --supervisor-config &lt;FILE&gt; &lt;--result-url &lt;URL&gt;|--requests &lt;FILE&gt;&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow</li>
+<li><code>--supervisor-config &lt;FILE&gt;</code>: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent</li>
+<li><code>--usage-config &lt;FILE&gt;</code>: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable</li>
+<li><code>--result-url &lt;URL&gt;</code>: The agent run's result URL: its comment on the requests issue</li>
+<li><code>--requests &lt;FILE&gt;</code>: The agent run's safe outputs (JSON Lines), handed back as an artifact of this run</li>
+</ul>
+<h2 id="agent-board-supervise-session">agent-board supervise session<a class="headerlink" href="#agent-board-supervise-session" title="Permanent link">&para;</a></h2>
+<p>Print an operator session's wrapper inputs for $GITHUB_OUTPUT (GH_TOKEN reads)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-69-1" name="__codelineno-69-1" href="#__codelineno-69-1"></a>agent-board supervise session [OPTIONS] --config &lt;FILE&gt; --supervisor-config &lt;FILE&gt; --session &lt;FILE&gt; --rules &lt;FILE&gt; --pools &lt;FILE&gt; --pool &lt;POOL&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow</li>
+<li><code>--supervisor-config &lt;FILE&gt;</code>: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent</li>
+<li><code>--usage-config &lt;FILE&gt;</code>: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable</li>
+<li><code>--session &lt;FILE&gt;</code>: The session settings: enabled, repository, issue, idleMinutes</li>
+<li><code>--rules &lt;FILE&gt;</code>: The session's own rules, put before the supervisor's profile</li>
+<li><code>--pools &lt;FILE&gt;</code>: The pools file</li>
+<li><code>--pool &lt;POOL&gt;</code>: The pool, of the pools file, the session runs on</li>
+<li><code>--idle-minutes &lt;IDLE_MINUTES&gt;</code>: The idle timeout, 1 to 60 minutes; empty uses the session settings'</li>
+<li><code>--prompt &lt;PROMPT&gt;</code>: The opening prompt, task data</li>
+</ul>
+<h2 id="agent-board-supervise-restart">agent-board supervise restart<a class="headerlink" href="#agent-board-supervise-restart" title="Permanent link">&para;</a></h2>
+<p>Start the poll workflow once when its chain has stopped, and tell the operator once if that does not take; off unless the supervisor's file sets restartPass (writes with GH_TOKEN, the bot's: actions on dispatchRepo, comments on the log issue)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-70-1" name="__codelineno-70-1" href="#__codelineno-70-1"></a>agent-board supervise restart [OPTIONS] --config &lt;FILE&gt; --supervisor-config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow</li>
+<li><code>--supervisor-config &lt;FILE&gt;</code>: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent</li>
+<li><code>--usage-config &lt;FILE&gt;</code>: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable</li>
+</ul>
+<h2 id="agent-board-status">agent-board status<a class="headerlink" href="#agent-board-status" title="Permanent link">&para;</a></h2>
+<p>How loaded the --owner organization is: runner jobs, agent runs, pools, merge queues, needs-you and, with --project, the board (read-only; GH_TOKEN reads)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-71-1" name="__codelineno-71-1" href="#__codelineno-71-1"></a>agent-board status [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The GitHub pass configuration (or standalone poll configuration) from a trusted default-branch checkout</li>
+<li><code>--job-limit &lt;N&gt;</code>: Concurrent hosted-job limit to compare running jobs against</li>
+<li><code>--verbose</code>: Show repository resolution and individual jobs, runs, and queue details</li>
+</ul>
+<h2 id="agent-board-release-train">agent-board release-train<a class="headerlink" href="#agent-board-release-train" title="Permanent link">&para;</a></h2>
+<p>One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-72-1" name="__codelineno-72-1" href="#__codelineno-72-1"></a>agent-board release-train [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The train's configuration from a trusted default-branch checkout: the bot, release repository, wrappers, caller exceptions, labels and thresholds</li>
+<li><code>--apply</code>: Take the pass's step with GH_TOKEN, the bot's; without it the pass only reads and prints</li>
+<li><code>--cache &lt;FILE&gt;</code>: Optional disposable discovery response cache; revalidated on every pass, never used to authorize edits</li>
+</ul>
+<h2 id="agent-board-digest">agent-board digest<a class="headerlink" href="#agent-board-digest" title="Permanent link">&para;</a></h2>
+<p>Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-73-1" name="__codelineno-73-1" href="#__codelineno-73-1"></a>agent-board digest [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Trusted caller-owned JSON settings; see docs/digest.md</li>
+<li><code>--partial</code>: Before Sunday 18:00 UTC, file the partial week up to now</li>
+<li><code>--dry-run</code>: Print the body and intended writes without making them (the default)</li>
+<li><code>--apply</code>: Create the issue, put it on the board and dispatch, with GH_TOKEN; DISPATCH_TOKEN starts the run if set</li>
+</ul>
+<h2 id="agent-board-broker">agent-board broker<a class="headerlink" href="#agent-board-broker" title="Permanent link">&para;</a></h2>
+<p>Probe the inference broker and keep one outage issue open while it is unreachable</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-74-1" name="__codelineno-74-1" href="#__codelineno-74-1"></a>agent-board broker [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-broker-probe"><code>probe</code></a>: Probe the broker (TCP, then one HTTP request) and open, refresh or close the outage issue; prints unless --apply, and fails while the broker is unreachable</li>
+</ul>
+<h2 id="agent-board-broker-probe">agent-board broker probe<a class="headerlink" href="#agent-board-broker-probe" title="Permanent link">&para;</a></h2>
+<p>Probe the inference broker and keep one outage issue open while it is unreachable.</p>
+<p>Run from a scheduled workflow that can reach the broker, for example every 15 minutes from the tailnet. GH_TOKEN (the bot's) is required even for preview: it reads the token's login and the open outage issues. Without --apply, each intended write is printed as 'would: ...'; with --apply, open or refresh an outage issue while unreachable, or close it and comment on recovery.</p>
+<p>The probe tries TCP, then one unauthenticated HTTP GET, without redirects or an environment proxy. Each TCP connection attempt and the HTTP request have a 10-second timeout. Any HTTP response, including 401, 404, 500 or a redirect, counts as reachable. The first line is 'broker: reachable' or 'broker: unreachable'. An unreachable broker exits 1 after any writes; other errors also fail the command.</p>
+<p>Read configuration from the caller's trusted default branch. All three JSON keys are required and unknown keys are refused: url is an HTTP(S) address without credentials; repository is OWNER/REPO for the outage issue; label is its label (created if missing), normally outage for poll's brokerOutage. Read the broker address from the deployment environment when preparing this file, rather than copying a production address into code.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-75-1" name="__codelineno-75-1" href="#__codelineno-75-1"></a>agent-board broker probe [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: The probe's configuration from a trusted default-branch checkout: the broker's url, and the outage issue's repository and label</li>
+<li><code>--apply</code>: Open, refresh or close the outage issue with GH_TOKEN, the bot's; without it the probe reads and prints each write</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-76-1" name="__codelineno-76-1" href="#__codelineno-76-1"></a>Examples:
+<a id="__codelineno-76-2" name="__codelineno-76-2" href="#__codelineno-76-2"></a>  Preview using the caller's trusted configuration (still reads GitHub):
+<a id="__codelineno-76-3" name="__codelineno-76-3" href="#__codelineno-76-3"></a>    agent-board broker probe --config broker.json
+<a id="__codelineno-76-4" name="__codelineno-76-4" href="#__codelineno-76-4"></a>
+<a id="__codelineno-76-5" name="__codelineno-76-5" href="#__codelineno-76-5"></a>  Publish outage or recovery updates from the scheduled workflow:
+<a id="__codelineno-76-6" name="__codelineno-76-6" href="#__codelineno-76-6"></a>    agent-board broker probe --config broker.json --apply
+<a id="__codelineno-76-7" name="__codelineno-76-7" href="#__codelineno-76-7"></a>
+<a id="__codelineno-76-8" name="__codelineno-76-8" href="#__codelineno-76-8"></a>  Configuration shape (replace the example address for your deployment):
+<a id="__codelineno-76-9" name="__codelineno-76-9" href="#__codelineno-76-9"></a>    {"url":"http://broker.example:8080/","repository":"OWNER/REPO","label":"outage"}
+</code></pre></div>
+<h2 id="agent-board-apps">agent-board apps<a class="headerlink" href="#agent-board-apps" title="Permanent link">&para;</a></h2>
+<p>Create the per-role GitHub Apps (docs/apps.md)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-77-1" name="__codelineno-77-1" href="#__codelineno-77-1"></a>agent-board apps [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-apps-create"><code>create</code></a>: Register a role's GitHub App from the roles config through GitHub's manifest flow (one browser click)</li>
+</ul>
+<h2 id="agent-board-apps-create">agent-board apps create<a class="headerlink" href="#agent-board-apps-create" title="Permanent link">&para;</a></h2>
+<p>Register a role's GitHub App from the roles config through GitHub's manifest flow (one browser click)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-78-1" name="__codelineno-78-1" href="#__codelineno-78-1"></a>agent-board apps create [OPTIONS] --org &lt;ORG&gt; --role &lt;ROLE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--org &lt;ORG&gt;</code>: The organization that will own the app</li>
+<li><code>--role &lt;ROLE&gt;</code>: The role in the roles config whose app this is</li>
+<li><code>--config &lt;FILE&gt;</code>: The roles config (JSON); defaults to the roles compiled from this repository</li>
+<li><code>--key-file &lt;FILE&gt;</code>: Write the new app's private key to FILE (created with mode 0600; an existing file is refused)</li>
+<li><code>--key-stdout</code>: Print the new app's private key on stdout, and everything else on stderr</li>
+<li><code>--key-stored</code>: The role's app exists and its private key is already stored: reuse it instead of creating one</li>
+</ul>
+<h2 id="agent-board-test">agent-board test<a class="headerlink" href="#agent-board-test" title="Permanent link">&para;</a></h2>
+<p>Run the credential-bearing staging integration test</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-79-1" name="__codelineno-79-1" href="#__codelineno-79-1"></a>agent-board test [OPTIONS] &lt;COMMAND&gt;
+</code></pre></div>
+<p>Commands:</p>
+<ul>
+<li><a href="#agent-board-test-review-setup"><code>review-setup</code></a>: Check review wrapper variables in every workRepositories target; read-only, opt-in</li>
+<li><a href="#agent-board-test-deploy"><code>deploy</code></a>: Read-only staging deployment preflight, and with --apply the smoke path (writes); emits a JSON report</li>
+<li><a href="#agent-board-test-project"><code>project</code></a>: Create and clean up scratch objects in the staging project (writes)</li>
+</ul>
+<h2 id="agent-board-test-review-setup">agent-board test review-setup<a class="headerlink" href="#agent-board-test-review-setup" title="Permanent link">&para;</a></h2>
+<p>Check review wrapper variables in every workRepositories target; read-only, opt-in</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-80-1" name="__codelineno-80-1" href="#__codelineno-80-1"></a>agent-board test review-setup [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Trusted pass config; checks workRepositories and pr.reviewWorkflow</li>
+</ul>
+<h2 id="agent-board-test-deploy">agent-board test deploy<a class="headerlink" href="#agent-board-test-deploy" title="Permanent link">&para;</a></h2>
+<p>Read-only staging deployment preflight, and with --apply the smoke path (writes); emits a JSON report</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-81-1" name="__codelineno-81-1" href="#__codelineno-81-1"></a>agent-board test deploy [OPTIONS] --config &lt;FILE&gt;
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--config &lt;FILE&gt;</code>: Trusted default-branch deployment configuration (never dispatcher input)</li>
+<li><code>--fixture &lt;FILE&gt;</code>: Offline JSON array of the four GraphQL responses; no credentials or network</li>
+<li><code>--apply</code>: After a ready preflight, run the configured smoke engine (writes), then cleanup by creation receipt</li>
+</ul>
+<h2 id="agent-board-test-project">agent-board test project<a class="headerlink" href="#agent-board-test-project" title="Permanent link">&para;</a></h2>
+<p>Create and clean up scratch objects in the staging project (writes)</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-82-1" name="__codelineno-82-1" href="#__codelineno-82-1"></a>agent-board test project [OPTIONS]
+</code></pre></div>
+<p>Options:</p>
+<ul>
+<li><code>--create-project</code>: Create and delete a throwaway project instead of using --project</li>
+<li><code>--sweep</code>: Sweeping remains disabled: names and descriptions cannot authorize deletion</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["content.code.copy","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      
+    
+  </body>
+</html>

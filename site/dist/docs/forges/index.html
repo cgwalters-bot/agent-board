@@ -1,0 +1,4389 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Coordinate coding agents through a forge&#x27;s project board, its issues and their pull requests.">
+      
+      
+      
+        <link rel="canonical" href="/docs/forges/">
+      
+      
+      
+        <link rel="prev" href="../eval/">
+      
+      
+        <link rel="next" href="../github-workqueue-comparison/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../favicon.svg">
+      <meta name="generator" content="zensical-0.1.1">
+    
+    
+      
+        <title>Forges - agent-board</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="agent-board" class="md-header__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            agent-board
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Forges
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="agent-board" class="md-nav__button md-logo" aria-label="agent-board" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    agent-board
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  agent-board
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Docs
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Per-role GitHub Apps
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broker-probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broker probe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ci-health/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Rolling CI health
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  CLI reference
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A day's agent spend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Design
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../digest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly digests
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dispatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Dispatch
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../epic-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eval/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Three-arm role evaluation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Forges
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#github" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        GitHub
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#forgejo" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Forgejo
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Forgejo">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#read-only-intake" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Read-only intake
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#board-write-library-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Board-write library boundary
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-forgejo-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A Forgejo pass
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="A Forgejo pass">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-instance-one-host-one-token" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        One instance, one host, one token
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#capabilities-by-stage" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Capabilities by stage
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stage-4-in-preview" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Stage 4 in preview
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#recording-and-replay" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Recording and replay
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stage-4-apply" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Stage 4 apply
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#native-issue-intake" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Native issue intake
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#native-revisits" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Native revisits
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#labels-and-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Labels and Status
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#comments-recorders-and-editors" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Comments, recorders and editors
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#epics" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Epics
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-weekly-sweep" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The weekly sweep
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#claims-and-recovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Claims and recovery
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dispatch-and-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Dispatch and runs
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#admission-and-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Admission and release
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-caller" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The caller
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The caller">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#remaining-integration-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Remaining integration contract
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#live-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Live CI
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#io" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        I/O
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#gitlab" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        GitLab
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../github-workqueue-comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub work queue comparison
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../job-plans/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Job plans
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator interaction
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poll/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pull request follow-up
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pruning the backlog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-train/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Release train
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  v1 release readiness
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../review-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review drafts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Setup
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../supervisor-requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supervisor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_26" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_26" id="__nav_2_26_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_26_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_2_26">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Pass
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/action-first/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Action-first pull requests (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/admission/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Candidate admission
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/blockers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Blockers
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/board-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Board status
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/bot-drafts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First-party bot drafts (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Weekly budget
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/built/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What is built
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/change-walk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Change-driven pull request walk
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/conditional-responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Persisting conditional responses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One configuration file
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local GitHub credentials
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/daily-sessions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Daily sessions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/discovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Top-down discovery
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/drop-list/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drop list
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epic-focus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epic focus
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/epics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Epics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/features-left-off/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Supported features left off
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/followed-intake/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Followed issue intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/graphql-reuse/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GraphQL item reuse (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/holds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The holds snapshot
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/infrastructure-stops/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Infrastructure stops
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/issue-status/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Living issue status (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/lean-reads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Lean reads (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/leases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Leases
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/local-defaults/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Local configuration defaults
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/maintain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintain
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/midstream-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Midstream issue migration
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/needs-you/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Needs you
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/next-pass/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The next pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/one-pr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  One pull request on demand (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-direction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  GitHub operator-direction intake
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/operator-questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operator questions, not engineering parking
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/order/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Order and effects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/outcome/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass outcome
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/overdue-runs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Overdue dispatch runs
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pass-view/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pass view
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Largest-headroom pool routing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/pr-backpressure/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository PR backpressure
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/public-state/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Public state
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/quiet-waits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quiet pull request waits (GitHub)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/replay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Trying a pass
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/repository-guidance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Repository guidance
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/request-budget/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The request budget from the rate limit
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reruns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reruns
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reserve-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reserving the operator
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/review-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Review setup diagnostic
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/reviews/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reviews
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/revisits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revisits
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/stall-alarms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Stall alarms
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/start-failures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Start failures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/starts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Starting work
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/state-store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The state store
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/today/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Today
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Usage pacing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pass/weekly-sweep/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The weekly sweep
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#github" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        GitHub
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#forgejo" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Forgejo
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Forgejo">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#read-only-intake" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Read-only intake
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#board-write-library-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Board-write library boundary
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-forgejo-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A Forgejo pass
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="A Forgejo pass">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-instance-one-host-one-token" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        One instance, one host, one token
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#capabilities-by-stage" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Capabilities by stage
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stage-4-in-preview" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Stage 4 in preview
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#recording-and-replay" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Recording and replay
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stage-4-apply" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Stage 4 apply
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#native-issue-intake" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Native issue intake
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#native-revisits" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Native revisits
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#labels-and-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Labels and Status
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#comments-recorders-and-editors" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Comments, recorders and editors
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#epics" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Epics
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-weekly-sweep" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The weekly sweep
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#claims-and-recovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Claims and recovery
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dispatch-and-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Dispatch and runs
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#admission-and-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Admission and release
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-caller" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The caller
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The caller">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#remaining-integration-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Remaining integration contract
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#live-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Live CI
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#io" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        I/O
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#gitlab" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        GitLab
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+
+<h1 id="forges">Forges<a class="headerlink" href="#forges" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>This text is LLM generated.</p>
+</blockquote>
+<p>agent-board is meant to work on any forge that has issues and something that
+can hold a board. Each forge is read into the same normalized snapshot, so
+<code>item list</code>, <code>item view</code> and <code>reconcile plan</code> work unchanged on top of it. What
+works today:</p>
+<table>
+<thead>
+<tr>
+<th>Forge</th>
+<th>Board reads</th>
+<th>Writes, plans and dispatch</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GitHub</td>
+<td>Projects v2</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Forgejo</td>
+<td>Issues of configured repositories, fields from labels; pass identity and broker pacing</td>
+<td>Stage 3 epics; stage 4 apply: claims, starts, recovery, leases and one rerun; no activation (<a href="#a-forgejo-pass">contract</a>)</td>
+</tr>
+<tr>
+<td>GitLab</td>
+<td>Issues of configured projects, fields from labels</td>
+<td>No; reads only (<a href="https://github.com/cgwalters-forge/agent-board/issues/294">#294</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>Existing dispatch callers still use GitHub Actions. The backend boundary also
+offers opt-in native Forgejo start, recovery, active inventory, status, rerun,
+admission, reservation binding and release (<a href="../dispatch/#native-forgejo-adapters-not-activated">dispatch</a>).
+The Forgejo pass selects them for stage 4; other dispatch callers remain GitHub-only.
+The design's approach to other forges, capability
+negotiation rather than weakened guarantees, is in
+<a href="../design/#7-rust-boundaries">Rust boundaries</a>.</p>
+<h2 id="github">GitHub<a class="headerlink" href="#github" title="Permanent link">&para;</a></h2>
+<p>The board is an organization Project v2, chosen with <code>--owner ORG --project N</code>
+and read with a <code>GH_TOKEN</code> that has project and issue read. Status, Priority,
+Turn, Run and Result are project fields (<a href="../setup/#connect-one-lane">setup</a>).
+Every command works here. Only <code>github.com</code> is supported for live reads.</p>
+<h2 id="forgejo">Forgejo<a class="headerlink" href="#forgejo" title="Permanent link">&para;</a></h2>
+<p>Forgejo's API has no projects, so <code>--board-config agent-board.json</code> (trusted,
+default branch) can make the board the issues of some Forgejo repositories
+instead. It is read by <code>snapshot create</code>, <code>project view</code>, <code>item list</code>,
+<code>item view</code> and <code>reconcile plan</code>; these commands do not write to Forgejo.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">"board"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="nt">"forge"</span><span class="p">:</span><span class="w"> </span><span class="s2">"forgejo"</span><span class="p">,</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://forge.example/"</span><span class="p">,</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="nt">"tokenEnv"</span><span class="p">:</span><span class="w"> </span><span class="s2">"FORGEJO_TOKEN"</span><span class="p">,</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="nt">"repositories"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"example/intake"</span><span class="p">],</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">    </span><span class="nt">"membership"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"label"</span><span class="p">:</span><span class="w"> </span><span class="s2">"agent-board"</span><span class="p">},</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="nt">"recorders"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">1234</span><span class="p">]</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span><span class="p">}</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="p">}</span>
+</code></pre></div>
+<p><code>membership</code> is <code>{"label": NAME}</code> (open and closed issues with that label) or
+<code>"open"</code> (every open issue). Priority comes from one <code>priority/P0</code>..<code>priority/P3</code>
+label and Turn from one <code>turn/coordinator</code>, <code>turn/operator</code>, <code>turn/worker</code>,
+<code>turn/external</code>, <code>turn/none</code> or <code>turn/&lt;policy identity&gt;</code> (read as Worker) label;
+zero, two or an unknown value leaves the item's fields incomplete and
+<code>reconcile plan</code> says why. <code>blocked/&lt;reason&gt;</code> labels fill a Blocked list. Run and
+Result come from the newest comment by a <code>recorders</code> user id (not login, which
+can be renamed and re-registered) whose first line is
+<code>&lt;!-- agent-board-run: URL --&gt;</code> or <code>&lt;!-- agent-board-result: URL --&gt;</code>; with no
+recorders, comments are not read. A recorder marker must have valid, equal
+<code>created_at</code> and <code>updated_at</code> timestamps; an edited marker makes the item
+incomplete rather than falling back to an older record. This stops an ordinary
+issue writer editing a recorder's comment; the administrator and same-second
+limitations <a href="#comments-recorders-and-editors">below</a> still apply.
+Coverage is complete only when the issues read match the listing's
+<code>X-Total-Count</code>. Close reasons are null. Status is also null by default;
+<code>board.statusLabels: true</code> opts into the six <a href="#labels-and-status">Status labels</a>.
+Missing Status is null, while duplicate or unknown Status labels make the item
+incomplete. Old boards ignore Status labels and retain <code>status_field_absent</code>.
+The GitHub token variables are never sent to the Forgejo host.
+Without <code>board</code>, or with <code>"forge": "github"</code>, the board is a GitHub project.</p>
+<p><code>url</code> may be <code>https://</code> or <code>http://</code> and may carry a port, as for a Forgejo
+reached inside a cluster (<code>http://forgejo-http.forgejo.svc:3000/</code>); it may not
+carry credentials, a query or a fragment. Plain HTTP sends the token
+unencrypted with each request, so the CLI warns on stderr when an <code>http://</code> URL
+names a host that is not loopback, a private, link-local or unique-local
+address, a single-label name, or a name ending in <code>.svc</code>, <code>.cluster.local</code>,
+<code>.local</code> or <code>.internal</code>. Item identities keep only the host name, without
+scheme or port, so two instances on one host cannot share a board. Run and Result
+marker URLs must still be <code>https://</code>.</p>
+<p>Forgejo drops a label name the repository does not have from <code>labels=</code>, and
+with none left lists every issue (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/issue.go#L448-L461">issue.go#L448-L461</a>), so
+the reader refuses a listed issue without the membership label rather than
+let a deleted or renamed label widen the board. The write side keeps that.</p>
+<h3 id="read-only-intake">Read-only intake<a class="headerlink" href="#read-only-intake" title="Permanent link">&para;</a></h3>
+<p><code>agent-board intake --board-config agent-board.json --state intake-state.json</code>
+reports new issues and comments, one metadata line per item. This standalone
+command remains read-only: it does not route asks, start jobs, or write to Forgejo.
+The pass has a separate opt-in <a href="#native-issue-intake">issue routing path</a>.
+Standalone intake is off unless explicitly invoked
+with <code>board.intake</code> configured, reusing the board's <code>url</code> and <code>tokenEnv</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">"intake"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">"repositories"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"example/work"</span><span class="p">,</span><span class="w"> </span><span class="s2">"another-owner/*"</span><span class="p">],</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="nt">"operatorId"</span><span class="p">:</span><span class="w"> </span><span class="mi">1234</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="p">}</span>
+</code></pre></div>
+<p>The concrete scope threat is reading unrelated repositories or spending
+unbounded requests on a large instance. Only the intake list is read (not the
+board repository list); <code>owner/*</code> expands through <code>GET /users/{owner}/repos</code>
+and includes only repositories owned by that owner. There are at most 100
+selectors and 100 resolved repositories. Each owner listing and each repository's
+issue and comment listing has a cap of 10 pages of 50, following totals when
+present, otherwise continuing to an empty page. A truncated listing is refused,
+not accepted as complete. Owner expansion failures are reported for that selector;
+other selectors still run. A repository error, including 401 or 404, is reported
+on its own line without stopping other repositories.</p>
+<p><code>--since RFC3339</code> overrides stored cursors. Without it, each repository uses its
+own cursor from the optional <code>--state FILE</code>, or 1970-01-01T00:00:00Z when absent
+(the first read may therefore need a more recent <code>--since</code> to fit the cap).
+Only items created at or after that time and through invocation start are reported;
+an old issue updated since then is not a new issue. After both listings finish
+completely, that repository's cursor advances to invocation start, including
+when no new items were found. A failed repository emits no partial items and
+keeps its cursor. Reads overlap the cursor second so an item arriving after its
+endpoint was read within that second is not lost; boundary items may repeat.
+State is a JSON map of lowercased repository to RFC3339 cursor; use a
+separate file per instance and serialize invocations. Output is flushed before
+atomic state replacement using a fresh temporary name; interrupted runs can
+repeat items and leave a temporary file. Offset pagination
+is not an atomic snapshot; duplicate ids and inconsistent totals are refused,
+but concurrent changes that preserve totals may still shift pages.</p>
+<p>Bare <code>--json</code> emits newline-delimited JSON with <code>repository</code>, <code>kind</code> (<code>issue</code> or
+<code>comment</code>), <code>number</code>, <code>url</code>, <code>authorId</code>, <code>authorLogin</code>, <code>isOperator</code> and
+<code>generatedBy</code>; errors have <code>repository</code> and <code>error</code>. No bodies or titles are
+printed. Operator matching compares the numeric <code>operatorId</code>, not the login,
+which can be renamed or reused. <code>generatedBy</code> means the trimmed body ends in
+the configured top-level <code>generatedBy</code> line (the usual <code>Generated-by:</code> trailer
+by default), outside a fenced or indented code block. This is descriptive
+metadata, not proof of human authorship or permission to act.</p>
+<h3 id="board-write-library-boundary">Board-write library boundary<a class="headerlink" href="#board-write-library-boundary" title="Permanent link">&para;</a></h3>
+<p><code>Forge::board_write</code> is a deterministic controller primitive, not an
+agent-output publisher. It refuses by default on other backends. Forgejo
+implements one scoped label replacement (or the unscoped <code>needs-human</code>
+label added beside the others), issue open/close, append-only
+comments, and plan claims with their receipts. The Forgejo pass's applying
+stage 4 calls its claim and receipt operations; no deployed caller is activated. Its explicit
+<code>apply</code> argument previews when false; each attempted mutation consumes the
+caller's remaining write cap, including an ambiguous failure. Each operation
+has at most 32 read requests and each comment at most 16,000 characters.</p>
+<p>The authenticated <code>/user</code> id must be a configured recorder. Targets must be
+configured issue identities, not pull requests. Membership labels remain
+required. Label names resolve to one exclusive id from complete bounded
+repository and organization listings; no labels are created. Labels are read
+again immediately before writing and read back afterward, preserving unrelated
+labels. State and comments are also read back. Repeating an observed effect
+does not write again; errors hold rather than retrying automatically. Any
+edited recorder comment on the issue holds every comment, claim and receipt
+write, a replay included, and open membership is checked on the last issue
+read before the write. There is no atomic compare-and-swap in Forgejo, so a
+concurrent change after the final read is still possible.</p>
+<p>A claim names a recorder's unedited plan comment, a job plan with
+<code>agent-board-dispatch</code> or an epic plan with <code>agent-board-epic-apply</code>, as
+<code>COMMENT-ID@CREATED</code>, its creation time in UTC
+(<a href="#claims-and-recovery">below</a>). It is refused where any
+recorder already claimed that plan, a repeated or ambiguous claim included,
+and after writing it counts only if the thread read again shows it as the
+earliest. A concurrent writer's comment can get a lower id and become visible
+only later, so this needs one pass per board, as the pass's lease gives.
+Receipts are further comments by the claim's author whose first line
+is <code>&lt;!-- agent-board-receipt: CLAIM-ID --&gt;</code>; plain comments may not start with
+a claim or receipt line. <code>Forge::plan_claim</code> reads a plan's earliest claim and
+its receipts back for recovery. Stage 4 chooses and claims job plans and
+uses the native dispatch adapters. Stage 3 claims epic plans, and creates
+issues with <code>Forgejo::create_issue</code>, which reads the new issue back (number,
+repository, poster id, title, body and labels) and never repeats the POST.
+Its writer reaches the work repositories and <code>epics.repository</code> without the
+membership label, open issues only (<a href="#epics">epics</a>). Arbitrary
+agent proposals must still go through independent check/apply; the CLI's
+<code>output check</code> and <code>output apply</code> remain unsupported. No caller settings or
+deployment are changed here.</p>
+<h2 id="a-forgejo-pass">A Forgejo pass<a class="headerlink" href="#a-forgejo-pass" title="Permanent link">&para;</a></h2>
+<p>This is the contract for a second, separate <code>agent-board pass</code> that drives a
+Forgejo board (<a href="https://github.com/cgwalters-forge/agent-board/issues/271">#271</a>,
+tracker#786). <strong>The end-to-end pass is not built</strong>. <code>agent-board pass --config FILE</code>
+now accepts a Forgejo board: identity checks, then stage 1's
+broker usage and grants, stage 3's epics where <code>epics</code> is set (#514,
+<a href="#epics">below</a>), and stage 4's candidates, holds and runs in flight
+(#522, <a href="#stage-4-in-preview">below</a>) with the <a href="#the-weekly-sweep">weekly sweep</a>
+where <code>sweep</code> is set, stage 5's <a href="#labels-and-status">Status labels</a> where
+<code>board.statusLabels</code> is set, and the usage and hold
+<a href="#comments-recorders-and-editors">snapshots</a> where <code>usage.repository</code> and
+<code>holds</code> are set (#523), with one <code>not built on Forgejo yet</code> line
+for each of stages 2 and 6. Preview writes and dispatches nothing;
+<code>--apply</code> supports stages 3, <a href="#stage-4-apply">4</a> and 5 and the snapshots. A preview can be
+<a href="#recording-and-replay">recorded and replayed</a>. <code>--fix-bounds</code>, and
+<code>--record</code> with <code>--replay</code> (a seeded recording), are refused before
+credentials are read.
+The library board primitives above implement only part of the write contract;
+native dispatch/run/lease primitives implement the sections below independently
+of scheduler wiring. Offline tests are not live proof; <a href="#live-ci">Live CI</a>
+runs the pass against a disposable instance.
+<a href="file:///home/runner/work/_temp/agent-home/work/agent-board/fixtures/forgejo/pass-contract.json"><code>fixtures/forgejo/pass-contract.json</code></a>
+holds its per-stage capability inventory and a verdict for every
+<a href="../pass/configuration/#one-configuration-file">pass option</a>; a test fails when an option is
+added to that table without one.</p>
+<p>Native semantics were checked against Forgejo
+<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6">v17.0.1</a> (<code>363f3dc30beef902b187af5a5244ff7af44901e6</code>, the newest
+stable release on 30 October 2026; v15.0 is the LTS) and its v17.0 Actions
+docs; the links below are that commit. A deployment on another version proves
+these again before it is enabled. Nothing assumes GitHub's GraphQL, Projects,
+sub-issues, <code>lastEditedBy</code> or ref updates; where Forgejo has no equivalent,
+the feature is refused, not approximated.</p>
+<h3 id="one-instance-one-host-one-token">One instance, one host, one token<a class="headerlink" href="#one-instance-one-host-one-token" title="Permanent link">&para;</a></h3>
+<p>The instance is the configuration's <code>board</code>, as for the reads (<code>url</code>,
+<code>tokenEnv</code>, <code>repositories</code>, <code>membership</code>, <code>recorders</code>), in the pass's own
+trusted file, with <code>"forge": "forgejo"</code>. Its
+scope is fixed by that file alone:</p>
+<ul>
+<li><strong>Host.</strong> Every request goes to the canonical <code>url</code> (scheme, host and port
+  as given, under its path). A URL from a response (an <code>html_url</code>, a run link,
+  a marker) is data: it is checked to be on that instance before it is
+  followed or written anywhere, and it never carries the token elsewhere. There
+  is no GitHub request, no GitHub fallback and no GitHub token: the token
+  variables <code>GH_TOKEN</code> and <code>GITHUB_TOKEN</code> are neither read nor sent, as today.
+  The broker's <code>/usage</code> and grant are read without any forge token, as today.</li>
+<li><strong>Repositories.</strong> Reads and writes stay within the board's <code>repositories</code>,
+  <code>workRepositories</code>, <code>epics.repository</code>, <code>dispatchRepo</code> and the publication
+  issues, all repositories of this instance. A plan, issue, comment or run that
+  names anything else is held, not followed.</li>
+<li><strong>Token.</strong> One bot user's access token from <code>tokenEnv</code>, with the scopes
+  <code>read:user</code>, <code>read:issue</code>, <code>write:issue</code>, <code>read:repository</code>,
+  <code>write:repository</code> and <code>read:organization</code> (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/models/auth/access_token_scope.go#L56-L84">scopes</a>, <a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/api.go#L293-L300">route groups</a>) and
+  no admin, organization write or <code>all</code> scope. <code>read:organization</code> is for
+  label resolution's <code>GET /orgs/{owner}</code>, which answers 403 without it even
+  for a personal owner (<a href="#live-ci">Live CI</a>). At the start of every preview or applying pass,
+  <code>GET /user</code> must name <code>bot</code> with an id in <code>recorders</code>; otherwise nothing is
+  written. Not the Actions automatic token: its user's id is negative, so
+  it cannot be a recorder, and its comments don't wake workflows
+  (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/actions/notifier_helper.go#L137-L150">notifier_helper.go#L137-L150</a>).</li>
+<li><strong>Identities.</strong> <code>operator</code> and <code>bot</code> stay logins, each resolved to its user
+  id once a pass (bot through <code>GET /user</code>, operator through <code>GET /users/{login}</code>), and each id must be in <code>recorders</code>, or
+  nothing the pass reads counts as theirs: a login can be renamed and
+  registered again, an id cannot. Every trust decision compares ids.</li>
+</ul>
+<p>Two instances are two configurations, crons, callers and tokens. A Forgejo
+pass doesn't read a GitHub board or publish anything there, and vice versa.
+Its usage and hold snapshots, where set, go only to an issue
+of a private repository on its own instance.</p>
+<h3 id="capabilities-by-stage">Capabilities by stage<a class="headerlink" href="#capabilities-by-stage" title="Permanent link">&para;</a></h3>
+<p>Each verdict is <code>same</code> (forge-independent), <code>native</code> (the Forgejo mechanism
+below, to be built) or <code>refused</code>: a Forgejo pass refuses a configuration that
+sets a refused option, and what depends on a refused capability holds until a
+reviewed mechanism replaces it.</p>
+<p>The preview rejects every explicitly supplied refused option, even <code>false</code>,
+an empty collection or a nested setting, with
+<code>unsupported_capability: OPTION: REASON</code> from the contract, before token lookup.
+It also temporarily rejects <code>usage.probe</code>. Leases and reruns
+are accepted, and so is <code>sweep</code> (<a href="#the-weekly-sweep">below</a>). Optional
+spare-capacity revisits are built on the same stage 4 path
+(<a href="#native-revisits">below</a>). Nothing activates a caller.</p>
+<p>Stage 1 accepts broker-only <code>usage: {"url": "http://broker.internal/usage"}</code>;
+GitHub still requires its publication repository and issue. It reuses the
+GitHub pass's snapshot, grants, pacing and <code>usage:</code> rendering, but never its
+snapshot fallback. With <code>usage.repository</code> and <code>usage.issue</code> (both or
+neither), and with <code>holds</code>, the snapshots are published as the
+<a href="#comments-recorders-and-editors">comments section</a> says. Missing readings hold pools; failed reads
+report failures, with grants still deciding when available. Without a broker,
+there is no reading; that is never a reason to access GitHub. The Forgejo
+transport and separate credential-free broker share the 500-request/15-minute
+pass bound. The preview
+is opt-in through a trusted config file, with no caller or adapter activation.</p>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Forgejo</th>
+<th>Refused</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 Usage</td>
+<td>Broker read unchanged; the snapshot is a new comment in a private repository (<code>GET /repos</code> <code>private</code>)</td>
+<td></td>
+</tr>
+<tr>
+<td>2 Follow pull requests</td>
+<td>Nothing</td>
+<td>All of it: fix, rebase, continuation and answer rounds, reviews, required checks and their reruns, merges and merge queues, <code>--fix-bounds</code></td>
+</tr>
+<tr>
+<td>3 Epics</td>
+<td><code>epic</code> issues, children from relationship comments (below), plan and receipt comments, creating issues, Priority labels, closing, a planning run</td>
+<td>Sub-issue APIs (none exist)</td>
+</tr>
+<tr>
+<td>4 Schedule</td>
+<td>Candidates, Priority, holds from labels and <a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/api.go#L1223-L1230">dependencies</a>, WIP from complete run listings, pool pacing, plan claims, dispatch, one rerun, file-based leases, the <a href="#the-weekly-sweep">weekly sweep</a></td>
+<td>Overlap waivers, the start breaker, <code>replanAfterDays</code>, <code>bodyPlans</code>, direction</td>
+</tr>
+<tr>
+<td>5 Status</td>
+<td>Derived as on GitHub, round-tripped through <code>status/</code> labels</td>
+<td>Close reasons</td>
+</tr>
+<tr>
+<td>6 Cost</td>
+<td>Nothing</td>
+<td>Publishing to a <code>data</code> branch</td>
+</tr>
+</tbody>
+</table>
+<p>PR follow-up is the largest gap: a Forgejo pass follows no pull request, and
+every option of it (<code>follow</code>, <code>pr.*</code>, <code>state</code>) is refused, with <code>maintain</code>,
+whose digest reads the operator's pull requests across GitHub, and
+<code>sessions</code>, whose daily starts are built on GitHub only. Work whose run
+opens a pull request must still hold its issue until a person merges or closes
+it. GitHub names a pull request's closing issues; no such field was found in
+Forgejo's pull request API, so stage 4 matches them itself (#522, below), and
+an item whose match cannot be read is held, as an unreadable hold is today.</p>
+<h3 id="stage-4-in-preview">Stage 4 in preview<a class="headerlink" href="#stage-4-in-preview" title="Permanent link">&para;</a></h3>
+<p>A preview's stage 4 applies the GitHub pass's rules to what it reads of this
+instance, in the same order, and prints the same lines: <code>hold wip|pools|budget: …</code>,
+<code>candidates: N (…)</code>, <code>hold OWNER/REPO#N: why</code>, and <code>wip: no slot left; …</code>.
+Without <code>revisit</code> it reads no plan, so where GitHub would print <code>start triage|implement …</code>, it
+prints <code>would start OWNER/REPO#N pool=P</code> (or <code>held by --max-dispatch: would
+start …</code>), choosing the pool from stage 1's snapshot.</p>
+<ul>
+<li><strong>Runs in flight.</strong> The caller's <code>waiting</code>, <code>blocked</code> and <code>running</code> runs,
+  listed twice by the dispatch adapter's
+  <a href="#dispatch-and-runs">active inventory</a> within its page cap. Each counts
+  toward <code>wip</code>, and its title (<code>KIND OWNER/REPO#N (POOL)</code>, from the caller's
+  <code>run-name</code>) holds that issue. A listing that fails, or is cut short, holds
+  every new start and is a failure.</li>
+<li><strong>Candidates.</strong> The open issues (with <code>membership</code>'s label, if any) of each
+  board repository that is also a work repository, at most 4 pages of 50; a
+  longer or shifting listing is an incomplete board, which starts nothing.
+  Issues labelled <code>epic</code> or <code>question</code> are not work. A live epic's child
+  (<a href="#epics">below</a>) is a candidate whoever opened it, ranked first by its
+  epic's Priority; any other issue only where its poster's id is the bot's or
+  the operator's, and others are counted as opened by others. With <code>epics</code>
+  set, a candidate's own newest parent comment is read before it starts: one
+  naming an epic that is not live, or that does not list it back, holds it
+  as <code>epic-not-live</code>.</li>
+<li><strong>Rank.</strong> By the one <code>priority/</code> label, P0 first, unlabelled last, then age.
+  Two <code>priority/</code> labels, or an unknown value, hold the issue.</li>
+<li><strong>Holds.</strong> As on GitHub: <code>needs-human</code> and <code>needs-design</code>, <code>status/blocked</code>
+  where <code>statusLabels</code> is set, and a run in flight, which hold before anything
+  more is read; then open <a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/api.go#L1223-L1230">dependencies</a> and a matching pull request.
+  The dependency listing has no total, so it is read to an empty page, at
+  most 4 pages of 50; more holds, a blocker the token cannot read counts as
+  open, and a repository without dependencies enabled (404) has none. A read
+  that fails holds the issue and is a failure.</li>
+<li><strong>Matching pull requests.</strong> The open pull requests of the issue's
+  repository (<code>GET /repos/{o}/{r}/pulls?state=open</code>, at most 4 pages of 50,
+  read once a pass) whose poster's id is the bot's or the operator's, and whose
+  body closes the issue as <a href="../job-plans/#stacking"><code>stacks_on</code></a> reads GitHub's:
+  a closing keyword (<code>close</code>, <code>closes</code>, <code>closed</code>, <code>fix</code>, <code>fixes</code>, <code>fixed</code>,
+  <code>resolve</code>, <code>resolves</code> or <code>resolved</code>, any case, with an optional colon), then
+  <code>#N</code>, <code>OWNER/REPO#N</code> or the issue's URL on this instance. <code>Part of #N</code> does
+  not match, and a visitor's pull request never holds an issue. A listing that
+  fails or has more holds the issue too. Unlike GitHub's closing references,
+  a pull request in another repository is not read.</li>
+</ul>
+<p>An issue is keyed by its instance URL and <code>OWNER/REPO#N</code>, so two
+configurations for two instances never share one, and every request goes to
+the configuration's own instance.</p>
+<h3 id="recording-and-replay">Recording and replay<a class="headerlink" href="#recording-and-replay" title="Permanent link">&para;</a></h3>
+<p><code>--record FILE</code> previews live, as without it, and saves the pass's reads to
+FILE: the GitHub pass's replay fixture (<code>agent-board/pass-replay/v1</code>, its
+clock and one request with its answer a line) with <code>"forge": "forgejo"</code> and
+the canonical <code>instance</code> added. Every forge read and broker read is kept in
+the order the pass made it, with its body and <code>X-Total-Count</code>, a 404 as
+<code>{"status": 404}</code>, or a failure's message; a broker read by its endpoint
+only, as on GitHub. Request headers, and so the token, are never kept, and a
+recording makes no write: it is a preview, and refuses <code>--apply</code>.
+A fixture keeps what the reads answered, such as the bot's <code>/user</code> record, so
+look at it before committing it.</p>
+<p><code>--replay FILE</code> previews the recording at its clock with no client, broker
+or credential variable: it reads only the file, and sends nothing. It runs
+the same stages under the same request bound, so a stage built later is
+recorded and replayed with no change here. The time bound is the replay's
+own: a recording cut short by it does not replay. A fixture of another instance, or a GitHub
+one, is refused before any read, and a GitHub pass refuses a Forgejo fixture.
+Each read must be the next one recorded: a missing or different request
+fails that read, every read after it, and the pass, as does a request
+recorded but never read. A seeded recording (<code>--record</code> with <code>--replay</code>)
+stays GitHub-only.</p>
+<h3 id="stage-4-apply">Stage 4 apply<a class="headerlink" href="#stage-4-apply" title="Permanent link">&para;</a></h3>
+<p><code>--apply</code> is off by default. No deployment, token or caller is provisioned or
+activated. Applying work requires the existing <code>leases: true</code> setting, with
+one preprovisioned slot per WIP unit on the private caller's
+<code>agent-board-leases</code> branch. Slots are <code>leases/0.json</code> through
+<code>leases/(wip-1).json</code>, initially <code>{"free":"initial"}</code>. No lease means no start.</p>
+<p>The concrete threat is duplicate work after a pass races or dies around a
+dispatch. Stage 4 uses one existing claim/reservation protocol, in order:</p>
+<ol>
+<li>Read the newest job-plan comment by a recorder id, unedited under the
+   comment rules below. Validate its target, kind, runner and configured pool.
+   No plan holds for a person in normal scheduling; only an enabled, due
+   <a href="#native-revisits">revisit</a> synthesizes a triage plan. Stacked
+   plans are held because Forgejo stack resolution is not wired.</li>
+<li>Admit a unique <code>run: 0</code> lease reservation, then <code>BoardOperation::Claim</code>.</li>
+<li>Reread the thread and claim, membership, labels, dependencies, matching
+   pull requests, WIP, leases and pool/budget pacing before the start POST.</li>
+<li>Call the native dispatch adapter once, bind a confirmed id, then append
+   <code>BoardOperation::Receipt</code> with the run link or refusal/ambiguity.</li>
+</ol>
+<p>A 204, lost reply or unverifiable 201 is receipted and never retried. A claim
+without a receipt is recovered read-only, even when WIP is full or pacing
+holds. Exactly one matching run is bound and receipted as found; no match,
+several matches, a missing reservation or an edited recorder record holds
+for a person without another claim or POST. The reservation preserves the
+chosen pool. Starts run serially, not concurrently.</p>
+<p><code>reruns: true</code> enables one rerun of a failed receipted run. The adapter checks
+all jobs' attempts; stage 4 records run id and attempt 1 before POST. Attempt
+2 or an existing rerun record holds, even after a lost rerun reply. Completed
+runs release their leases; expired leases are reaped with the existing
+ownership checks. Ambiguous unbound reservations are not released early.</p>
+<p>Every attempted mutation is capped: starts/reruns by <code>--max-dispatch</code>, other
+writes (lease operations, claims, receipts and cancellation) by <code>--max-writes</code>.
+A start needs space for four normal writes before admission. A cap reached
+after an unexpected failure never authorizes another write; recovery observes
+what remains. All I/O shares the 500-request/15-minute pass bound.</p>
+<p>To prevent two scheduled passes observing the same free capacity, an applying
+Forgejo Actions pass lists its <strong>own pass workflow's</strong> active runs on the
+configured instance, not GitHub. Actions <code>SERVER_URL</code> must match <code>board.url</code>;
+<code>REPOSITORY</code> and <code>RUN_ID</code> identify its run (<code>FORGEJO_*</code>, with <code>GITHUB_*</code>
+compatibility aliases). Another running pass holds stage 4. Outside Actions,
+both caps are required and serialization against the schedule is not promised.
+These bounded observations are not an atomic cross-workflow lock: deployments
+must serialize pass invocations. Other refusals remain in force.</p>
+<h3 id="native-issue-intake">Native issue intake<a class="headerlink" href="#native-issue-intake" title="Permanent link">&para;</a></h3>
+<p>The concrete threats are treating a bot's prose as operator authorization and
+starting the same ask twice after a crash. The single native plan/claim protocol
+handles these; there is no second dispatcher or trailer-based authority.
+<code>forgejoIntake</code> is absent/off by default. A dedicated Forgejo pass config can set:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">"forgejoIntake"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"state"</span><span class="p">:</span><span class="w"> </span><span class="s2">".state/forgejo-intake.json"</span><span class="p">}</span>
+</code></pre></div>
+<p>It reuses <code>board.url</code>, <code>board.tokenEnv</code> and <code>board.intake.repositories</code>, including
+bounded <code>owner/*</code> expansion. <code>operator</code> is the only operator login: the pass's
+resolved id must match <code>board.intake.operatorId</code>, both operator and bot must be
+pinned in <code>board.recorders</code>, and their ids must differ. A missing, present or
+quoted Generated-by trailer changes no authority. No credentials belong in config.</p>
+<p>The per-repository issue and comment feeds use the standalone reader's complete
+bounded pagination and one-second since overlap, under the pass's shared
+500-request/15-minute bound. A 401/404 or incomplete repository is isolated,
+keeps its cursor and counts as a pass failure. Internal facts retain stable ids,
+bodies and creation/update times; diagnostic lines never print bodies. New operator issues are only normal
+candidates under existing author admission, not implement authorization. All other
+discoveries are metadata unless an unedited operator comment addresses <code>/bot</code> or
+<code>@BOT</code> using the existing <code>operatorComments</code> grammar: triage by default, research
+when the addressed line says research or investigation.</p>
+<p>Only open issues in both board and work repositories, satisfying membership,
+normal author/candidate admission and holds, qualify. PR requests and targets
+outside that intersection are rejected, with no upstream write or start. Targets
+use the board's configured repository spelling after case-insensitive matching.
+The bot appends an unedited job plan with the stable first-line marker
+<code>&lt;!-- agent-board-intake: COMMENT-ID --&gt;</code>, the pinned issue id and source facts,
+and source prose quoted as untrusted data. Pools come from <code>triagePools</code>, falling
+back to <code>planPools</code>. A pending prior plan is never replaced by the next ask.
+An existing bot source plan is reused, including after local state loss; foreign
+markers provide no deduplication evidence. Edited, changed or conflicting records
+hold rather than creating a replacement plan.</p>
+<p>Plan creation consumes <code>--max-writes</code>. A repository cursor advances only when
+every ask is durably planned or rejected as unsupported (an edited source, PR,
+closed issue or ineligible board candidate); the saved cursor accounts for rejected
+discoveries without authorizing work. Otherwise its old cursor remains. Pending
+plans, unavailable pools and write caps produce structured holds; actual read or
+planning errors count as pass failures. Durable plans are then ordinary native
+stage 4 work, even when WIP, pools, budget or dispatch
+caps defer their start. They use leases, admission, claims, receipts and read-only
+ambiguous-start recovery. Before dispatch the source author, exact body and times,
+issue id, target eligibility and plan are rechecked. A lost plan reply is found
+by its marker, and a lost dispatch reply is never retried. The usual Forgejo
+administrator/backdating and same-second edit limitations still apply.</p>
+<p><code>forgejoIntake.state</code> is a separate per-instance cursor file (instance plus
+repository cursors), not the standalone intake file or the refused PR cache
+<code>state</code>. Applying passes atomically replace it; serialize invocations and retain
+the file between passes. Preview, recording and replay neither read nor mutate
+this local state: they discover from the epoch, write nothing and dispatch
+nothing. A large historical feed may exceed bounds and must be inspected before
+deployment; a partial feed never advances a cursor.</p>
+<p>PR fix routing, tracking-issue fanout, merges and deployment are unfinished.
+Existing capability refusals remain. Caller configuration is also unfinished:
+after #271's execution prerequisites, the proposed tracker-side follow-up is a
+dedicated <code>cgwalters-forge/tracker</code> <code>.github/forgejo-pass.json</code> with
+<code>forgejoIntake: {"state": ".state/forgejo-intake.json"}</code>, alongside that instance's
+operator, recorder ids, intake selectors and provisioned native leases. Do not add
+this to the existing GitHub <code>.github/pass.json</code>. No caller, token or live job is
+activated here; this runner cannot file an issue in the caller repository.</p>
+<h3 id="native-revisits">Native revisits<a class="headerlink" href="#native-revisits" title="Permanent link">&para;</a></h3>
+<p><code>revisit</code> is absent/off by default. After normal work, spare WIP capacity may
+take at most <code>perPass</code> revisits (1–5), using <code>afterDays</code> and <code>heldAfterDays</code>
+(1–90) and <code>pools</code>, falling back to <code>triagePools</code>. The shared weight/sample
+rules draw at most three candidates per requested revisit, seeded by the
+Actions pass id or injected pass clock. Native issue listings supply
+<code>updated_at</code>; a missing or invalid time never becomes silence. Held issues
+use the held interval and may be triaged despite human holds or dependencies,
+but unreadable Priority, labels, dependencies or pull requests, an active run
+or matching pull request still prevent a revisit. Revisit triage scope must
+be <code>all</code> (<code>triage: true</code>).</p>
+<p>With revisits configured, both preview and apply read plans to separate normal
+work from revisits before spending capacity. A missing normal plan holds
+without failing the pass. A revisit admission attempt keeps its per-pass
+allowance and slot if a later bind or receipt write fails: that failure cannot
+authorize another start.</p>
+<p>The concrete record threat is an issue writer editing or impersonating a
+prior plan/verdict to suppress or repeat work. The bounded native thread read
+requires recorder ids and unedited recorder comments, as claims already do.
+The newest recorder revisit request enforces its interval; a subsequent
+unedited bot verdict plus unchanged input fingerprint holds it for up to 90
+days. Foreign records cannot supply either fact. Pending, malformed or
+ambiguously started plans hold rather than being replaced. No GitHub comment
+or identity I/O is reused.</p>
+<p>Preview reads these facts but writes nothing. Apply appends an unedited triage
+plan carrying its fingerprint, then calls the existing stage 4
+claim/admit/start/receipt/recovery path, including final rechecks, serialization,
+WIP, leases, pacing and caps. Plan plus normal start needs five write slots;
+an interrupted unclaimed plan waits for a person, and an ambiguous start is
+never dispatched again. There is no new dispatch implementation, deployment,
+secret or caller activation. PR follow-up remains refused. The
+<a href="#the-weekly-sweep">weekly sweep</a> requires <code>triage</code>, either scope; revisits
+run only under the scope <code>all</code>.</p>
+<h3 id="labels-and-status">Labels and Status<a class="headerlink" href="#labels-and-status" title="Permanent link">&para;</a></h3>
+<p>Priority, Turn and Status are one label each in an exclusive scope:
+<code>priority/P0</code>..<code>priority/P3</code>, <code>turn/…</code> and <code>status/todo</code>, <code>status/backlog</code>,
+<code>status/blocked</code>, <code>status/in-progress</code>, <code>status/needs-human</code>, <code>status/done</code>.
+The labels must exist, with <code>exclusive</code> set, before a pass writes: Forgejo
+silently drops a name it does not know (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/issue_label.go#L359-L368">issue_label.go#L359-L368</a>),
+so a pass resolves names to ids from the repository's and its organization's
+labels, refuses a missing or non-exclusive one, and never creates labels.
+Adding a label to an exclusive scope removes the others in it
+(<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/models/issues/issue_label.go#L66-L110">RemoveDuplicateExclusiveIssueLabels</a>), but one path swallows
+that removal's error, so every label write is read back: the write counts only
+when the issue then has exactly the one label of its scope. Priority and Turn
+read with two labels of their scope, none or an unknown value are incomplete,
+as today. The API takes no If-Match and labels have no version: the pass reads
+the issue's labels again just before a write and leaves one a person changed,
+as stage 5 does with Status.</p>
+<p>Status round-trips through its label when <code>board.statusLabels</code> is true:
+the snapshot reads <code>status/…</code> as Status. No <code>status/</code> label is no Status,
+which stage 5 makes Todo;
+two, or an unknown value, is incomplete and keeps whatever is there. Stage 5
+derives Status as the GitHub pass does, from the board's open issues, their
+labels, the runs in flight (this pass's starts included) and the bot's and
+operator's open closing pull requests, and, with a membership label, from its
+closed issues updated in the last seven days, which are Done (an open board's
+closed issues are off it). It writes each change with the label
+write above, which reads it back, counted against <code>--max-status-changes</code> and
+<code>--max-writes</code>; without <code>statusLabels</code> it prints one <code>off</code> line.
+Blocked and Backlog stay a person's holds, which stage 5 never replaces, Done
+included; <code>status/blocked</code> is the board's
+Blocked, and the <code>blocked/&lt;reason&gt;</code> labels keep filling the Blocked list. Forgejo
+has no close reason (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/modules/structs/issue.go#L121">issue.go#L121</a>), so a closed issue is Done and
+nothing reads Cancelled from it; <code>triageClose</code> closes with a comment that says
+the verdict. Closing an issue with open dependencies fails with 412
+(<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/issue.go#L939-L940">issue.go#L939-L940</a>) and is reported, not forced.</p>
+<h3 id="comments-recorders-and-editors">Comments, recorders and editors<a class="headerlink" href="#comments-recorders-and-editors" title="Permanent link">&para;</a></h3>
+<p>Forgejo's API names a comment's author but not who last edited it; the edit
+history is only in the web UI (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/models/issues/content_history.go#L20-L29">content_history.go#L20-L29</a>), and
+any user with issue write access may edit anyone's comment
+(<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/issue_comment.go#L596">issue_comment.go#L596</a>). So a comment counts as a record (a plan, a
+dispatch claim, a receipt, a run or result marker, a snapshot) only where its
+author's id is in <code>recorders</code> (for an operator plan, the operator's id) and its
+<code>updated_at</code> equals its <code>created_at</code>: never edited, by anyone. A recorder's
+comment edited since is held as edited by someone else, as GitHub's
+<code>lastEditedBy</code> check holds a writer's plan edited by another. That check stops
+an ordinary writer, not an administrator: a repository's admins and owners,
+and site admins, may edit a comment and set its <code>updated_at</code> to any time since
+the issue opened (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/issue/issue.go#L329-L346">issue.go#L329-L346</a>, used by
+<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/issue_comment.go#L611">issue_comment.go#L611</a>). So a Forgejo board trusts its
+repositories' admins and owners as it trusts the operator; provisioning keeps
+those to the operator and the bot, which the pass cannot check. The times are
+whole seconds, so an edit within the second the comment was made is not seen
+either. <a href="#live-ci">Live CI</a> logs whether a fresh comment's two times
+differ; none did in the runs made when it was added. The pass
+therefore never edits a record: where the GitHub pass edits in place (the
+claim's outcome, the usage and hold snapshots, the planning request, the
+sweep's applied comment and its list in the issue body), a Forgejo
+pass appends a new comment and reads the newest valid one. The usage and hold
+snapshots go to issues of repositories this instance's <code>GET /repos</code> says are
+private, or the pass stops before stage 1; each is the bot's new comment,
+with the GitHub pass's marker and rendering, posted only where it changed:
+for holds by the GitHub pass's change rule, for usage when anything but its
+times and the pace figures that move with the clock changed. Unlike the
+GitHub pass, the hold snapshot is published even where stage 4 failed, and
+never one write past <code>--max-writes</code>. <code>holds.needsYou</code>
+lists the epics', items' and pass's asks; its reviews, proposals and digest
+sources are off. A writer replaces a
+plan by replying with another, not by editing it. Run and Result reads now
+check both the author id and matching creation/update timestamps.
+The issue body has the same problem, and an issue's <code>updated_at</code> moves with
+every comment and label too, so an edit of its body cannot be told apart:
+direction (<code>direction.*</code>), which needs its body last edited by the operator or
+the bot, and <code>bodyPlans</code> are refused.</p>
+<p>A comment deleted by someone with write access takes its record with it, as on
+GitHub; recovery reads what remains.</p>
+<h3 id="epics">Epics<a class="headerlink" href="#epics" title="Permanent link">&para;</a></h3>
+<p>Forgejo has no sub-issues or projects (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/api.go">api.go</a>). An epic is a live
+one when it is an open issue labelled <code>epic</code> in <code>epics.repository</code> (or, with
+<code>inWorkRepositories</code>, in a work repository) and the newest <code>epic</code> label event
+in its whole <a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/api.go#L1183">timeline</a> added the label, by the operator's or the
+bot's id. The timeline is read to its end, at most 10 pages of 50 events
+(comments count too); a longer one makes the epic unreadable rather than
+fall back to an older event. Forgejo lists every issue for a label name a
+repository does not have, so each listed epic must carry the label.</p>
+<p>Its children are the epic's own relationship comments: the bot's newest
+comment whose first line is <code>&lt;!-- agent-board-epic-children: N --&gt;</code>, <code>N</code>
+the epic's own number, followed by a line holding a JSON list of
+<code>OWNER/REPO#N</code> in the work repositories, at most 50. It is appended with each
+change, never edited. Each child carries a back-reference in its own newest
+bot comment, <code>&lt;!-- agent-board-epic-parent: OWNER/REPO#N --&gt;</code>, and a child
+counts only where both sides agree, so a person cannot attach work to an
+epic by editing one issue. An edited relationship comment, as any edited
+record, makes the epic unreadable rather than fall back to an older one.
+Each child costs two reads a pass (its issue and its comments). Forgejo's
+dependency links (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/api.go#L1223-L1230"><code>/dependencies</code>, <code>/blocks</code></a>) keep their meaning,
+blocking, and are never used as parentage.</p>
+<p>Stage 3 then applies the GitHub pass's <a href="../pass/epics/#epic-planning-and-recovery">epic rules</a>
+to each live epic of <code>epics.repository</code>, in Priority order: the newest
+accepted <code>agent-board/epic-plan/v1</code> is applied once, an apply cut short is
+recovered from its receipts, and at most one due epic a pass is planned. The
+operator and the bot are the plan writers, decided by id. The bot's planning
+request is a triage job plan it posts on the epic, which is claimed and
+started by stage 4's <a href="#stage-4-apply">claim and start path</a> (leases, caps and
+recovery included); the dispatch adapter accepts <code>epics.repository</code> for it.
+These parts of the GitHub stage are left out: a planning request that got no
+plan holds the epic for a person (<code>epic-unplanned</code>) rather than being retried
+after six hours, a stale plan holds for a person rather than asking for a
+new one, and an epic whose children are all closed is closed (with
+<code>epics.close</code>, a comment then the state change, no close reason) or held for
+the operator, without the question label or a board Why.</p>
+<p>A plan is applied under the existing bounds: the work repositories, the
+<code>priority/P0</code>..<code>priority/P3</code> options, <code>epics.maxAppliesPerPass</code>, and the
+writes counted against <code>--max-writes</code>. Forgejo has a native mechanism only
+for creating, linking, setting Priority and closing, so a plan with any other
+action (<code>attach_sub_issue</code>, <code>rescope_sub_issue</code>, <code>close_epic</code>, a create with
+<code>blocked_by</code> or <code>stacks_on</code>, or a new issue labelled in the <code>priority/</code>,
+<code>turn/</code> or <code>status/</code> scope) is refused whole, before its claim, and held for
+the operator; no part of it is applied. Applying claims the plan, reads the
+epic again (still live, the plan unchanged, valid against the children now),
+and then for each action:</p>
+<ul>
+<li><strong>create</strong>: <code>POST /repos/{o}/{r}/issues</code> with the plan's labels and the
+  board's membership label, read back; then a receipt naming the new issue;</li>
+<li><strong>link</strong>: the child's parent comment, then the epic's new children
+  comment, each read back;</li>
+<li><strong>Priority</strong>: one <code>priority/</code> label write, read back (<a href="#labels-and-status">labels</a>),
+  for a new issue its plan's <code>set_priority</code> or <code>priority/P3</code>;</li>
+<li><strong>close</strong>: the reason as a comment, then <code>PATCH</code> the state to closed,
+  each read back; a child closed already is satisfied, as on GitHub.</li>
+</ul>
+<p>A new issue's job plan is a further bot comment on it. A write that fails
+stops the apply; its final receipt says <code>stopped</code> and what was confirmed.
+A create whose reply is lost or cannot be read back is ambiguous: nothing
+names the issue, so recovery cannot prove it and holds the epic for a
+person, and the create is never sent again.</p>
+<h3 id="the-weekly-sweep">The weekly sweep<a class="headerlink" href="#the-weekly-sweep" title="Permanent link">&para;</a></h3>
+<p>The <a href="../pass/weekly-sweep/#the-weekly-sweep">weekly sweep</a> runs on a Forgejo board with
+the same <code>sweep</code> settings, the same week, due time, list order, verdicts,
+spare-capacity pacing and lines. Only its records are different. On GitHub
+the pass trusts the sweep issue's body because its last editor is the bot,
+and it trusts its own applied comment because the bot edited it last.
+Forgejo shows neither who last edited a body nor who edited a comment
+(<a href="#comments-recorders-and-editors">above</a>). So on Forgejo the issue body is
+only for people to read, and every record is an unedited bot comment,
+appended, never edited:</p>
+<ul>
+<li><strong>Finding it.</strong> The sweep issue is the newest issue in <code>sweep.repository</code>
+  posted by the bot's id whose body starts with
+  <code>&lt;!-- agent-board-sweep v1 --&gt;</code>. The pass looks first among the open
+  issues (<code>created_by</code> the bot), then among all issues updated since this
+  week's due time. Each listing is read whole, every page of 50 matching one
+  <code>X-Total-Count</code>, so an open sweep filed weeks ago is found behind any
+  number of newer bot issues. The two listings together may read at most
+  half of the requests the pass has left when the first begins, and they
+  stop at the pass's time bound. Every pass with <code>sweep</code> set reads the open
+  listing whole, so its cost grows with the open bot issues there, a page
+  for each 50. A listing that is cut short, fails, or whose first
+  page counts more pages than that is a <code>sweep error:</code>, and then no sweep is
+  filed or started. With the pass's 500 requests, that is room for about
+  10,000 open bot issues in <code>sweep.repository</code>, fewer where earlier stages
+  spent more; past that the sweep errs on every pass until there are fewer. Stage 4 leaves the issue out of its candidates.</li>
+<li><strong>The list.</strong> The pass files the issue with <code>create_issue</code> (no labels,
+  never sent again) and then appends the list record:
+  <code>&lt;!-- agent-board-sweep-list: N --&gt;</code>, where <code>N</code> is the issue's own number,
+  followed by the <code>agent-board-sweep</code> block (<code>{"schema": "agent-board/sweep/v1",
+  "due": T, "issues": […]}</code>). Only the bot's earliest such comment counts. It
+  comes before the run's dispatch, so a run posting as the bot cannot replace
+  it. The issue's server-set <code>created_at</code> decides whether this week's sweep
+  was filed, so at most one is filed in each week. The pass files only with
+  the requests left for both writes, so an issue is not left without its
+  record for want of them. The list's <code>due</code> is
+  informational; the server-set creation time decides the week. If the create's reply is
+  lost, or the pass stops before the record, the next pass finds an open
+  sweep with no list. That sweep is stuck: nothing is filed again, and
+  nothing is guessed.</li>
+<li><strong>Its run.</strong> The bot posts a triage job plan on the sweep issue, then
+  claims and starts it through <a href="#stage-4-apply">stage 4's path</a> with its
+  leases, caps, final recheck and recovery. The run starts only after
+  stage 4's own starts, and only with a slot free, every <code>triagePools</code> pool
+  under its pace and the budget not reached. A claim with no receipt is
+  recovered and never started again. An unclaimed plan is reused only if it
+  is the issue's only plan fence, posted by the bot with the sweep intro and
+  the exact sweep brief, a triage kind, hosted runner and a <code>triagePools</code>
+  pool, with no recorder's dispatch claim or receipt on the issue. Otherwise
+  a person dispatches it. Only recorders' comments count here, as they do
+  for claims and plans: a marker or plan fence from anyone else neither
+  blocks a start nor proves one. Reuse checks slots and pools again, without
+  another plan; a run cannot post a plan to start another run itself. A
+  claim and receipt the bot deleted leave no trace on Forgejo, so a run that
+  deleted its own would be started again, within the same slots, pools,
+  budget hold and <code>--max-dispatch</code>.</li>
+<li><strong>The reply.</strong> Once the run is no longer in flight, the reply is the
+  bot's newest comment after the dispatch claim that holds the
+  <code>agent-board-sweep-verdicts</code> block.</li>
+<li><strong>Applying.</strong> The pass claims the reply as a plan:
+  <code>&lt;!-- agent-board-sweep-apply: REPLY-ID@CREATED --&gt;</code>, under the
+  <a href="#claims-and-recovery">claim rules</a>. Then it makes each <code>attach</code> with
+  stage 3's relationship comments: first the child's parent comment, then
+  the epic's new children comment, each read back. Only an open issue whose
+  newest parent comment names no epic is attached, and only to a live epic
+  that lists fewer than 50 children. An issue whose comment names another
+  epic is left with that conflict. One whose comment names this epic but is
+  not listed back gets only the epic's comment. After that, one receipt
+  holds the <code>agent-board-sweep-applied</code> block
+  (<code>{"schema": "agent-board/sweep-applied/v1", "reply": ID, "outcome":
+  "applied|recovered", "attached": […], "left": N}</code>), followed by the sweep
+  issue's <code>needs-human</code> label if anything is left, or its close if nothing
+  is.
+  A later pass reads the claim's receipt. It then adds the label or close
+  where a pass stopped before it, and otherwise waits for the operator.
+  Receipt lines summarise long reasons/questions on one line each, with
+  backticks and line breaks replaced, so no text from the reply can open a
+  fence; the reply keeps the full text. An oversized receipt leaves
+  <code>attached</code> empty and adds <code>attached_count</code>.
+  An issue or epic whose records the shared validation refuses is left for
+  the operator, not attached: missing, permission-denied, a closed epic, an
+  edited recorder comment, a pull request or another issue where the issue
+  was asked for, a comment listed twice, or an epic's children comment that
+  cannot be read. A refused read is made once more first, so a comment
+  posted between the issue's read and its thread's (which the comment count
+  refuses) does not leave the item. Where a request itself failed (the transport, or the
+  pass's request or time budget), the apply stops before its first write,
+  with the cause in its error line, and a later pass retries it. Non-attach
+  verdicts need no issue thread read.</li>
+<li><strong>Recovery.</strong> A claim with no receipt is an apply that was cut short. The
+  pass reads the claimed reply again and checks each attach against both
+  issues as they are now. An attach with both sides is done. One where only
+  the child's side is there gets the epic's comment. One with neither side
+  is listed for the operator and is never sent again. The pass then writes
+  the receipt (<code>recovered</code>) and the label or close.</li>
+</ul>
+<p><code>done</code> and <code>obsolete</code> verdicts and questions are listed for the operator,
+and the pass closes no listed issue. Before applying, the pass reads again
+whether each listed issue's repository is public, as on GitHub. It never
+calls a sub-issue API and never falls back to GitHub. On Forgejo a
+repository counts as public only where <code>GET /repos/{o}/{r}</code> shows
+<code>private: false</code> and <code>internal: false</code> and its owner's <code>visibility</code> is
+<code>public</code>. Otherwise, including when a field is missing, its issues are not
+copied into the sweep issue.</p>
+<p>Anything the pass cannot use leaves the sweep stuck: an edited record by a
+recorder (which makes the whole thread unreadable), a missing list, a list
+naming another issue, a plan or claim that cannot be read, no reply, or
+verdicts that cannot be read. A stuck sweep gets the <code>needs-human</code> label,
+one write that is added and read back beside the issue's other labels
+(<code>BoardOperation::Label</code> takes <code>needs-human</code> as its own scope). A sweep issue
+requires the <code>needs-human</code> label to already exist in <code>sweep.repository</code>; the
+pass never creates labels. A sweep issue
+outside <code>board.repositories</code> may have neither the membership label nor the
+board's other rules. Its writes therefore go through stage 3's writer, which
+reaches the work repositories' open issues.</p>
+<p>The run posts as the bot, so its comments carry the bot's trust, as a
+planning run's do on an epic. GitHub tells the pass's applied comment from
+the run's by who edited it last. Forgejo cannot, so the protection here is
+order. The list comes before the dispatch. A claim counts only as the
+earliest one, so a claim the run forged makes the pass's own claim fail.
+The next pass then reads the forged claim as an apply that was cut short,
+which sends no new attach. A run that forged a claim together with its
+receipt could still settle its own sweep, which is no more than its verdicts
+already decide.</p>
+<p>Each step's writes are checked against <code>--max-writes</code> before any of them is
+made: the list record's two (create and record), the run's plan with
+stage 4's start writes, and an apply's three (claim, receipt, label or close)
+plus two for each attach. A preview writes nothing.</p>
+<h3 id="claims-and-recovery">Claims and recovery<a class="headerlink" href="#claims-and-recovery" title="Permanent link">&para;</a></h3>
+<p>The job-plan claim is unchanged in shape: before dispatch, the bot appends
+<code>&lt;!-- agent-board-dispatch: COMMENT-ID@TIME --&gt;</code>, reads the comments again and
+dispatches only if the plan is unchanged, unedited and no earlier valid record
+names it. The run link or refusal is a second comment, never an edit of the
+first. A pass that died between the two leaves a claim with no outcome: the
+next pass looks for its run (below) and records it if found, and holds the
+plan for a person if not; it never dispatches it again. An epic's planning
+request is recovered the same way. An epic plan's claim is
+<code>&lt;!-- agent-board-epic-apply: COMMENT-ID@TIME --&gt;</code> and its receipts further
+comments, each with the whole <code>agent-board-epic-apply</code> detail of
+<a href="../epic-plans/#apply">epic plans</a>: one after each new issue is created and one
+when the apply ends. The claim's newest receipt by its author is its state,
+as GitHub's one receipt, edited in place, would be. Epic receipts are
+recovered as on GitHub, from the identities they confirmed and the issues as
+read now, and a proved apply gets one more receipt saying <code>recovered</code>.</p>
+<h3 id="dispatch-and-runs">Dispatch and runs<a class="headerlink" href="#dispatch-and-runs" title="Permanent link">&para;</a></h3>
+<p>The caller is a Forgejo Actions workflow in <code>dispatchRepo</code> on the same
+instance. A start is <code>POST /repos/{caller}/actions/workflows/{workflow}/dispatches</code>
+with <code>{"ref", "inputs", "return_run_info": true}</code> (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/modules/structs/workflow.go#L8-L18">workflow.go#L8-L18</a>)
+and the same string inputs as on GitHub: <code>task</code>, <code>repo</code>, <code>item</code>, <code>kind</code>,
+<code>pool</code> and, for a stacked plan, <code>base</code> (<a href="../dispatch/#the-request">dispatch</a>).
+With <code>return_run_info</code>, Forgejo answers 201 with the run's <code>id</code>, <code>run_number</code>
+and job names (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/action.go#L862-L872">action.go#L862-L872</a>). Forgejo has
+created the run before it chooses between that and a bare 204, so a 204, or a
+201 without an id, is a start with no handle: ambiguous, like a lost response,
+never a refusal that would let the plan be dispatched again.</p>
+<p>A 201 is not proof of the right start either: Forgejo creates the run even
+when the workflow has no <code>workflow_dispatch</code> trigger, and drops inputs it does
+not declare (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/actions/workflows.go#L100-L160">workflows.go#L100-L160</a>). So the pass reads
+the new run (<code>GET …/actions/runs/{id}</code>) right after, and it is the start only
+where its <code>trigger_user</code> is the bot's id, its <code>workflow_id</code> is the caller's
+workflow, and its <code>event_payload</code>'s <code>inputs</code>, which hold only the inputs the
+workflow declared, agree with those sent: each one sent non-empty is there with
+its value. Forgejo fills an input sent empty or not sent with its declared
+default, or drops it (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/actions/workflows.go#L55-L76">workflows.go#L55-L76</a>), so those
+may be absent or anything; the run's title, below, still has to carry the pool
+sent. Forgejo evaluates <code>run-name</code> when it
+creates the run (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/actions/workflows.go#L251-L266">workflows.go#L251-L266</a>), so the caller's
+<code>run-name</code> is <code>KIND OWNER/REPO#N (POOL)</code> from its inputs, as on GitHub, for the
+listings below; the title alone proves nothing, as anyone who may dispatch the
+caller can choose it. A mismatch is recorded as a start that went wrong, the
+run is cancelled (<code>POST …/runs/{id}/cancel</code>) and the item held for a person.</p>
+<p>Runs in flight are the caller's runs with status <code>waiting</code>, <code>blocked</code> or
+<code>running</code> (<code>unknown</code> is unreadable; <a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/models/actions/status.go#L17-L37">status.go#L17-L37</a>), listed by
+<code>workflow_id</code> and <code>status</code> (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/action.go#L941-L969">action.go#L941-L969</a>). Pages hold at most
+50 and the total is the body's <code>total_count</code>, not a header, so each status is
+read whole, page by page to that total, then once more, as the GitHub
+admission reads twice; a listing whose total moves, that does not fit 10 pages
+a status, or that fails is unreadable and holds new starts. <code>waiting</code> is a job
+queued for a runner, not yet on one: <code>actions/tasks</code> lists only picked-up jobs
+and must not be used for WIP. <code>blocked</code> also covers a run waiting on
+approval (<code>need_approval</code>), which holds a slot like any other.</p>
+<p>A rerun is <code>POST …/actions/runs/{id}/rerun</code> (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/actions/rerun.go#L54-L63">rerun.go</a>): it reuses
+the run's id and resets it to <code>waiting</code>, and each job's <code>attempt</code> grows by
+one; the run has no attempt of its own (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/models/actions/run.go#L284-L298">run.go#L284-L298</a>). The
+one rerun a failed run gets is therefore recorded as a comment naming the run
+and the attempt seen in <code>…/runs/{id}/jobs</code>, and a run whose jobs already show
+attempt 2 is never rerun again. A run still running refuses a rerun with 400.</p>
+<p>An ambiguous POST (a timeout, a 5xx, a dropped connection, a start with no
+handle) is recorded as ambiguous and never retried, as on GitHub. The next pass
+lists the caller's runs titled for the item and created after the claim, and
+checks each as above; exactly one that passes is recorded as found, and none
+or several hold the plan for a person.</p>
+<h3 id="admission-and-release">Admission and release<a class="headerlink" href="#admission-and-release" title="Permanent link">&para;</a></h3>
+<p>Forgejo has no API that moves a git ref against an expected value: <code>git/refs</code>
+is read-only and creating a branch fails only when it exists
+(<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/api.go#L1080-L1081">api.go#L1080-L1081</a>, <a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/branch.go#L253-L256">branch.go#L253-L256</a>). The leases
+are instead one file a slot, <code>leases/SLOT.json</code>, on a branch of the private
+<code>dispatchRepo</code>, written through the contents API with the blob <code>sha</code> read
+before: a stale <code>sha</code> is refused with 409, and an existing path refuses a
+create with 422 (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/repository/files/update.go#L298-L321">update.go#L298-L321</a>, <a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/repository/files/update.go#L388-L391">update.go#L388-L391</a>).
+The blob check alone is not CAS. In this pinned version <code>ChangeRepoFiles</code>
+clones the old branch, checks its blob SHA, creates a commit with that snapshot
+as parent, then <a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/repository/files/temp_repo.go"><code>TemporaryUploadRepository.Push</code></a> performs a
+<strong>non-forced Git push</strong>. The ref update decides the atomic winner: sibling
+commits cannot both fast-forward the branch. A writer cloning after replacement
+instead fails its blob check. The adapter supplies only <code>branch</code>, <code>sha</code>,
+<code>content</code> and <code>message</code>: no <code>last_commit_id</code>, <code>new_branch</code> or force flag that
+could change that argument. Refuse deployments without these guarantees;
+never substitute an unguarded PATCH followed by read-back.
+So of two admits racing for one slot exactly one writes it. A branch that moved
+between the read and the commit fails as 500 (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/routers/api/v1/repo/file.go#L775-L781">file.go#L775-L781</a>):
+that is ambiguous, and the admit reads the slot again rather than assume either
+outcome. Release and reap write the slot back to free with the <code>sha</code> they
+read, so a stale reap cannot free a lease taken since. The <code>sha</code> names content,
+not a version, so every lease body is unique: it names its run, claim and
+<code>taken_at</code>, and a free slot names the run it freed. A lease's content then
+never comes back for a slow writer to match; a free slot's may, which is
+harmless, as a stale admit that read it free finds it still free. The rest of the
+<a href="../pass/leases/#leases">lease rules</a> carry over: never delete, one lease a run, expiry
+after 24 hours, a run that cannot be read keeps its lease until expiry, and the
+send-boundary reservation with <code>run: 0</code> bound by the confirmed run id.
+The library requires preprovisioned free slots and refuses missing ones; it
+never creates a branch or deletes a slot. Unknown write outcomes hold without
+retry, rather than treating read-back as proof of winning ownership. Race and
+expiry tests use an offline conditional-write model; <a href="#live-ci">Live CI</a> races
+two admits on the container.</p>
+<h3 id="the-caller">The caller<a class="headerlink" href="#the-caller" title="Permanent link">&para;</a></h3>
+<p>agentic-job now has a Forgejo Actions caller example at
+<a href="https://github.com/cgwalters-forge/agentic-job/blob/main/workflow/forgejo/dispatch.yml"><code>workflow/forgejo/dispatch.yml</code></a>.
+It declares the six inputs and matching <code>run-name</code>, uses caller-provided
+runner labels and bounds, refuses an unsuitable sandbox host, and then
+<strong>unconditionally stops</strong> before the unwired session. Session, check and apply
+integration remains unresolved (#271; agentic-job#2399 delivered the skeleton
+and is closed); this is not an activated
+caller or proof of an agent sandbox. Its separate <code>apply --forge forgejo</code>
+and disposable-service CI do not supply that integration either.</p>
+<p>Before any Forgejo dispatch is enabled, these are needed, and none is in this
+repository:</p>
+<ol>
+<li>A caller workflow on Forgejo Actions taking the inputs above, with the
+   <code>run-name</code> above, runner labels from its own configuration, and no
+   <code>concurrency</code> group shared by its runs: Forgejo queues a group's runs one
+   behind another (<a href="https://codeberg.org/forgejo/forgejo/src/commit/363f3dc30beef902b187af5a5244ff7af44901e6/services/actions/workflows.go#L268-L302">workflows.go#L268-L302</a>), so with a fixed
+   group every run but one would sit <code>waiting</code>, holding a slot without running.
+   A group keyed by item,
+   with <code>cancel-in-progress: false</code>, is allowed.</li>
+<li>Its collect, check and apply jobs, with apply's token on a separate machine
+   the agent cannot reach, and fork pushes separate from upstream writes
+   (agentic-job#2130, tracker#766).</li>
+<li>The agent sandbox on a Forgejo host runner (see below), and a registered,
+   disposable runner for CI.</li>
+<li>A bot user and its scoped token, the <code>recorders</code> ids, the exclusive labels
+   and the private lease and publication repositories, provisioned by the
+   operator, with admin and owner rights on the board's repositories kept to
+   the operator and the bot. A run does not provision them.</li>
+</ol>
+<h4 id="remaining-integration-contract">Remaining integration contract<a class="headerlink" href="#remaining-integration-contract" title="Permanent link">&para;</a></h4>
+<p>The proposed engineering choice for #271, pending the operator's acceptance of
+its caller forge and transport, is to retain agentic-job's existing
+policy → agent → collect/check → apply boundary, not add another output
+publisher to agent-board. This is an implementation handoff, <strong>not a claim
+that the caller works or permission to provision credentials</strong>. The evidence
+below was read at agentic-job commit
+<a href="https://github.com/cgwalters-forge/agentic-job/tree/cfd9512712386acf11166766ee37c7972cde1881"><code>cfd9512</code></a>
+on 14 November 2026. Caller integration belongs in that repository's
+<code>workflow/forgejo/dispatch.yml</code>; no open Forgejo caller PR was found there.</p>
+<p>The concrete threat is a prompt-injected agent substituting its own policy,
+checked output or credentials for the trusted caller's. Keep one checked
+handoff, with these requirements:</p>
+<ul>
+<li>Policy, bounds, binary and configuration come from one pinned trusted caller
+  revision, never from the target checkout or a proposal artifact. Task text and
+  all six dispatch inputs remain data. Check runs on a fresh machine, executes
+  no target code, and applies the existing profile, path, size and output-count
+  limits. Agent-board's own <code>output check</code> and <code>output apply</code> stay unsupported.</li>
+<li>Carry proposal bytes by an exact upload id and SHA-256 digest, associated with
+  the configured instance, caller repository, run and job attempt. Check owns
+  the checked upload's id and digest; apply accepts only that release from its
+  own successful check. A name such as <code>latest</code>, a digest supplied inside the
+  proposal, or a green run title proves neither provenance nor acceptance.
+  Missing attempt association, ambiguous uploads, digest mismatch and stale
+  reruns refuse. Port the existing
+  <a href="https://github.com/cgwalters-forge/agentic-job/blob/cfd9512712386acf11166766ee37c7972cde1881/.github/workflows/check.yml">GitHub handoff</a>,
+  but prove Forgejo's artifact API and runner transport separately; GitHub's
+  artifact actions and digest/attempt semantics are not Forgejo evidence.</li>
+<li>Apply runs on another fresh machine with the protected bot credential, never
+  merely a later step on the agent's machine. It executes only pinned trusted
+  code, revalidates the checked bytes and target head under the caller's bounds,
+  and retains apply idempotency. A target is allowed only if pinned policy and
+  the dispatched item permit it; the proposal cannot widen that set. Its token
+  reaches only this instance; fork pushes and upstream publication retain their
+  existing separate permissions.
+  No new token scope, cross-instance publication or upstream write is authorized.</li>
+</ul>
+<p>Use a disposable, managed <strong>host</strong> runner for the first integration, with
+agentic-job's existing setup and <code>sandbox check</code>; do not weaken the skeleton's
+container refusal or implement a new sandbox here. Labels alone are not proof
+of isolation. The current
+<a href="https://github.com/cgwalters-forge/agentic-job/blob/cfd9512712386acf11166766ee37c7972cde1881/docs/sandbox.md">runner model</a>
+puts the agent and <code>run</code> under the same uid. An environment filter, another
+process or a later cleanup step cannot hide a credential from that agent.
+That includes the job's own Forgejo token and the runner's registration: prove
+on the pinned Forgejo version that the agent job's token cannot write
+<code>dispatchRepo</code> (the caller workflow, its pin and the lease branch), or use a
+token-less or separate-repository structure, and give each agent job a
+registration destroyed after that job, with labels and registrations disjoint
+from check's and apply's runners. A refusal test covers each.</p>
+<p>Inference endpoints come only from runtime deployment configuration. Forgejo
+must not impersonate a GitHub OIDC caller, use <code>plain</code> registration to skip
+identity, or put a provider key or broker lifecycle token on the agent host.
+Use the credentialless endpoint and off-agent lifecycle work already owned by
+<a href="https://github.com/cgwalters-forge/agentic-job/issues/2999">agentic-job#2999</a>,
+and retain the fail-closed readiness gate owned by
+<a href="https://github.com/cgwalters-forge/agentic-job/issues/3000">agentic-job#3000</a>.
+Both were open at the revision above. Neither a Forgejo registration identity
+nor its broker admission is delivered by this contract; an unadmitted identity
+must refuse, not fall back. Credential provisioning remains tracker#766.</p>
+<p>Once that acceptance is recorded on #271, deliver the caller work in order:
+first prove the bounded artifact handoff offline and against a disposable
+Forgejo service; then wire policy, the session and independent check without
+an apply credential; finally wire protected apply, still disabled in deployed
+callers. Each slice must include positive controls and refusals for
+substituted policy, another instance/run/attempt, missing or duplicate uploads,
+changed bytes, a target outside that set, failed check, unavailable readiness
+and changed target head. Use the caller's existing artifact and checker limits;
+do not introduce an unbounded download or retry loop. A missing Forgejo API
+guarantee blocks that slice rather than weakening the handoff.</p>
+<p>This leaves the separately approved <a href="#live-ci">caller smoke</a> and activation
+outstanding. Disposable API CI is not that smoke. No production pass config,
+runner registration, broker admission, secret or deployment changes here.</p>
+<h3 id="live-ci">Live CI<a class="headerlink" href="#live-ci" title="Permanent link">&para;</a></h3>
+<p>Two proofs, kept apart (#515):</p>
+<ul>
+<li>
+<p><strong>API proof, in CI.</strong> CI's <code>forgejo</code> job runs
+  <a href="file:///home/runner/work/_temp/agent-home/work/agent-board/crates/agent-board/tests/forgejo_live.rs"><code>forgejo_live.rs</code></a> against a
+  Forgejo v17.0.1 service container pinned by digest, in a job with only
+  <code>contents: read</code>, no repository secret and no persisted credentials, as
+  agentic-job#2109 runs one. The test makes the admin (also the operator),
+  the bot and their tokens with the server's CLI at run time, with passwords
+  nobody keeps; nothing leaves the job. It provisions the work repository
+  with the exclusive labels, a private caller with the lease branch and its
+   free slots, and a private publication repository with usage and holds
+   issues. Its caller is an inert
+  workflow: <code>workflow_dispatch</code> with the six inputs and the <code>run-name</code>
+  above, and one job that prints them, waits ten seconds and fails when its
+  task is <code>fail</code>. A second workflow has no <code>workflow_dispatch</code>. A Forgejo
+  Runner v13.2.1 container (<code>host</code> label, for the caller only) is registered
+  through the API once the first start has been seen <code>waiting</code>.
+  <code>cargo test</code> skips it (<code>#[ignore]</code>, and it needs <code>AGENT_BOARD_TEST_FORGEJO</code>).</p>
+<p>It proves, against the real server: label (exclusive scope replacement),
+comment, claim, receipt and state round trips through <code>Forge::board_write</code>
+and <code>plan_claim</code>; <code>agent-board pass</code> preview, then <code>--apply --max-dispatch 1</code>,
+starting the planned issue with a 201 that the adapter confirms by reading
+the run back, binding its lease and receipting it; the run listed
+<code>waiting</code>, then <code>running</code>, then ended (<code>failure</code>); a second pass starting
+nothing while it is in flight; one rerun, receipted with attempt 1, after
+which the jobs show attempt 2 on the same run id, and no second rerun; the
+ended run's lease released; a start on the workflow
+without <code>workflow_dispatch</code>, which Forgejo answers with 201 and a run
+without the inputs, recorded as ambiguous, cancelled and never sent again;
+and two concurrent admits on one slot, of which exactly one wins. It also
+logs how many of 24 fresh comments have <code>created_at</code> differing from
+<code>updated_at</code>, without failing on it: a differing pair makes a record read
+as edited, which holds rather than trusts. None did in the runs made when
+it was added.</p>
+<p>Then stage 3 (#544), with <code>epics.repository</code> a fourth repository, whose
+<code>epic</code> label the operator makes and adds, so its timeline names the
+operator's id. Two fixture children of the work repository, each with a
+job plan, are related on both sides by bot comments; the second is blocked
+by an open issue. The operator posts an unedited epic plan: a create with
+an implement job plan, its <code>set_priority</code>, and the close of the first
+child. The preview names the apply and changes nothing in the fixture
+repositories (each issue's state, labels and comment count, and the
+caller's runs). With <code>--max-dispatch 0</code>, <code>--max-writes</code> one short of the
+plan's ten writes holds it whole, unclaimed; the full ten apply it. The
+test reads back the bot's new issue, its <code>priority/P1</code> label, its parent
+comment and job plan, the epic's children comment, the closed child with
+its reason, and the bot's claim with its two receipts (<code>claimed</code> naming
+the create, then <code>applied</code>). A second pass writes nothing, and stage 4
+holds the new issue, an agreeing child, only by the dispatch cap. A second
+plan's close of the blocked child gets Forgejo's 412 after its reason
+comment: the apply stops with the create confirmed. The next pass holds
+it as not proved and writes nothing; once the operator closes the blocker
+and the child, a pass records <code>recovered</code> with one write and creates
+nothing, and the pass after it writes nothing.</p>
+<p>An isolated membership-labelled fixture then opts into <code>statusLabels</code> and
+private usage/holds publication, with dispatch capped at zero. Preview
+changes nothing. A low <code>--max-status-changes</code> refuses both derived changes;
+successive <code>--max-writes 1</code> applies publish usage, derive and read back Todo
+and Done, then publish holds. A person's Blocked and closed Backlog stay
+unchanged. The census compares every fixture issue's state, labels and
+comment count and all caller runs after each pass, not only the targets.
+Snapshot comments read back with the bot's id, valid equal creation/update
+times and the expected markers. A controlled broker reading proves an
+unchanged pass posts nothing; a changed reading appends usage while leaving
+both old comments intact. Either publication option targeting the existing
+public work repository is refused before stage 1 without mutation.</p>
+<p>Three things only the live server showed. v17.0.1 serializes a dispatched
+run's <code>event</code> as <code>""</code> (<code>HookEventType.Event()</code> has no case for
+<code>workflow_dispatch</code>); only <code>trigger_event</code> names it. The adapter had
+required <code>event</code> to name it too, so every real start was cancelled as a
+wrong run; it now accepts <code>""</code> or <code>workflow_dispatch</code> there. And
+label resolution's <code>GET /orgs/{owner}</code> needs <code>read:organization</code>, now in
+the token's scopes above. And v17.0.1 answers a timeline page past its end
+with <code>null</code>, not <code>[]</code>, and an <code>X-Total-Count</code> of that page alone, so every
+epic read as unreadable; the timeline read now takes <code>null</code> as its end.</p>
+<p>It proves nothing about agents, the real caller or a
+pass inside Forgejo Actions (it runs as a local pass, with both caps), and
+nothing about other Forgejo or runner versions. Of stage 3 it leaves out
+the planning run, closing a finished epic, the sweep and every refusal:
+a lost or ambiguous create, edited or foreign records, unsupported
+actions and plans cut short at a chosen write are proved offline, against
+fakes, rather than by timing races here. Status relabelling races, duplicate
+labels, edited/foreign snapshots, lost writes and readback mismatches also
+stay offline; no timestamp, recorder, privacy or readback check is relaxed.</p>
+</li>
+<li>
+<p><strong>Caller smoke, separately approved.</strong> One no-mutation research run through
+  the real caller above, once it exists, on an isolated instance and
+  repositories, checking the receipt, run accounting and that check and apply
+  wrote nothing. Not in CI, and not production activation.</p>
+</li>
+</ul>
+<h3 id="io">I/O<a class="headerlink" href="#io" title="Permanent link">&para;</a></h3>
+<p>The write side extends today's sync <code>Transport</code> (ureq) with the other methods,
+under the read side's request budget and the pass's 500 requests and 15
+minutes. It does not wait for, or take part in, the async migration of the
+GitHub reads (<a href="../architecture/#async-forge-io">architecture</a>).</p>
+<h2 id="gitlab">GitLab<a class="headerlink" href="#gitlab" title="Permanent link">&para;</a></h2>
+<p>Reads only, the first slice of <a href="https://github.com/cgwalters-forge/agent-board/issues/294">#294</a>:
+<code>--board-config agent-board.json</code> (trusted, default branch) makes the board the
+issues of some GitLab projects, exactly as for Forgejo. It is read by
+<code>snapshot create</code>, <code>project view</code>, <code>item list</code>, <code>item view</code> and
+<code>reconcile plan</code>; every other command, the pass and intake included, is
+refused, and the backend has no write path at all.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="p">{</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nt">"board"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="nt">"forge"</span><span class="p">:</span><span class="w"> </span><span class="s2">"gitlab"</span><span class="p">,</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://gitlab.example/"</span><span class="p">,</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">    </span><span class="nt">"tokenEnv"</span><span class="p">:</span><span class="w"> </span><span class="s2">"GITLAB_TOKEN"</span><span class="p">,</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">    </span><span class="nt">"repositories"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"group/subgroup/project"</span><span class="p">],</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">    </span><span class="nt">"membership"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"label"</span><span class="p">:</span><span class="w"> </span><span class="s2">"agent-board"</span><span class="p">},</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">    </span><span class="nt">"recorders"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">1234</span><span class="p">]</span>
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">  </span><span class="p">}</span>
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="p">}</span>
+</code></pre></div>
+<p><code>url</code> defaults to <code>https://gitlab.com/</code> and is otherwise held to the same
+canonical HTTP(S) rules as Forgejo's, with the same plain-HTTP warning; item
+identities keep only the host name. <code>repositories</code> are project paths
+<code>NAMESPACE/PROJECT</code>, where the namespace may be a chain of subgroups; only
+unreserved path characters are admitted, and the <code>/</code> separators are sent
+percent-encoded as <code>%2F</code>, which GitLab's API requires (the URL parser
+preserves <code>%2F</code> through a parse, so request URLs are built as whole strings
+rather than relative joins). The token is sent as a <code>PRIVATE-TOKEN</code> header
+from <code>tokenEnv</code>
+(never the GitHub token variables) and only to URLs under the configured
+instance's <code>/api/v4/</code> root, with redirects refused.</p>
+<p><code>membership</code> is <code>{"label": NAME}</code> (open and closed issues with that label) or
+<code>"open"</code> (every open issue; GitLab spells the state <code>opened</code>, which the
+snapshot normalizes to <code>open</code>). Labels and notes mean what they mean on
+Forgejo: one <code>priority/P0</code>..<code>priority/P3</code> label and one <code>turn/...</code> label,
+<code>blocked/&lt;reason&gt;</code> labels for the Blocked list, and <code>board.statusLabels: true</code>
+to opt into the six <a href="#labels-and-status">Status labels</a> (otherwise
+<code>status_field_absent</code>). Zero, two or an unknown value leaves the item's
+fields incomplete and <code>reconcile plan</code> says why.</p>
+<p>Run and Result come from the newest note by a <code>recorders</code> user id whose first
+line is <code>&lt;!-- agent-board-run: URL --&gt;</code> or
+<code>&lt;!-- agent-board-result: URL --&gt;</code>; with no recorders, notes are not read.
+GitLab's project issues API lists issues only, never merge requests, and the
+reader proves it per item through the issue's <code>web_url</code> ending
+<code>/-/issues/IID</code> or, on newer projects that serve issues as work items,
+<code>/-/work_items/IID</code> (the same iid namespace); <code>references.full</code> still
+cross-checks the project and number. The note listing is paginated
+(<code>per_page=50</code>) and includes
+GitLab's system notes; the user notes among them must match the issue's
+<code>user_notes_count</code>, or the item is marked incomplete rather than trusting a
+thread that changed mid-read. A recorder marker must be unedited
+(<code>created_at</code> equal to <code>updated_at</code>); an edited marker holds the item rather
+than falling back to an older record. Coverage is complete only when every
+page of a listing reported one <code>X-Total</code> equal to the items read, and the
+whole snapshot stays inside the shared request budget. Close reasons are
+null; GitLab records none on issues.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["content.code.copy","navigation.sections","navigation.top","search.highlight"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      
+    
+  </body>
+</html>
