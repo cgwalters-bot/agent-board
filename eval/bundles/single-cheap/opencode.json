@@ -1,0 +1,150 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "enabled_providers": [
+    "praxis"
+  ],
+  "model": "praxis/gpt-6-luna",
+  "small_model": "praxis/gpt-6-luna",
+  "formatter": false,
+  "autoupdate": false,
+  "permission": "allow",
+  "snapshot": false,
+  "lsp": false,
+  "provider": {
+    "praxis": {
+      "npm": "@ai-sdk/openai",
+      "options": {
+        "baseURL": "http://inference.invalid/v1",
+        "apiKey": "unused"
+      },
+      "models": {
+        "gpt-6.2-sol": {
+          "cost": {
+            "input": 2,
+            "output": 10,
+            "cache_read": 0.1,
+            "cache_write": 2
+          },
+          "limit": {
+            "context": 200000,
+            "input": 200000,
+            "output": 128000
+          },
+          "options": {
+            "include": [
+              "reasoning.encrypted_content"
+            ]
+          }
+        },
+        "gpt-6.2-astra": {
+          "cost": {
+            "input": 8,
+            "output": 40,
+            "cache_read": 0.4,
+            "cache_write": 8
+          },
+          "limit": {
+            "context": 200000,
+            "input": 200000,
+            "output": 128000
+          },
+          "options": {
+            "include": [
+              "reasoning.encrypted_content"
+            ]
+          }
+        },
+        "gpt-6.1-sol": {
+          "cost": {
+            "input": 2,
+            "output": 10,
+            "cache_read": 0.1,
+            "cache_write": 2
+          },
+          "limit": {
+            "context": 200000,
+            "input": 200000,
+            "output": 128000
+          },
+          "options": {
+            "include": [
+              "reasoning.encrypted_content"
+            ]
+          }
+        },
+        "gpt-6-astra": {
+          "cost": {
+            "input": 10,
+            "output": 50,
+            "cache_read": 1,
+            "cache_write": 10
+          },
+          "limit": {
+            "context": 200000,
+            "input": 200000,
+            "output": 128000
+          },
+          "options": {
+            "include": [
+              "reasoning.encrypted_content"
+            ]
+          }
+        },
+        "gpt-6-luna": {
+          "cost": {
+            "input": 0.1,
+            "output": 0.5,
+            "cache_read": 0.01,
+            "cache_write": 0.1
+          },
+          "limit": {
+            "context": 200000,
+            "input": 200000,
+            "output": 65536
+          },
+          "options": {
+            "include": [
+              "reasoning.encrypted_content"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "agent": {
+    "build": {
+      "prompt": "For non-trivial tasks, first use @architect to draft an implementation plan or sketch, then dispatch @general subagents to implement and verify the result. Have another subagent review the work before considering the task complete.",
+      "model": "praxis/gpt-6-luna"
+    },
+    "plan": {
+      "model": "praxis/gpt-6-luna"
+    },
+    "general": {
+      "description": "General-purpose subagent for multi-step tasks.",
+      "mode": "subagent",
+      "model": "praxis/gpt-6-luna"
+    },
+    "explore": {
+      "description": "Fast read-only codebase exploration.",
+      "mode": "subagent",
+      "model": "praxis/gpt-6-luna"
+    },
+    "fast": {
+      "description": "Cheap/fast subagent for simple, low-stakes tasks.",
+      "mode": "subagent",
+      "model": "praxis/gpt-6-luna"
+    },
+    "compaction": {
+      "model": "praxis/gpt-6-luna"
+    },
+    "title": {
+      "model": "praxis/gpt-6-luna"
+    },
+    "architect": {
+      "description": "Architect for hard problems: planning, design, complex debugging, architectural decisions, tricky refactors.",
+      "mode": "subagent",
+      "model": "praxis/gpt-6-luna",
+      "color": "#10a37f"
+    }
+  }
+}

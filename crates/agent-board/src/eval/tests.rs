@@ -167,10 +167,13 @@ fn archived_preflight_summary_matches_pending_inputs_without_a_measured_verdict(
         manifest["tasks"].as_array().unwrap().len()
     );
     assert_eq!(preflight["tasksFrozen"], 0);
-    assert_eq!(manifest["configuration"], Value::Null);
+    // Assembled bundles are pinned; the runner probe pins the rest.
+    for key in ["harnessRevision", "environment"] {
+        assert_eq!(manifest["configuration"][key], Value::Null);
+    }
     assert_eq!(
         manifest_digest(&manifest).unwrap(),
-        "4d0f27fca1966cc67dacb3a723f9eb9d5a3b8278aab9da13afcd238911edb00b"
+        "202f290b802ac59281ac9b97b55374fc82cb2a4914ea3625d9e9ba5ce7ea91ce"
     );
     assert_eq!(preflight["measuredVerdict"], Value::Null);
 }
@@ -225,27 +228,56 @@ fn prepared_historical_checks_and_sizing_match_the_manifest() {
 }
 
 #[test]
-fn pending_preparation_validates_pins_but_never_admits_runs_or_configuration() {
+fn pending_preparation_validates_pins_but_never_admits_runs() {
     let mut manifest = Fixture::new().manifest;
     manifest["status"] = json!("pending");
     manifest["pending"] = json!("configuration still being prepared");
+    // Assembled bundles may be pinned before the harness and environment.
+    for (key, value) in [
+        ("harnessRevision", Value::Null),
+        ("environment", Value::Null),
+    ] {
+        manifest["configuration"][key] = value;
+        validate_manifest(&manifest).unwrap();
+        assert!(summarize(&manifest, &json!([{}])).is_err());
+    }
+    let partial = manifest.clone();
     manifest["configuration"] = Value::Null;
     validate_manifest(&manifest).unwrap();
     assert!(summarize(&manifest, &json!([{}])).is_err());
-    for edit in [
-        |m: &mut Value| m["preflight"] = Value::Null,
-        |m: &mut Value| m["tasks"][0]["checks"]["sha256"] = json!("latest"),
-        |m: &mut Value| m["tasks"][1]["id"] = m["tasks"][0]["id"].clone(),
-        |m: &mut Value| m["tasks"][0]["startCommit"] = json!("main"),
-        |m: &mut Value| m["configuration"] = json!({}),
-        |m: &mut Value| m["pending"] = json!(" "),
-        |m: &mut Value| {
+    type Edit = fn(&mut Value);
+    let edits: [(&Value, Edit); 11] = [
+        (&manifest, |m| m["preflight"] = Value::Null),
+        (&manifest, |m| {
+            m["tasks"][0]["checks"]["sha256"] = json!("latest")
+        }),
+        (&manifest, |m| {
+            m["tasks"][1]["id"] = m["tasks"][0]["id"].clone()
+        }),
+        (&manifest, |m| m["tasks"][0]["startCommit"] = json!("main")),
+        (&manifest, |m| m["configuration"] = json!({})),
+        (&manifest, |m| {
+            m.as_object_mut().unwrap().remove("configuration");
+        }),
+        (&manifest, |m| m["pending"] = json!(" ")),
+        (&manifest, |m| {
             m["tasks"].as_array_mut().unwrap().pop();
-        },
-    ] {
-        let mut invalid = manifest.clone();
+        }),
+        // Whatever a pending configuration pins is still checked.
+        (&partial, |m| {
+            m["configuration"]["configRevision"] = json!("main")
+        }),
+        (&partial, |m| {
+            m["configuration"]["harnessRevision"] = json!("main")
+        }),
+        (&partial, |m| {
+            m["configuration"]["arms"]["tiered"]["sha256"] = json!("latest")
+        }),
+    ];
+    for (i, (start, edit)) in edits.iter().enumerate() {
+        let mut invalid = (*start).clone();
         edit(&mut invalid);
-        assert!(validate_manifest(&invalid).is_err());
+        assert!(validate_manifest(&invalid).is_err(), "edit {i}");
     }
     manifest["tasks"] = json!([]);
     manifest["preflight"] = Value::Null;
@@ -648,7 +680,7 @@ fn invalid_records_unavailable_metrics_and_duplicate_cells_are_rejected() {
 
 #[test]
 fn freezing_requires_evidence_bounded_tasks_and_immutable_dependencies() {
-    let edits: [fn(&mut Value); 12] = [
+    let edits: [fn(&mut Value); 14] = [
         |m| m["preflight"] = Value::Null,
         |m| m["tasks"][1]["id"] = m["tasks"][0]["id"].clone(),
         |m| m["configuration"]["costBasis"]["unavailable"] = json!("no prices"),
@@ -663,6 +695,9 @@ fn freezing_requires_evidence_bounded_tasks_and_immutable_dependencies() {
         |m| m["tasks"][0]["checks"]["sha256"] = json!("latest"),
         |m| m["configuration"]["arms"]["tiered"]["sha256"] = json!(""),
         |m| m["configuration"]["harnessRevision"] = json!("main"),
+        // Only a pending manifest may leave these to the runner probe.
+        |m| m["configuration"]["harnessRevision"] = Value::Null,
+        |m| m["configuration"]["environment"] = Value::Null,
         |m| m["repetitions"] = json!(100),
         |m| m["limits"]["usd"] = json!(6),
         |m| m["arms"] = json!(["tiered", "single-strong", "single-cheap"]),
@@ -701,4 +736,423 @@ fn complete_summary_prints_in_javascript_field_order() {
     // Totals print as JavaScript spells them: 6, not 6.0.
     assert!(printed.contains("\"costUsd\": {\n          \"value\": 6\n        }"));
     assert!(!printed.contains("unavailable"));
+}
+
+const STRONG: &str = "p/strong";
+
+const CHEAP: &str = "p/cheap";
+
+/// Synthetic agenthome sources shaped like the real files: the runner
+/// profile overrides some base agents, and `spare` is in the catalogue but
+/// no tier's model.
+fn sources() -> assemble::Sources {
+    let schema = "https://opencode.ai/config.json";
+    assemble::Sources {
+        revision: "a".repeat(40),
+        base: json!({
+            "$schema": schema, "model": STRONG, "small_model": CHEAP,
+            "provider": {"p": {
+                "options": {"baseURL": "http://inference.invalid/v1", "apiKey": "unused"},
+                "models": {
+                    "strong": {"cost": {"input": 2, "output": 10}},
+                    "cheap": {"cost": {"input": 0.1, "output": 0.5}},
+                    "spare": {"cost": {"input": 1, "output": 5}}
+                }
+            }},
+            "agent": {
+                "build": {"prompt": "base build"},
+                "plan": {"model": STRONG},
+                "explore": {"mode": "subagent", "model": CHEAP},
+                "fast": {"mode": "subagent", "model": CHEAP}
+            }
+        }),
+        runner: json!({
+            "$schema": schema, "default_agent": "build",
+            "agent": {
+                "build": {"prompt": "runner build"},
+                "general": {"model": STRONG, "permission": {"edit": "deny"}},
+                "fast": {"disable": true}
+            }
+        }),
+        tiers: json!({
+            "pools": {"praxis": {
+                "sol": {"model": STRONG, "fallback": "luna"},
+                "terra": {"model": null, "fallback": "sol"},
+                "luna": {"model": CHEAP, "fallback": null}
+            }},
+            "roles": {"model": "sol", "small_model": "luna", "agent": {"plan": "sol", "explore": "luna"}}
+        }),
+        roles: json!({
+            "$schema": schema, "default_agent": "role-lead",
+            "agent": {
+                "role-lead": {"mode": "primary", "model": STRONG, "prompt": "lead"},
+                "role-worker": {"mode": "subagent", "model": CHEAP, "prompt": "work",
+                                "permission": {"task": "deny"}}
+            }
+        }),
+        base_bytes: b"price table".to_vec(),
+    }
+}
+
+fn arm_spec() -> Value {
+    serde_json::from_str(ARM_BUNDLES).unwrap()
+}
+
+/// Every model setting anywhere in a bundle file.
+fn model_settings(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                match (key.as_str(), value) {
+                    ("model" | "small_model", Value::String(model)) => found.push(model.clone()),
+                    _ => model_settings(value, found),
+                }
+            }
+        }
+        Value::Array(values) => values.iter().for_each(|v| model_settings(v, found)),
+        _ => {}
+    }
+}
+
+fn assembled(spec: &Value, sources: &assemble::Sources, arm: &str) -> assemble::Bundle {
+    assemble::assemble(spec, sources)
+        .unwrap()
+        .remove(arm)
+        .unwrap()
+}
+
+/// Both baselines keep the base and runner prompts, permissions and
+/// providers, and route every configured and built-in agent, the reviewer
+/// included, to one model, even where the sources chose another.
+#[test]
+fn single_model_baselines_route_every_agent_to_one_tier() {
+    let mut leaky = sources();
+    leaky.runner["agent"]["general"]["model"] = json!("p/spare");
+    leaky.base["agent"]["title"] = json!({"model": "p/spare"});
+    for source in [sources(), leaky] {
+        let before = (source.base.clone(), source.runner.clone());
+        for (arm, model) in [("single-strong", STRONG), ("single-cheap", CHEAP)] {
+            let bundle = assembled(&arm_spec(), &source, arm);
+            let mut found = Vec::new();
+            model_settings(&bundle.base, &mut found);
+            model_settings(&bundle.runner, &mut found);
+            assert!(found.iter().all(|m| m == model), "{arm}: {found:?}");
+            let agents = bundle.models["agent"].as_object().unwrap();
+            for name in [
+                "build",
+                "plan",
+                "general",
+                "explore",
+                "compaction",
+                "title",
+                "summary",
+                "diff-reviewer",
+                "fast",
+            ] {
+                assert_eq!(agents[name], model, "{arm} {name}");
+            }
+            assert!(!agents.keys().any(|name| name.starts_with("role-")));
+            assert_eq!(bundle.models["model"], model);
+            assert_eq!(bundle.models["small_model"], model);
+            let runner = &bundle.runner;
+            assert_eq!(runner["default_agent"], "build");
+            assert_eq!(runner["agent"]["build"]["prompt"], "runner build");
+            assert_eq!(runner["agent"]["fast"]["disable"], true);
+            assert_eq!(runner["agent"]["general"]["permission"]["edit"], "deny");
+            assert_eq!(bundle.base["agent"]["build"]["prompt"], "base build");
+            assert_eq!(bundle.base["provider"], source.base["provider"]);
+        }
+        // Assembling one arm never changes the sources the next one reads.
+        assert_eq!((source.base, source.runner), before);
+    }
+}
+
+/// Tiered adds the role file's agents verbatim, with the models it sets,
+/// and otherwise keeps the ordinary routing the tiers file resolves.
+#[test]
+fn tiered_adds_role_agents_with_the_models_the_role_file_sets() {
+    let source = sources();
+    let bundle = assembled(&arm_spec(), &source, "tiered");
+    for key in ["model", "small_model", "provider"] {
+        assert_eq!(bundle.base[key], source.base[key], "{key}");
+    }
+    assert_eq!(bundle.base["agent"]["build"]["prompt"], "base build");
+    assert_eq!(bundle.runner["agent"]["build"]["prompt"], "runner build");
+    assert_eq!(bundle.runner["default_agent"], "role-lead");
+    for (name, role) in source.roles["agent"].as_object().unwrap() {
+        assert_eq!(&bundle.runner["agent"][name], role, "{name}");
+    }
+    let expected = json!({
+        "agent": {
+            "build": STRONG, "general": STRONG, "fast": CHEAP,
+            "role-lead": STRONG, "role-worker": CHEAP,
+            "compaction": STRONG, "diff-reviewer": STRONG, "explore": CHEAP,
+            "plan": STRONG, "summary": STRONG, "title": STRONG
+        },
+        "model": STRONG, "small_model": CHEAP
+    });
+    assert_eq!(bundle.models, expected);
+    // The map's key order is the runner profile's; its serialization is not.
+    assert_eq!(
+        assemble::canonical(&bundle.models).unwrap(),
+        assemble::canonical(&expected).unwrap()
+    );
+    // The role file's key order doesn't matter.
+    let mut reordered = sources();
+    let roles = reordered.roles.as_object().unwrap().clone();
+    reordered.roles = Value::Object(roles.into_iter().rev().collect());
+    assert_eq!(assembled(&arm_spec(), &reordered, "tiered"), bundle);
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The command reads the checkout's committed files, not its worktree,
+/// writes outputs that a second run reproduces and `--check` accepts, and
+/// refuses to write through a symbolic link.
+#[test]
+fn assembly_command_reads_head_rewrites_repeatably_and_refuses_links() {
+    let root = std::env::temp_dir().join(format!("eval-assemble-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (checkout, eval) = (root.join("agenthome"), root.join("eval"));
+    let (spec, source) = (arm_spec(), sources());
+    let inputs = [
+        (&spec["source"]["base"], &source.base),
+        (&spec["source"]["runner"], &source.runner),
+        (&spec["source"]["tiers"], &source.tiers),
+        (&spec["arms"]["tiered"]["roles"], &source.roles),
+    ];
+    for (path, value) in inputs {
+        let path = checkout.join(path.as_str().unwrap());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, pretty_json(value).unwrap()).unwrap();
+    }
+    git(&checkout, &["init", "-q"]);
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-qm", "sources"]);
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    std::fs::create_dir_all(&eval).unwrap();
+    std::fs::write(eval.join("arms.json"), ARM_BUNDLES).unwrap();
+    std::fs::write(eval.join("manifest.json"), MANIFEST).unwrap();
+
+    let error = assemble::run(&checkout, &eval, true).unwrap_err();
+    assert!(format!("{error:#}").contains("stale under"), "{error:#}");
+    assemble::run(&checkout, &eval, false).unwrap();
+    let manifest = std::fs::read(eval.join("manifest.json")).unwrap();
+    let written: Value = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(written["configuration"]["configRevision"], head.trim());
+    // A worktree-only edit changes nothing; a repeat run rewrites the same bytes.
+    std::fs::write(
+        checkout.join(spec["source"]["base"].as_str().unwrap()),
+        "{}",
+    )
+    .unwrap();
+    assemble::run(&checkout, &eval, true).unwrap();
+    assemble::run(&checkout, &eval, false).unwrap();
+    assert_eq!(std::fs::read(eval.join("manifest.json")).unwrap(), manifest);
+
+    let outside = root.join("outside");
+    std::fs::write(&outside, "keep").unwrap();
+    let bundle = eval.join("bundles/tiered/opencode.json");
+    std::fs::remove_file(&bundle).unwrap();
+    std::os::unix::fs::symlink(&outside, &bundle).unwrap();
+    let error = assemble::run(&checkout, &eval, false).unwrap_err();
+    assert!(format!("{error:#}").contains("symbolic link"), "{error:#}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The command's outputs are deterministic, fill only the assembled part of
+/// the configuration, and keep the manifest pending and valid.
+#[test]
+fn assembly_outputs_are_idempotent_and_pin_a_pending_configuration() {
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    let files = assemble::outputs(&arm_spec(), &manifest, &sources()).unwrap();
+    assert_eq!(
+        files,
+        assemble::outputs(&arm_spec(), &manifest, &sources()).unwrap()
+    );
+    let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.last(), Some(&"manifest.json"));
+    for arm in ARMS {
+        for file in ["opencode-runner.json", "opencode.json"] {
+            assert!(names.contains(&format!("bundles/{arm}/{file}").as_str()));
+        }
+    }
+    let written: Value = serde_json::from_slice(&files.last().unwrap().1).unwrap();
+    validate_manifest(&written).unwrap();
+    assert_eq!(written["status"], "pending");
+    let c = &written["configuration"];
+    assert_eq!(c["configRevision"], "a".repeat(40));
+    assert_eq!(c["harnessRevision"], Value::Null);
+    assert_eq!(c["environment"], Value::Null);
+    assert!(c["roleInterface"].as_str().unwrap().ends_with(&format!(
+        "/agenthome/blob/{}/roles/opencode/eval-tiered.json",
+        "a".repeat(40)
+    )));
+    assert_eq!(
+        c["costBasis"]["sha256"],
+        format!("{:x}", Sha256::digest(b"price table"))
+    );
+    assert!(c["arms"].as_object().unwrap().keys().eq(ARMS));
+    // Everything outside the configuration is untouched.
+    let mut rest = written.clone();
+    rest["configuration"] = manifest["configuration"].clone();
+    assert_eq!(rest, manifest);
+}
+
+#[test]
+fn assembly_rejects_invalid_sources_and_leaking_overrides() {
+    type Edit = fn(&mut Value, &mut assemble::Sources);
+    let cases: [(Edit, &str); 22] = [
+        (
+            |_, s| s.tiers["pools"]["praxis"]["luna"]["fallback"] = json!("sol"),
+            "fallback cycle",
+        ),
+        (
+            |_, s| s.tiers["pools"]["praxis"]["sol"]["model"] = json!("p/missing"),
+            "not in opencode.json",
+        ),
+        (
+            |_, s| s.tiers["pools"]["praxis"]["luna"]["model"] = json!(null),
+            "no model on fallback path",
+        ),
+        (
+            |a, _| a["arms"]["single-strong"]["tier"] = json!("luna"),
+            "distinct baselines",
+        ),
+        (
+            |a, _| a["arms"]["single-cheap"]["tier"] = json!("astra"),
+            "unknown tier",
+        ),
+        (
+            |a, _| {
+                a["arms"]["tiered"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("reviewer");
+            },
+            "reviewer",
+        ),
+        (
+            |_, s| s.tiers["roles"]["agent"]["explore"] = json!("sol"),
+            "roles.agent.explore disagrees",
+        ),
+        (
+            |_, s| s.runner["model"] = json!("p/spare"),
+            "roles.model disagrees",
+        ),
+        (
+            |_, s| {
+                s.base["provider"]["p"]["options"]["baseURL"] =
+                    json!("https://inference.example.com/v1")
+            },
+            "placeholder",
+        ),
+        (
+            |_, s| s.base["provider"]["p"]["options"]["apiKey"] = json!("not-a-placeholder"),
+            "placeholder",
+        ),
+        (
+            |_, s| {
+                s.base["provider"]["p"]["options"]["baseURL"] =
+                    json!("https://token@inference.invalid/v1")
+            },
+            "credential-free",
+        ),
+        (
+            |_, s| {
+                s.base["provider"]["p"]["options"]["baseURL"] =
+                    json!("http://inference.example.com\\x.invalid/v1")
+            },
+            "credential-free",
+        ),
+        (
+            |_, s| {
+                s.base["provider"]["p"]["options"]["headers"] = json!({"Authorization": "Bearer x"})
+            },
+            "headers may not enter",
+        ),
+        (
+            |_, s| s.base["provider"]["p"]["models"]["strong"]["headers"] = json!({}),
+            "headers may not enter",
+        ),
+        (
+            |_, s| s.runner["provider"] = json!({}),
+            "provider settings belong",
+        ),
+        (
+            |_, s| {
+                s.base["provider"]["p"]["models"]["strong"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("cost");
+            },
+            "model p/strong has no list price",
+        ),
+        (|_, s| s.base["agent"]["title"] = json!("x"), "agent title"),
+        (
+            |_, s| {
+                s.base.as_object_mut().unwrap().remove("small_model");
+                s.runner["small_model"] = json!(CHEAP);
+            },
+            "no top-level small_model",
+        ),
+        // The role file may only add role agents and the default agent.
+        (|_, s| s.roles["model"] = json!(CHEAP), "expected exactly"),
+        (
+            |_, s| s.roles["agent"]["build"] = json!({"model": STRONG, "prompt": "x"}),
+            "replace a baseline agent",
+        ),
+        (
+            |_, s| s.roles["agent"]["role-lead"]["model"] = json!("p/spare"),
+            "pool's tiers",
+        ),
+        (
+            |_, s| s.roles["default_agent"] = json!("build"),
+            "default_agent build is not a role agent",
+        ),
+    ];
+    for (edit, expected) in cases {
+        let (mut spec, mut source) = (arm_spec(), sources());
+        edit(&mut spec, &mut source);
+        let error = format!("{:#}", assemble::assemble(&spec, &source).unwrap_err());
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+    let error = assemble::parse_jsonc("{\"a\": 1 // inline\n}", "x").unwrap_err();
+    assert!(format!("{error:#}").contains("parse x"));
+    let parsed = assemble::parse_jsonc("{\n  // note\n  \"url\": \"http://a//b\"\n}", "x");
+    assert_eq!(parsed.unwrap(), json!({"url": "http://a//b"}));
+}
+
+/// The drift check `just check` runs: the checked-in bundles match the
+/// manifest's digests and models without the agenthome checkout.
+#[test]
+fn checked_in_bundles_match_the_manifest() {
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assemble::verify_bundles(&root, &manifest).unwrap();
+    let edits: [fn(&mut Value); 3] = [
+        |m| m["configuration"]["arms"]["tiered"]["sha256"] = json!("0".repeat(64)),
+        |m| {
+            m["configuration"]["arms"]["single-cheap"]["resolvedModels"] =
+                m["configuration"]["arms"]["single-strong"]["resolvedModels"].clone()
+        },
+        |m| m["configuration"]["arms"]["tiered"]["artifact"] = json!("eval/bundles/single-strong"),
+    ];
+    for (i, edit) in edits.iter().enumerate() {
+        let mut stale = manifest.clone();
+        edit(&mut stale);
+        assert!(assemble::verify_bundles(&root, &stale).is_err(), "edit {i}");
+    }
 }

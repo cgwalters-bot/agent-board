@@ -67,13 +67,35 @@ enum Command {
         /// JSON array of run records matching the manifest.
         runs: PathBuf,
     },
+    /// Assemble the three arm bundles from a clean agenthome checkout.
+    ///
+    /// Run from the repository root. Reads the files eval/arms.json names at
+    /// the checkout's HEAD, writes
+    /// eval/bundles/ARM/{opencode.json,opencode-runner.json} and fills the
+    /// manifest's configuration with their digests and resolved models;
+    /// harnessRevision and environment stay null. Offline: no inference,
+    /// install or dispatch (docs/eval.md#assembling-the-arm-bundles).
+    Assemble {
+        /// Clean agenthome checkout at the configuration revision to pin.
+        agenthome: PathBuf,
+        /// Compare instead of writing; exit 1 when any output is stale.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 pub fn run(args: &Eval, out: &mut impl Write) -> Result<()> {
-    let Command::Summarize { manifest, runs } = &args.command;
-    let (manifest, runs) = (read_json(manifest)?, read_json(runs)?);
-    let summary = summarize(&manifest, &runs).context("eval")?;
-    writeln!(out, "{}", pretty_json(&summary)?)?;
+    match &args.command {
+        Command::Summarize { manifest, runs } => {
+            let (manifest, runs) = (read_json(manifest)?, read_json(runs)?);
+            let summary = summarize(&manifest, &runs).context("eval")?;
+            writeln!(out, "{}", pretty_json(&summary)?)?;
+        }
+        Command::Assemble { agenthome, check } => {
+            assemble::run(agenthome, Path::new(assemble::EVAL_DIR), *check)
+                .context("eval assemble")?
+        }
+    }
     Ok(())
 }
 
@@ -349,10 +371,14 @@ pub fn validate_manifest(m: &Value) -> Result<()> {
     let status = m.get("status").and_then(Value::as_str);
     let pending = status == Some("pending");
     if pending {
-        ensure!(
-            text(m.get("pending")) && m.get("configuration") == Some(&Value::Null),
-            "pending sample needs a reason and null configuration"
-        );
+        ensure!(text(m.get("pending")), "pending sample needs a reason");
+        // Assembled bundles may be pinned before the runner probe records
+        // the harness and environment; anything present is still checked.
+        match m.get("configuration") {
+            Some(Value::Null) => {}
+            Some(c) => validate_configuration(c, false)?,
+            None => anyhow::bail!("pending sample needs a configuration or null"),
+        }
         if tasks.is_empty() {
             ensure!(
                 m.get("preflight") == Some(&Value::Null),
@@ -402,16 +428,21 @@ pub fn validate_manifest(m: &Value) -> Result<()> {
     if pending {
         return Ok(());
     }
-    let c = m
-        .get("configuration")
-        .filter(|c| c.is_object())
-        .context("pin configuration, harness, role interface and environment")?;
+    validate_configuration(m.get("configuration").unwrap_or(&Value::Null), true)
+}
+
+/// A frozen configuration pins everything; a pending one may leave the
+/// harness and environment null until the runner probe records them.
+fn validate_configuration(c: &Value, frozen: bool) -> Result<()> {
+    const PINS: &str = "pin configuration, harness, role interface and environment";
+    ensure!(c.is_object(), PINS);
+    let unpinned = |key: &str| !frozen && c.get(key) == Some(&Value::Null);
     ensure!(
         revision(c.get("configRevision"))
-            && revision(c.get("harnessRevision"))
+            && (revision(c.get("harnessRevision")) || unpinned("harnessRevision"))
             && text(c.get("roleInterface"))
-            && text(c.get("environment")),
-        "pin configuration, harness, role interface and environment"
+            && (text(c.get("environment")) || unpinned("environment")),
+        PINS
     );
     let basis = c.get("costBasis").and_then(Value::as_object);
     ensure!(
@@ -810,6 +841,8 @@ pub fn summarize<'a>(m: &'a Value, runs: &'a Value) -> Result<Summary<'a>> {
         decisions,
     })
 }
+
+mod assemble;
 
 #[cfg(test)]
 mod tests;

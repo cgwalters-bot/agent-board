@@ -136,7 +136,7 @@ enum Command {
     Dispatch(dispatch::FromPlan),
     /// Resolve deployment-owned pool settings (offline; no inference or writes).
     Pools(pools::Args),
-    /// Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md).
+    /// Summarize an offline role evaluation against its frozen manifest, or assemble its arm bundles from agenthome (offline; no inference or dispatch, and only assemble writes, under the evaluation directory; docs/eval.md).
     Eval(eval::Eval),
     /// The open pull requests of -R, of any author, and the implement runs in flight that share a path with a change, with their age and last activity and which drafts are stale, as the dispatch overlap check reads them (read-only; docs/job-plans.md#the-overlap-command).
     Overlap(overlap::Overlap),

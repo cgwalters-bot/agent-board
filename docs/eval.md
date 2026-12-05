@@ -99,8 +99,10 @@ allocation-evidence checker served that gate and is not carried here.
 `manifest.json` is deliberately **pending**, not an executable sample. It retains
 two historical tasks and check bundles whose sizing fits every ceiling under the
 input-plus-output token definition above, though not under the earlier total
-including cache reads; see [the report](../eval/report.md#historical-sizing). Resolved configuration and measured results
-remain pending; synthetic fixtures are not research evidence.
+including cache reads; see [the report](../eval/report.md#historical-sizing). Its
+configuration pins the [assembled bundles](#assembling-the-arm-bundles); the
+harness, environment and measured results remain pending; synthetic fixtures are
+not research evidence.
 `runs.json` is empty, and `summary.json` is its offline summary, not a measured
 comparison.
 
@@ -127,9 +129,11 @@ that those reads are refused. Without it, a passing check may measure retrieval
 of the solution rather than the task.
 
 Pending manifests may retain either no tasks and null preflight, or two or three
-fully pinned candidates with preflight. They require a nonempty pending reason,
-null configuration and empty runs in either case. Preparing candidates does not
-admit execution.
+fully pinned candidates with preflight. They require a nonempty pending reason
+and empty runs in either case. Their configuration is null or the
+[assembled](#assembling-the-arm-bundles) one, which may leave `harnessRevision`
+and `environment` null but is otherwise checked as a frozen one is. Preparing
+candidates or configuration does not admit execution.
 
 `preflight` holds `authorization` and `evidence` links: the operator's go-ahead
 naming the permitted repositories, harness, models and artifact destination, and
@@ -177,10 +181,59 @@ unavailable. Each run repeats that same cost-basis object. Keep the base config
 revision common; the per-arm bundle digest captures the intentional arm
 difference.
 
+### Assembling the arm bundles
+
+```text
+agent-board eval assemble [--check] AGENTHOME
+```
+
+Run from the repository root, it reads the files `eval/arms.json` names from
+an agenthome checkout's `HEAD` commit with `git show`, not from its worktree, so
+`configRevision`, that commit, names the bytes actually read. It writes
+`eval/bundles/ARM/opencode.json` and `opencode-runner.json` for each arm and fills
+the manifest's `configuration`, rewriting the manifest as `JSON.stringify(m, null, 2)`
+would. With `--check` it writes nothing and exits 1 naming any stale output.
+Either way it refuses a bundle directory holding any other file and an output
+path through a symbolic link; it writes the manifest last. It installs,
+dispatches and fetches nothing; the bundles are loaded by no runner until the
+probe in step 2 shows one does.
+
+Assembly follows agenthome's own `tests/check_config.py --eval-arm` resolver,
+which it matches key for key at the pinned revision, and adds the embedded
+`diff-reviewer`: the sol tier in `tiered`, as `arms.json`'s `reviewer` names, and
+the arm's tier in the baselines. Tiers resolve through the pool's fallbacks. It
+refuses input that would make a comparison mean something else: baselines that
+resolve to the same model, ordinary routing that disagrees with
+`prompt-tiers.json`, a role file that sets anything beyond `default_agent` and
+added role agents, replaces a baseline agent or names a model none of the pool's
+tiers resolves to. Because bundles are published, it also refuses provider,
+provider option and model settings outside an allowlist (so no provider
+headers), a provider `baseURL` other than a plain `.invalid` placeholder (no
+userinfo, query, fragment, escape or backslash), an `apiKey` other than `unused`,
+and provider settings in the runner profile. Every routed model needs input and
+output list prices in the catalogue.
+
+The manifest gets `configRevision`, `roleInterface` (the role file at that
+revision) and `costBasis`, which pins agenthome's `opencode.json` at that
+revision: its catalogue holds the pool's list prices in USD per million tokens
+and states how cache tokens are charged. Each arm's `artifact` is
+`eval/bundles/ARM`, its `sha256` is that of the bundle's `sha256sum` listing,
+reproducible with `(cd eval/bundles/ARM && sha256sum opencode-runner.json opencode.json) | sha256sum`,
+and its `resolvedModels` is the canonical (sorted, compact) JSON of
+`{agent: {NAME: MODEL}, model, small_model}`, read back from the bundle.
+`harnessRevision` and `environment` stay null for the probe to record.
+
+`just check` runs the drift check without the agenthome checkout: each checked-in
+bundle holds exactly its two files in written form, with the digest and models
+the manifest records and only placeholder provider settings. Rerun the command
+with `--check` against the pinned checkout to confirm the bundles still follow
+from it.
+
 For an authorized research run:
 
 1. Pin agenthome's configuration revision and the harness, assemble the three
-   bundles from the files `arms.json` names at that revision, and archive them and
+   bundles from the files `arms.json` names at that revision with
+   [the command above](#assembling-the-arm-bundles), and archive them and
    the resolved model maps. Configured IDs are not proof of provider model versions.
 2. Verify the actual runner's installation contract. agentic-job installs a
    source `opencode-runner.json` profile but not source `agents/*.md` bodies, so

@@ -16,9 +16,10 @@ scope and reproducibility, not comparison-arm outcomes. No arm ran.
 
 Both tasks have retained task text, immutable starts, check pins and observed
 fail/pass results in [manifest.json](manifest.json), and their historical sizing
-fits every ceiling under the protocol's token definition below. The manifest stays
-pending only until the configuration slice fills it; no new option, launcher or
-caller setting is added.
+fits every ceiling under the protocol's token definition below. The configuration
+now pins the [assembled arm bundles](../docs/eval.md#assembling-the-arm-bundles);
+the manifest stays pending until the runner probe records the harness and
+environment. No new option, launcher or caller setting is added.
 
 ## Historical sizing
 
@@ -143,11 +144,13 @@ then rerun after cleaning. Initial patch-count, missing-cache and compile-timeou
 attempts are not fail/pass evidence.
 
 Canonical manifest digest (JavaScript recursively sorted-key spelling):
-`4d0f27fca1966cc67dacb3a723f9eb9d5a3b8278aab9da13afcd238911edb00b`.
+`202f290b802ac59281ac9b97b55374fc82cb2a4914ea3625d9e9ba5ce7ea91ce`.
 The parity test pins it and checks the archived pending summary. This identifies
 preparation, not a frozen experiment. `runs.json` remains empty; the summary has
-no groups or decisions. Arm delivery, resolved models, environment, price basis
-and cache proof still belong to the configuration slice.
+no groups or decisions. The configuration pins agenthome's revision, the three
+bundles with their configured models and the list-price basis; arm delivery,
+observed provider versions, the harness, environment and cache proof still belong
+to the runner probe.
 
 ## Archived 2026-11-03 preflight
 

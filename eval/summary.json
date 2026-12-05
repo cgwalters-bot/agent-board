@@ -1,6 +1,6 @@
 {
   "status": "pending",
-  "reason": "Two historical tasks have pinned checks, observed fail/pass results and sizing within every ceiling, counting tokens as input plus output with cache reads recorded separately (docs/eval.md#admission). Arm configuration and runner role-delivery proof remain pending before freezing. No evaluation launched; see eval/report.md.",
+  "reason": "Two historical tasks have pinned checks, observed fail/pass results and sizing within every ceiling, counting tokens as input plus output with cache reads recorded separately (docs/eval.md#admission). Arm bundles are assembled and pinned in configuration; the harness, environment and runner role-delivery proof remain pending before freezing. No evaluation launched; see eval/report.md.",
   "groups": [],
   "decisions": []
 }

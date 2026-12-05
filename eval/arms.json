@@ -18,6 +18,7 @@
     },
     "tiered": {
       "roles": "roles/opencode/eval-tiered.json",
+      "reviewer": "sol",
       "assembly": "Resolve the base's model, small_model and agent models from the tiers file's roles; add the role agents and default_agent from roles to the runner, with the models that file sets, and set the embedded diff-reviewer to the sol tier's resolved model."
     }
   }

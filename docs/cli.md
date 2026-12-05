@@ -27,7 +27,7 @@ Commands:
 - [`request`](#agent-board-request): Prepare an operator-approved workflow dispatch (no network writes)
 - [`dispatch`](#agent-board-dispatch): Start the job an issue's newest accepted plan comment proposes, once (--dry-run prints the request)
 - [`pools`](#agent-board-pools): Resolve deployment-owned pool settings (offline; no inference or writes)
-- [`eval`](#agent-board-eval): Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md)
+- [`eval`](#agent-board-eval): Summarize an offline role evaluation against its frozen manifest, or assemble its arm bundles from agenthome (offline; no inference or dispatch, and only assemble writes, under the evaluation directory; docs/eval.md)
 - [`overlap`](#agent-board-overlap): The open pull requests of -R, of any author, and the implement runs in flight that share a path with a change, with their age and last activity and which drafts are stale, as the dispatch overlap check reads them (read-only; docs/job-plans.md#the-overlap-command)
 - [`epic`](#agent-board-epic): Check a coordinator's plan for an epic's sub-issues
 - [`review`](#agent-board-review): Send an operator-approved review draft as the bot
@@ -602,7 +602,7 @@ Options:
 
 ## agent-board eval
 
-Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md)
+Summarize an offline role evaluation against its frozen manifest, or assemble its arm bundles from agenthome (offline; no inference or dispatch, and only assemble writes, under the evaluation directory; docs/eval.md)
 
 ```text
 agent-board eval [OPTIONS] <COMMAND>
@@ -611,6 +611,7 @@ agent-board eval [OPTIONS] <COMMAND>
 Commands:
 
 - [`summarize`](#agent-board-eval-summarize): Summarize offline evaluation runs against their frozen manifest
+- [`assemble`](#agent-board-eval-assemble): Assemble the three arm bundles from a clean agenthome checkout
 
 ## agent-board eval summarize
 
@@ -626,6 +627,24 @@ Arguments:
 
 - `<MANIFEST>`: Pending or frozen evaluation manifest (eval/manifest.json)
 - `<RUNS>`: JSON array of run records matching the manifest
+
+## agent-board eval assemble
+
+Assemble the three arm bundles from a clean agenthome checkout.
+
+Run from the repository root. Reads the files eval/arms.json names at the checkout's HEAD, writes eval/bundles/ARM/{opencode.json,opencode-runner.json} and fills the manifest's configuration with their digests and resolved models; harnessRevision and environment stay null. Offline: no inference, install or dispatch (docs/eval.md#assembling-the-arm-bundles).
+
+```text
+agent-board eval assemble [OPTIONS] <AGENTHOME>
+```
+
+Arguments:
+
+- `<AGENTHOME>`: Clean agenthome checkout at the configuration revision to pin
+
+Options:
+
+- `--check`: Compare instead of writing; exit 1 when any output is stale
 
 ## agent-board overlap
 

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "build",
+  "agent": {
+    "build": {
+      "prompt": "You are the primary runner worker. Implement the task directly and run the checks permitted by the task brief. Do not use the interactive architect/implementation/review chain. You may use explore for read-only investigation. When a skill the task names defines a review procedure, follow it, including the subagents it names; otherwise you may use at most one optional general subagent for a read-only review. You own implementation, fixes, testing and the final report.",
+      "model": "praxis/gpt-6-luna"
+    },
+    "general": {
+      "description": "Optional read-only runner reviewer; may execute checks allowed by the task brief.",
+      "mode": "subagent",
+      "model": "praxis/gpt-6-luna",
+      "prompt": "Review the primary worker's changes without editing source or delegating further. You may execute tests and checks permitted by the task brief, including generating their normal test/build artifacts. Report findings and actual verification results to the primary worker; leave all fixes to it.",
+      "permission": {
+        "edit": "deny",
+        "bash": "allow",
+        "task": "deny"
+      }
+    },
+    "explore": {
+      "description": "Fast read-only runner codebase exploration.",
+      "mode": "subagent",
+      "model": "praxis/gpt-6-luna",
+      "prompt": "Investigate read-only. You may run shell commands to read and search (ast-outline, ast-grep, rg and the like), but NEVER modify files, the git state or anything else, and do not delegate.",
+      "permission": {
+        "edit": "deny",
+        "bash": "allow",
+        "task": "deny"
+      }
+    },
+    "fast": {
+      "disable": true,
+      "model": "praxis/gpt-6-luna"
+    },
+    "architect": {
+      "disable": true,
+      "model": "praxis/gpt-6-luna"
+    },
+    "compaction": {
+      "model": "praxis/gpt-6-luna"
+    },
+    "diff-reviewer": {
+      "model": "praxis/gpt-6-luna"
+    },
+    "plan": {
+      "model": "praxis/gpt-6-luna"
+    },
+    "summary": {
+      "model": "praxis/gpt-6-luna"
+    },
+    "title": {
+      "model": "praxis/gpt-6-luna"
+    }
+  },
+  "model": "praxis/gpt-6-luna",
+  "small_model": "praxis/gpt-6-luna"
+}
