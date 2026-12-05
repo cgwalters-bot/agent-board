@@ -352,6 +352,17 @@ No new control or publication authority is added; publication remains off by
 default. This prevents unapproved drafts consuming the budget before approved
 work, without weakening the current-head authorization boundary.
 
+Promotion need not prove which diff a reviewer saw
+([operator direction](https://github.com/cgwalters-forge/tracker/pull/1811#issuecomment-7065820981)).
+A current-head operator approval means the PR looks sane to send upstream as a
+draft. It does not attest that the published commits match the review diff
+GitHub rendered, byte-for-byte or commit-for-commit; GitHub binds a review to
+a head, not to the base the diff was shown against. The bounded fork-base
+comparison and base-movement holds in the candidate read gates below keep the
+published range close to the reviewed one without proving they are equal. The
+current-head authorization, destination and policy gates, write caps and
+draft-only publication below are unchanged by this.
+
 * **Permission.** An exact operator-authored `/promote` or
   `/promote --human-text` conversation command after the observed push
   establishing the current head is a trigger. This preview accepts only a
@@ -395,11 +406,11 @@ work, without weakening the current-head authorization boundary.
   head is already promoted; different, closed or merged holds); upstream-base
   comparison (zero ahead holds); the PR's own commits, those on the head that
   its fork base does not reach, read once from a fork comparison at the base
-  tip set and selected before the head was first pushed, so every review of
-  that head showed this range. A later retarget or tip move holds until a new
-  head is pushed and approved: a review submitted after the move may still
-  come from a diff loaded before it. The upstream comparison may omit a prefix it already reaches;
-  revalidation selects the remaining suffix from the original fork range.
+  tip set and selected before the head was first pushed. That bounds the
+  range; it is not proof that a given review showed it. A later retarget or tip
+  move holds until a new head is pushed and approved: a review submitted after
+  the move may still come from a diff loaded before it. The upstream
+  comparison may omit a prefix it already reaches; revalidation selects the remaining suffix from the original fork range.
   A head that is behind, or carries the fork's own commits, is
   reported ready after a publication rebase when its own commits form a linear
   bot- or operator-authored chain; only `--apply` finds and holds a conflict,
