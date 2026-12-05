@@ -2945,6 +2945,353 @@ fn accepted_implementation_after_research(status: &str, starts: bool) {
     }
 }
 
+/// An accepted implement plan, then another implement run's pull request for
+/// its issue, then the pass: with `replanIndependentPr`, re-planned rather
+/// than started a second time, but only for a trusted, open pull request in
+/// the work repository that opened after the plan last changed.
+#[test]
+fn independent_implement_pull_after_the_plan_asks_a_replan() {
+    // The plan comment is written at 2026-10-23T00:00:00Z.
+    const AFTER: &str = "2026-10-23T00:09:33Z";
+    const BEFORE: &str = "2026-10-22T23:00:00Z";
+    for (case, on, (author, state, repo, created), replans) in [
+        (
+            "independent",
+            true,
+            ("cgwalters-bot", "OPEN", "tracker", AFTER),
+            true,
+        ),
+        (
+            "operator",
+            true,
+            ("cgwalters", "OPEN", "tracker", AFTER),
+            true,
+        ),
+        (
+            "off",
+            false,
+            ("cgwalters-bot", "OPEN", "tracker", AFTER),
+            false,
+        ),
+        (
+            "before the plan",
+            true,
+            ("cgwalters-bot", "OPEN", "tracker", BEFORE),
+            false,
+        ),
+        (
+            "visitor",
+            true,
+            ("someone-else", "OPEN", "tracker", AFTER),
+            false,
+        ),
+        (
+            "closed",
+            true,
+            ("cgwalters-bot", "CLOSED", "tracker", AFTER),
+            false,
+        ),
+        (
+            "merged",
+            true,
+            ("cgwalters-bot", "MERGED", "tracker", AFTER),
+            false,
+        ),
+        (
+            "elsewhere",
+            true,
+            ("cgwalters-bot", "OPEN", "agent-board", AFTER),
+            false,
+        ),
+        // The plan last changed after the pull request opened.
+        (
+            "plan edited after",
+            true,
+            ("cgwalters-bot", "OPEN", "tracker", AFTER),
+            false,
+        ),
+        // A visitor's comment on the bot's pull request mentions the issue.
+        (
+            "visitor's mention",
+            true,
+            ("cgwalters-bot", "OPEN", "tracker", AFTER),
+            false,
+        ),
+        // A plan naming members keeps its hold.
+        (
+            "members",
+            true,
+            ("cgwalters-bot", "OPEN", "tracker", AFTER),
+            false,
+        ),
+    ] {
+        let mut forge = Forge::new(None, false);
+        only(&mut forge.replay, &["cgwalters-forge/tracker#446"]);
+        job_plan(&mut forge.replay, ("implement", 446), "cgwalters-bot", None);
+        if case == "plan edited after" {
+            let comments = &mut answer(&mut forge.replay, r#""name":"tracker","number":446"#)["data"]
+                ["repository"]["issue"]["comments"]["nodes"];
+            let plan = comments.as_array_mut().unwrap().last_mut().unwrap();
+            plan["lastEditedAt"] = "2026-10-23T01:00:00Z".into();
+            plan["editor"] = json!({"login": "cgwalters-bot"});
+        }
+        if case == "members" {
+            let comments = &mut answer(&mut forge.replay, r#""name":"tracker","number":446"#)["data"]
+                ["repository"]["issue"]["comments"]["nodes"];
+            let plan = comments.as_array_mut().unwrap().last_mut().unwrap();
+            let body = text(plan, "/body").replace(
+                r#""kind":"implement""#,
+                r#""members":[{"issue":447}],"kind":"implement""#,
+            );
+            plan["body"] = body.into();
+        }
+        unpathed(&mut forge.replay);
+        let mut events = json!([implement_reference((author, state, repo, created))]);
+        if case == "visitor's mention" {
+            events[0]["actor"] = json!({"login": "visitor"});
+        }
+        recent_links(&mut forge.replay, None, events, None);
+        let report = preview(&config(json!({"replanIndependentPr": on})), &forge.replay);
+        assert_eq!(report.failures, 0, "{case}: {:?}", report.lines);
+        let started = |kind: &str| {
+            (report.lines.iter())
+                .any(|l| l.starts_with(&format!("start {kind} cgwalters-forge/tracker#446 ")))
+        };
+        assert_eq!(started("triage"), replans, "{case}: {:?}", report.lines);
+        if case == "members" {
+            assert!(
+                (report.lines.iter()).any(|l| l.starts_with("hold cgwalters-forge/tracker#446: ")
+                    && l.contains(plan::MEMBERS_UNSUPPORTED)),
+                "{case}: {:?}",
+                report.lines
+            );
+            continue;
+        }
+        assert_eq!(started("implement"), !replans, "{case}: {:?}", report.lines);
+    }
+}
+
+/// An applied re-plan posts its triage request and dispatches it once; the
+/// next pass reads the triage's plan as the newest and starts nothing again.
+#[test]
+fn independent_replan_is_applied_once() {
+    let mut forge = Forge::new(None, false);
+    only(&mut forge.replay, &["cgwalters-forge/tracker#446"]);
+    job_plan(&mut forge.replay, ("implement", 446), "cgwalters-bot", None);
+    unpathed(&mut forge.replay);
+    let pull = ("cgwalters-bot", "OPEN", "tracker", "2026-10-23T00:09:33Z");
+    recent_links(
+        &mut forge.replay,
+        None,
+        json!([implement_reference(pull)]),
+        None,
+    );
+    let cfg = config(json!({"replanIndependentPr": true}));
+    let first = apply(&forge, &cfg);
+    assert_eq!(first.failures, 0, "{:?}", first.lines);
+    assert!(
+        (first.lines.iter()).any(|l| l.starts_with("start triage cgwalters-forge/tracker#446 ")),
+        "{:?}",
+        first.lines
+    );
+    assert_eq!(forge.dispatches(), ["cgwalters-forge/tracker#446"]);
+    let comments = forge.comments_on("cgwalters-forge/tracker", 446);
+    assert!(
+        comments[0].contains("\"kind\": \"triage\"")
+            && comments[0].contains("https://github.com/cgwalters-forge/tracker/pull/999"),
+        "{comments:#?}"
+    );
+    let second = apply(&forge, &cfg);
+    assert_eq!(second.failures, 0, "{:?}", second.lines);
+    assert!(
+        !(second.lines.iter()).any(|l| l.starts_with("start ") && l.contains("tracker#446")),
+        "{:?}",
+        second.lines
+    );
+    assert_eq!(forge.dispatches(), ["cgwalters-forge/tracker#446"]);
+    assert_eq!(
+        forge.comments_on("cgwalters-forge/tracker", 446).len(),
+        comments.len(),
+        "{:?}",
+        second.lines
+    );
+}
+
+/// Answers [`active::RECENT_LINKS`] for tracker#446's page before `cursor`
+/// with `events`, and an `older` page's cursor where there is one.
+fn recent_links(replay: &mut Replay, cursor: Option<&str>, events: Value, older: Option<&str>) {
+    let variables =
+        json!({"owner": "cgwalters-forge", "name": "tracker", "number": 446, "cursor": cursor});
+    replay.requests.push(
+        json!({"request": graphql_key(active::RECENT_LINKS, &variables),
+        "answer": {"data": {"repository": {"issue": {"timelineItems": {"nodes": events,
+            "pageInfo": {"hasPreviousPage": older.is_some(), "startCursor": older}}}}}}}),
+    );
+}
+
+/// A cross-reference `author` made when their implement pull request 999, in
+/// `state` and cgwalters-forge/`repo`, was `created`.
+fn implement_reference((author, state, repo, created): (&str, &str, &str, &str)) -> Value {
+    json!({"createdAt": created, "actor": {"login": author}, "source": {"number": 999, "state": state,
+        "headRefName": format!("{IMPLEMENT_BRANCH_PREFIX}42779547855"),
+        "createdAt": created, "author": {"login": author},
+        "repository": {"nameWithOwner": format!("cgwalters-forge/{repo}")}}})
+}
+
+#[test]
+fn independent_implement_pull_holds_without_triage() {
+    const SAID: &str =
+        "hold cgwalters-forge/tracker#446: another implement run's pull request for it, ";
+    const WRITTEN: &str = ", opened after plan 9@2026-10-23T00:00:00Z was written; ";
+    let tracker = "https://github.com/cgwalters-forge/tracker/pull/999";
+    for (case, (triage, writer, repo), expected) in [
+        (
+            "triage off",
+            (false, "cgwalters-bot", "tracker"),
+            format!("{SAID}{tracker}{WRITTEN}triage is off"),
+        ),
+        // The operator's word is not replaced by a triage's plan.
+        (
+            "operator's plan",
+            (true, "cgwalters", "tracker"),
+            format!("{SAID}{tracker}{WRITTEN}a person re-plans a plan the bot did not write"),
+        ),
+        // A target repository's pull request may be private, and the issue's
+        // repository need not be one the pass writes in: not checked.
+        (
+            "target repository",
+            (false, "cgwalters-bot", "agent-board"),
+            String::new(),
+        ),
+    ] {
+        let mut forge = Forge::new(None, false);
+        only(&mut forge.replay, &["cgwalters-forge/tracker#446"]);
+        job_plan(&mut forge.replay, ("implement", 446), writer, None);
+        if repo != "tracker" {
+            let comments = &mut answer(&mut forge.replay, r#""name":"tracker","number":446"#)["data"]
+                ["repository"]["issue"]["comments"]["nodes"];
+            let plan = comments.as_array_mut().unwrap().last_mut().unwrap();
+            let body = text(plan, "/body").replace(
+                r#""kind":"#,
+                &format!(r#""target_repo":"cgwalters-forge/{repo}","kind":"#),
+            );
+            plan["body"] = body.into();
+        }
+        unpathed(&mut forge.replay);
+        let pull = ("cgwalters-bot", "OPEN", repo, "2026-10-23T00:09:33Z");
+        recent_links(
+            &mut forge.replay,
+            None,
+            json!([implement_reference(pull)]),
+            None,
+        );
+        let cfg = config(json!({"replanIndependentPr": true, "triage": triage}));
+        let report = preview(&cfg, &forge.replay);
+        if expected.is_empty() {
+            assert!(
+                !(report.lines.iter()).any(|l| l.contains("another implement run's pull request")),
+                "{case}: {:?}",
+                report.lines
+            );
+            continue;
+        }
+        assert!(
+            report.lines.iter().any(|l| l.starts_with(&expected)),
+            "{case}: {:?}",
+            report.lines
+        );
+        assert!(
+            !report
+                .lines
+                .iter()
+                .any(|l| (l.starts_with("start ") && l.contains("tracker#446"))
+                    || l.contains("agent-board/pull/999")),
+            "{case}: {:?}",
+            report.lines
+        );
+    }
+}
+
+/// The read of an issue's references stops at its plan, and a listing longer
+/// than the bound, which anyone may add to, starts the plan rather than
+/// holding it.
+#[test]
+fn independent_implement_pull_reads_back_to_the_plan() {
+    let visitor = |at| implement_reference(("visitor", "OPEN", "tracker", at));
+    for case in ["older pages unread", "overlong"] {
+        let mut forge = Forge::new(None, false);
+        only(&mut forge.replay, &["cgwalters-forge/tracker#446"]);
+        job_plan(&mut forge.replay, ("implement", 446), "cgwalters-bot", None);
+        unpathed(&mut forge.replay);
+        if case == "older pages unread" {
+            // Only a page older than this one could hold an earlier reference.
+            let events = json!([
+                visitor("2026-10-22T23:00:00Z"),
+                visitor("2026-10-23T00:09:33Z")
+            ]);
+            recent_links(&mut forge.replay, None, events, Some("1"));
+        } else {
+            let cursors = [None, Some("1"), Some("2")];
+            for (page, cursor) in cursors.into_iter().enumerate() {
+                let events = json!([visitor("2026-10-23T00:09:33Z")]);
+                let older = (page + 1).to_string();
+                recent_links(&mut forge.replay, cursor, events, Some(&older));
+            }
+        }
+        let cfg = config(json!({"replanIndependentPr": true}));
+        let report = preview(&cfg, &forge.replay);
+        assert_eq!(report.failures, 0, "{case}: {:?}", report.lines);
+        assert!(
+            (report.lines.iter())
+                .any(|l| l.starts_with("start implement cgwalters-forge/tracker#446 ")),
+            "{case}: {:?}",
+            report.lines
+        );
+    }
+}
+
+/// A plan the operator posts while the pass prepares the re-plan is not
+/// superseded by it.
+#[test]
+fn independent_replan_yields_to_a_plan_posted_before_it() {
+    let mut forge = Forge::new(None, false);
+    only(&mut forge.replay, &["cgwalters-forge/tracker#446"]);
+    job_plan(&mut forge.replay, ("implement", 446), "cgwalters-bot", None);
+    unpathed(&mut forge.replay);
+    let pull = ("cgwalters-bot", "OPEN", "tracker", "2026-10-23T00:09:33Z");
+    recent_links(
+        &mut forge.replay,
+        None,
+        json!([implement_reference(pull)]),
+        None,
+    );
+    let inspected = Cell::new(false);
+    forge.racing = Some(Box::new(move |query, data| {
+        if query == active::RECENT_LINKS {
+            inspected.set(true);
+        }
+        if query == plan::COMMENTS_QUERY && inspected.get() {
+            let nodes = &mut data["repository"]["issue"]["comments"]["nodes"];
+            nodes.as_array_mut().unwrap().push(json!({
+                "url": "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-10",
+                "body": format!("```{PLAN_FENCE}\n{{}}\n```"),
+                "createdAt": "2026-10-23T01:00:00Z", "lastEditedAt": null,
+                "author": {"login": "cgwalters"}, "editor": null,
+            }));
+        }
+    }));
+    let report = apply(&forge, &config(json!({"replanIndependentPr": true})));
+    assert_eq!(report.failures, 0, "{:?}", report.lines);
+    assert!(
+        report.lines.iter().any(|l| l
+            == "skip cgwalters-forge/tracker#446: the plan changed before replacement; the next pass reads it again"),
+        "{:?}",
+        report.lines
+    );
+    assert!(forge.dispatches().is_empty());
+    assert!(forge.comments_on("cgwalters-forge/tracker", 446).is_empty());
+}
+
 /// tracker#468's implement run's head branch with one merged pull request
 /// by `author` saying `body`, merged into `base`.
 fn merged(replay: &mut Replay, author: &str, body: &str, base: &str) {
@@ -19754,13 +20101,18 @@ fn publication_memo_preserves_legacy_hold_scope() {
 }
 
 #[test]
-fn enabling_operator_intake_first_changes_hold_scope() {
+fn enabling_post_v1_options_changes_hold_scope() {
     let off = upstream_config("ostreedev/ostree", false);
     let on = upstream_config("ostreedev/ostree", true);
-    assert_ne!(
-        hold_scope(&off, "response-scope"),
-        hold_scope(&on, "response-scope")
-    );
+    let mut replan = upstream_config("ostreedev/ostree", false);
+    replan.replan_independent_pr = true;
+    for (option, on) in [("operatorIntakeFirst", on), ("replanIndependentPr", replan)] {
+        assert_ne!(
+            hold_scope(&off, "response-scope"),
+            hold_scope(&on, "response-scope"),
+            "{option}"
+        );
+    }
 }
 
 #[test]

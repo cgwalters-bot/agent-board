@@ -245,6 +245,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "pr.baseFailures",
             "pr.recoverAutoMergeQueue",
             "promote.retryTransport",
+            "replanIndependentPr",
         ] {
             off.display_only.classify(source, name.to_owned(), Bool);
         }
@@ -270,6 +271,7 @@ mod tests {
         assert!(github.unconfigured.contains("reuseGraphqlItems"));
         assert!(github.unconfigured.contains("pr.agentRecovery"));
         assert!(github.unconfigured.contains("pr.reviewTurn"));
+        assert!(!github.unconfigured.contains("replanIndependentPr"));
         let configured = classify(&json!({"pr": {"reviewTurn": {}}})).unwrap().legacy;
         assert!(!configured.unconfigured.contains("pr.reviewTurn"));
         assert!(!configured.disabled.contains("pr.reviewTurn"));
