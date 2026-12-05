@@ -194,8 +194,13 @@ A pass captures one clock and performs these stages in order:
     the pass's request/time budget and reserve. Unfinished known candidates print
     `promote: N candidate(s) not
     evaluated (budget)`. If even discovery cannot finish, its incomplete fork
-    is named instead of claiming a candidate count. Read failures print
-    `promote error:` and count as pass failures. The summary adds
+     is named instead of claiming a candidate count. Read failures print
+     `promote error:` and count as pass failures. With `promote.retryTransport`,
+     a candidate read that loses its connection or times out is retried after
+     1 and 2 seconds, only while the pass's existing bounds allow. If it still
+     fails with a transient transport error, `promote skipped` names the PR,
+     the view is marked incomplete, and evaluation continues without counting
+     a pass failure. Discovery and non-transient errors are unchanged. The summary adds
     `, promote held N (publication prep P, refused R), oldest OWNER/REPO#N
     approved 3d04h ago` for holds whose draft approval the view verified.
     Prep covers rebase, DCO rewrite or unverified staging after the preview's

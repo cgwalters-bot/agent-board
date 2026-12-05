@@ -97,7 +97,11 @@ impl GateFailure {
     }
 }
 
-type Policies = BTreeMap<String, std::result::Result<policy::Permitted, GateFailure>>;
+#[derive(Default)]
+struct Policies {
+    observed: BTreeMap<String, std::result::Result<policy::Permitted, GateFailure>>,
+    defer_transport: bool,
+}
 
 fn read_failure(error: anyhow::Error) -> anyhow::Error {
     if error.is::<crate::github::RateLimited>() || pass::budget_spent(&error) {
@@ -181,14 +185,25 @@ fn assess(
     }
     authorized_promotion_body(client, config, repo, pull, &target.upstream, command)?;
     let key = target.upstream.to_ascii_lowercase();
-    if !policies.contains_key(&key) {
+    if !policies.observed.contains_key(&key) {
         let permission = match policy::gate(client, config, &target.upstream) {
             Err(error) if pass::budget_spent(&error) => return Err(error),
+            // A deferred candidate is not a policy verdict for the next PR.
+            Err(error)
+                if error.is::<crate::github::TransientTransport>() && policies.defer_transport =>
+            {
+                return Err(error);
+            }
             result => result,
         };
-        policies.insert(key.clone(), permission.map_err(GateFailure::policy));
+        policies
+            .observed
+            .insert(key.clone(), permission.map_err(GateFailure::policy));
     }
-    let policy = policies.get(&key).context("promotion policy observation")?;
+    let policy = policies
+        .observed
+        .get(&key)
+        .context("promotion policy observation")?;
     let verdict = match policy {
         Ok(policy::Permitted::BotOk) => Ok("bot-ok"),
         Ok(policy::Permitted::HumanText) => {
@@ -454,7 +469,7 @@ pub fn preview<C: Rest + Transport>(
     );
     pass::promotion_reads(client, config, |client, lines| {
         // Each upstream's policy is read at most once per run.
-        let mut policies = BTreeMap::new();
+        let mut policies = Policies::default();
         for (repo, target) in &targets(client, config)? {
             validate_repository(repo)?;
             validate_repository(&target.upstream)?;
