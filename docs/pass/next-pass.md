@@ -7,7 +7,9 @@ applying pass start the next: `agent-board pass next`, in a job after the
 pass, with the run's own `GITHUB_REPOSITORY` and `GITHUB_RUN_ID` and a
 `GH_TOKEN` that has `actions: write` on that repository. Every name and
 interval comes from its flags ([CLI](../cli.md#agent-board-pass-next)); none
-has a default. In order, it:
+has a default. Before waiting or dispatching, it checks that the run's own
+metadata matches `--branch` and `--workflow`. It resolves a workflow filename
+to its numeric ID with a workflow lookup. Then, in order, it:
 
 1. Waits until `--wait-minutes` after this run started, never longer than
    `--wait-minutes` from now.
@@ -29,8 +31,11 @@ has a default. In order, it:
    requested or in progress: that run continues the chain, so two chains a
    few minutes apart become one. A run applies when it is a `schedule` run, or
    a `workflow_dispatch` run titled `--apply-title`; newer means created later,
-   or in the same second with a higher ID. The listing, its newest 200 runs,
-   must reach back to this run, else a newer one may be unseen and it fails.
+   or in the same second with a higher ID. The direct lookup gives this run's
+   ID and creation time; this run need not appear in the listing. It lists
+   runs created at or after that time, up to two pages of 100. It does not
+   dispatch if the listing exceeds that bound, reports inconsistent totals,
+   or does not account for the reported total with distinct runs.
    A dispatch that failed may still have started a run, so it lists the runs
    again before each of ten tries; that narrows, but cannot rule out, a
    second chain, as can a run arriving between the listing and the dispatch.
@@ -44,7 +49,7 @@ Each other GitHub call gets four tries, 2, 4 and 8 seconds apart, and each reque
 at most 30 seconds, so one server error does not end the chain; it waits out
 no rate limit beyond those tries, and `--wait-minutes` is at most six hours,
 a hosted job's limit, so the caller's job timeout bounds it. It fails when
-it cannot read this run's start, or cannot start the pass in its ten tries. `--dry-run` reads as above but waits for and starts nothing,
+it cannot read this run's metadata, or cannot start the pass in its ten tries. `--dry-run` reads as above but waits for and starts nothing,
 printing what it would wait and start. Only the caller's job conditions
 decide that a pass applied and the chain should go on; cancelling the waiting
 job ends the chain. Dry-run skips retry waits too, even on failed reads, and

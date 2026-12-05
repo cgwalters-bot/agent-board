@@ -3,7 +3,9 @@ use std::cell::{Cell, RefCell};
 
 const REPO: &str = "example/board";
 const ME: u64 = 100;
+const PASS_WORKFLOW_ID: u64 = 42;
 const T0: &str = "2026-10-29T23:20:00Z";
+const STARTED: &str = "2026-10-29T23:21:00Z";
 const LATER: &str = "2026-10-29T23:25:00Z";
 const EARLIER: &str = "2026-10-29T23:15:00Z";
 const APPLY_TITLE: &str = "pass (apply)";
@@ -169,6 +171,15 @@ fn newer_run_selection() {
             None,
         ),
         (
+            "unordered candidates use creation time then id",
+            vec![
+                run(120, T0, applying("queued")),
+                run(108, LATER, applying("queued")),
+                run(109, LATER, applying("queued")),
+            ],
+            Some(109),
+        ),
+        (
             "newer preview",
             vec![other(json!({"event": "workflow_dispatch"})), me()],
             None,
@@ -186,22 +197,22 @@ fn newer_run_selection() {
     ];
     statuses.extend(cases.map(|(n, r, w)| (n.to_string(), r, w)));
     for (name, runs, want) in statuses {
-        assert_eq!(newer_run(&runs, &settings()).unwrap(), want, "{name}");
+        assert_eq!(
+            newer_run(&runs, (at(T0), ME), &settings()).unwrap(),
+            want,
+            "{name}"
+        );
     }
-    let beyond = [run(105, LATER, json!({"status": "completed"}))];
-    let error = newer_run(&beyond, &settings()).unwrap_err();
-    assert!(
-        format!("{error:#}").contains("run 100 is not among"),
-        "{error:#}"
-    );
 }
 
 /// GitHub and the clock together, logging each call and sleep in order.
 struct Fake {
     now: Cell<OffsetDateTime>,
-    started: String,
+    current: Value,
     /// The pass workflow's runs, newest first, served a page at a time.
     runs: Vec<Value>,
+    /// Explicit responses for inconsistent pass listings.
+    pass_pages: Option<Vec<Value>>,
     /// The runs listed once a dispatch was tried, as if it started one.
     successor: Option<Vec<Value>>,
     supervisor_runs: Vec<Value>,
@@ -217,8 +228,12 @@ impl Fake {
     fn new(runs: Vec<Value>) -> Self {
         Self {
             now: Cell::new(at(T0) + time::Duration::minutes(1)),
-            started: T0.into(),
+            current: json!({
+                "id": ME, "created_at": T0, "run_started_at": STARTED,
+                "head_branch": "main", "workflow_id": PASS_WORKFLOW_ID,
+            }),
             runs,
+            pass_pages: None,
             successor: None,
             // Due, so every chain case wakes it too.
             supervisor_runs: Vec::new(),
@@ -245,12 +260,12 @@ impl Fake {
 
     fn page(runs: &[Value], url: &str) -> Value {
         let page: usize = url.rsplit_once("&page=").unwrap().1.parse().unwrap();
-        let runs: Vec<_> = runs
+        let listed: Vec<_> = runs
             .iter()
             .skip((page - 1) * RUN_PAGE)
             .take(RUN_PAGE)
             .collect();
-        json!({ "workflow_runs": runs })
+        json!({ "total_count": runs.len(), "workflow_runs": listed })
     }
 }
 
@@ -270,11 +285,25 @@ impl Rest for Fake {
                 if self.call("lookup") {
                     bail!("GitHub transport failed");
                 }
-                Ok((200, json!({ "run_started_at": self.started })))
+                Ok((200, self.current.clone()))
             }
-            "GET" if workflow("pass.yml", "runs?branch=main&") => {
+            "GET" if path == "workflows/pass.yml" => Ok((200, json!({"id": PASS_WORKFLOW_ID}))),
+            "GET"
+                if workflow("pass.yml", "runs?branch=main&")
+                    || workflow(&PASS_WORKFLOW_ID.to_string(), "runs?branch=main&") =>
+            {
+                let query = path.split_once('?').unwrap().1;
+                assert!(
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .any(|(key, value)| { key == "created" && value == format!(">={T0}") }),
+                    "{url}"
+                );
                 if self.call("list") {
                     return Ok((502, json!({})));
+                }
+                if let Some(pages) = &self.pass_pages {
+                    let page: usize = path.rsplit_once("&page=").unwrap().1.parse().unwrap();
+                    return Ok((200, pages[page - 1].clone()));
                 }
                 let dispatched = self.calls.borrow().contains_key("dispatch");
                 let runs = match &self.successor {
@@ -297,15 +326,16 @@ impl Rest for Fake {
             }
             "POST"
                 if workflow("pass.yml", "dispatches")
+                    || workflow(&PASS_WORKFLOW_ID.to_string(), "dispatches")
                     || workflow("supervisor.yml", "dispatches")
                     || workflow("train.yml", "dispatches") =>
             {
-                let kind = if path.contains("pass.yml") {
-                    "dispatch"
-                } else if path.contains("train.yml") {
+                let kind = if workflow("train.yml", "dispatches") {
                     "train wake"
-                } else {
+                } else if workflow("supervisor.yml", "dispatches") {
                     "wake"
+                } else {
+                    "dispatch"
                 };
                 self.bodies.borrow_mut().push((kind.into(), body.clone()));
                 if self.call(kind) {
@@ -363,6 +393,20 @@ fn chain() {
     let cases: Vec<ChainCase> = vec![
         ("lone chain", vec![me()], Want::Dispatch, fails(&[]), None),
         (
+            "current run omitted; no newer owner",
+            vec![later(applying("completed"))],
+            Want::Dispatch,
+            fails(&[]),
+            None,
+        ),
+        (
+            "current run omitted; newer owner",
+            vec![run(ME + 1, T0, applying("queued"))],
+            Want::Skip,
+            fails(&[]),
+            None,
+        ),
+        (
             "offset duplicate chain",
             vec![later(applying("in_progress")), me()],
             Want::Skip,
@@ -384,7 +428,16 @@ fn chain() {
             None,
         ),
         (
-            "this run beyond the list",
+            "current run omitted; newer owner on the second page",
+            page_of(RUN_PAGE as u64)
+                .chain([run(ME + 1, T0, applying("queued"))])
+                .collect(),
+            Want::Skip,
+            fails(&[]),
+            None,
+        ),
+        (
+            "more candidates than the page bound",
             page_of((RUN_PAGE * RUN_PAGES) as u64)
                 .chain([me()])
                 .collect(),
@@ -487,8 +540,11 @@ fn chain() {
             (Ok(()), false) => Want::Skip,
         };
         assert_eq!(got, want, "{detail}");
+        if want == Want::Skip && fake.successor.is_none() {
+            assert_eq!(fake.count("dispatch"), 0, "{detail}");
+        }
         let log = fake.log.borrow();
-        // The lookup's tries, then the wait, from one minute past the start.
+        // The lookup's tries, then the wait, from the start, not creation.
         let lookups = (failed("lookup") + 1).min(TRIES as usize);
         let (mut expected, mut retried) = (Vec::new(), 0);
         for attempt in 1..=lookups {
@@ -500,7 +556,7 @@ fn chain() {
         }
         // The retries' waits count toward the interval.
         if failed("lookup") < TRIES as usize {
-            expected.push(format!("sleep {}", 540 - retried));
+            expected.push(format!("sleep {}", 600 - retried));
         }
         assert_eq!(log[..expected.len()], expected[..], "{detail}");
         assert!(fake.count("dispatch") <= START_TRIES as usize, "{detail}");
@@ -530,6 +586,110 @@ fn chain() {
             };
             assert_eq!(body, &json!({"ref": "main", "inputs": inputs}), "{detail}");
         }
+    }
+}
+
+#[test]
+fn current_run_must_match_pass_scope() {
+    for workflow in ["pass.yml".to_owned(), PASS_WORKFLOW_ID.to_string()] {
+        for (field, value, diagnostic) in [
+            ("head_branch", json!("feature"), "branch"),
+            ("head_branch", Value::Null, "head_branch"),
+            ("workflow_id", json!(PASS_WORKFLOW_ID + 1), "workflow"),
+            ("workflow_id", Value::Null, "workflow_id"),
+        ] {
+            let mut fake = Fake::new(vec![]);
+            fake.current[field] = value;
+            let mut settings = settings();
+            settings.pass.file.clone_from(&workflow);
+            let (result, out, err) = run_next(&fake, &settings);
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains(diagnostic), "{workflow}: {error}");
+            assert!(fake.bodies.borrow().is_empty(), "{out}{err}");
+            assert_eq!(fake.count("list"), 0);
+        }
+    }
+    let fake = Fake::new(vec![]);
+    let mut settings = settings();
+    settings.pass.file = PASS_WORKFLOW_ID.to_string();
+    run_next(&fake, &settings).0.unwrap();
+    assert_eq!(fake.count("dispatch"), 1);
+}
+
+#[test]
+fn ambiguous_pass_listings_never_dispatch() {
+    let completed: Vec<_> = (0..RUN_PAGE)
+        .map(|i| run(1000 + i as u64, LATER, applying("completed")))
+        .collect();
+    let total = RUN_PAGE + 1;
+    for (name, pages, pages_read, diagnostic) in [
+        (
+            "short page with more pages than the bound",
+            vec![json!({"total_count": RUN_PAGE * RUN_PAGES + 1, "workflow_runs": [me()]})],
+            1,
+            "exceeds",
+        ),
+        (
+            "short interior page followed by extra rows",
+            vec![
+                json!({"total_count": total, "workflow_runs": completed[..RUN_PAGE - 1]}),
+                json!({"total_count": total, "workflow_runs": [completed[RUN_PAGE - 1], me()]}),
+            ],
+            1,
+            "invalid size",
+        ),
+        (
+            "count changes on the second page",
+            vec![
+                json!({"total_count": total, "workflow_runs": completed}),
+                json!({"total_count": total + 1, "workflow_runs": []}),
+            ],
+            2,
+            "changed across pages",
+        ),
+        (
+            "overlap hides an unseen row",
+            vec![
+                json!({"total_count": total, "workflow_runs": completed}),
+                json!({"total_count": total, "workflow_runs": [completed[0]]}),
+            ],
+            2,
+            "duplicate run",
+        ),
+        (
+            "fewer unique rows than reported",
+            vec![json!({"total_count": 2, "workflow_runs": [me()]})],
+            1,
+            "unique runs",
+        ),
+        (
+            "more unique rows than reported",
+            vec![json!({"total_count": 0, "workflow_runs": [me()]})],
+            1,
+            "unique runs",
+        ),
+        (
+            "missing count",
+            vec![json!({"workflow_runs": [me()]})],
+            1,
+            "no total_count",
+        ),
+    ] {
+        let mut fake = Fake::new(vec![]);
+        fake.pass_pages = Some(pages);
+        let settings = Settings {
+            supervisor: None,
+            ..settings()
+        };
+        let (result, out, err) = run_next(&fake, &settings);
+        assert!(result.is_err(), "{name}: {out}{err}");
+        assert!(err.contains(diagnostic), "{name}: {err}");
+        assert_eq!(
+            fake.count("list"),
+            pages_read * START_TRIES as usize,
+            "{name}"
+        );
+        assert!(fake.bodies.borrow().is_empty(), "{name}");
     }
 }
 
@@ -607,7 +767,7 @@ fn dry_run_starts_nothing() {
     result.unwrap();
     assert_eq!(
         out,
-        "would wait 540s\nwould start train.yml\nwould start pass.yml\n"
+        "would wait 600s\nwould start train.yml\nwould start pass.yml\n"
     );
     assert!(fake.bodies.borrow().is_empty());
     assert!(!fake.log.borrow().iter().any(|c| c.starts_with("sleep")));
@@ -650,8 +810,14 @@ fn independent_auxiliary_wakes() {
     for (name, runs, enabled, fails, wakes) in [
         ("omitted", vec![], false, None, 0),
         ("recent", vec![run(1, T0, json!({}))], true, None, 0),
-        // At wake time the clock is T0 + ten minutes: exactly 15 minutes old.
-        ("threshold", vec![run(1, EARLIER, json!({}))], true, None, 1),
+        // At wake time the clock is STARTED + ten minutes: exactly 15 minutes old.
+        (
+            "threshold",
+            vec![run(1, "2026-10-29T23:16:00Z", json!({}))],
+            true,
+            None,
+            1,
+        ),
         ("missing", vec![], true, None, 1),
         (
             "comment counts",
