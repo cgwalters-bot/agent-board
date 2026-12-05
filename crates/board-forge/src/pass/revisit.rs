@@ -325,6 +325,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                     self.report.error(&format!("revisit {issue}"), &error);
                 }
                 Ok(Step::Hold(hold)) => self.line(format!("revisit {issue}: {}", hold.reason)),
+                Ok(Step::Skipped(why)) => self.line(format!("revisit {issue}: {why}")),
                 Ok(Step::Stop(why, halt)) => {
                     // As stage 4's starts: a recheck that finds every slot
                     // taken holds new runs.

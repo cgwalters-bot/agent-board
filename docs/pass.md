@@ -111,13 +111,23 @@ whose head is our fork's `bot/` branch, its brief ending with "Do not comment
 on the pull request or anywhere else upstream." A fix run rewrites that
 branch in place. The pass starts an
 accepted fix plan as it starts an implement plan, without the overlap,
-stacking and work-repository checks, which are about issues. It holds the
-plan for the operator unless `--fix-bounds` is given and admits the pull
-request's repository and head branch, the pull request is open and the bot's
-from a head it may push to (its fork, or a `pr.headOwners` repository),
-labelled neither `hold` nor `needs-human`, with no run in flight on it, and
-the brief carries that sentence (a check of the plan, not of what the run
-does). It reads the pull request again just before its first write, and then
+stacking and work-repository checks, which are about issues. If the brief
+lacks that sentence or the target pull request reads as closed or merged
+in a repository read as public, the pass treats the fix plan as stale; a
+closed or merged one elsewhere holds as before. With `triage` it supersedes the plan
+on the original issue using ordinary triage limits, asking it to plan only
+what remains. Without `triage`, or if a replacement was already requested
+for that target on this issue, the pass skips the stale plan without a hold.
+With `pr.ownSpaceOnly`, it holds a stale plan on an issue outside our own
+space for the operator rather than writing there.
+It neither falls back to an older plan nor writes to the target pull request.
+An unreadable state does not make a plan stale.
+
+A fix start still needs `--fix-bounds` admitting the pull request's
+repository and head branch, an open pull request authored by the bot from
+a head it may push to (its fork, or a `pr.headOwners` repository), neither
+`hold` nor `needs-human`, and no run in flight. It reads the pull request
+again just before its first write, and then
 checks `pr.ownerBranches` and the same fail-closed associated-PR guard as
 stage 2: every open PR sharing the head must be in a followed repository.
 It charges the next stage 2 fix round in our own space. For upstream work,

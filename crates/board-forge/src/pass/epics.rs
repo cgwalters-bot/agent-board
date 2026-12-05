@@ -2756,7 +2756,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
         match step {
             Step::Hold(hold) => self.epic_held(facts, hold),
-            Step::Stop(why, _) => {
+            Step::Skipped(why) | Step::Stop(why, _) => {
                 self.line(why);
             }
             Step::Capped(line) => {

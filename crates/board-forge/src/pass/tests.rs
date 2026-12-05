@@ -21168,7 +21168,8 @@ fn session_plans_start_only_on_the_operators_word() {
 /// organization's `bot/` branch, starts as a fix run on that pull request
 /// (agent-board#735). Without the option, `--fix-bounds` or the brief's
 /// [`NO_UPSTREAM_COMMENT`], or on a pull request the bot may not push to,
-/// that is closed or outside the bounds, it is held for the operator. It
+/// it never starts a fix. Stale plans get replacement triage, other
+/// refusals hold. A fix start
 /// is charged as stage 2's next fix round in the poll's marker, which
 /// stage 2 then reads, and held where those rounds are used.
 #[test]
@@ -21194,7 +21195,7 @@ fn accepted_fix_plans_start_on_the_bots_pull_request() {
     let brief = format!("Rebase it onto main. {NO_UPSTREAM_COMMENT}");
     let pull = json!({"number": 429, "body": "", "state": "OPEN", "isCrossRepository": true, "headRefName": "bot/rebase-erofs",
         "headRefOid": HEAD, "author": {"login": "cgwalters-bot"}, "headRepositoryOwner": {"login": "cgwalters-forge"},
-        "headRepository": {"nameWithOwner": CONTROL},
+        "headRepository": {"nameWithOwner": CONTROL}, "baseRepository": {"isPrivate": false},
         "labels": {"nodes": [{"name": "rebase"}], "pageInfo": {"hasNextPage": false}}});
     let labelled = |name: &str| json!({"labels": {"nodes": [{"name": "rebase"}, {"name": name}], "pageInfo": {"hasNextPage": false}}});
     let stack_change = json!({"nodes": [{"__typename": "BaseRefChangedEvent",
@@ -21233,11 +21234,25 @@ fn accepted_fix_plans_start_on_the_bots_pull_request() {
         ("off", false, Some(UPSTREAM), &brief, Some(pull.clone()), (vec![], 0),
             "hold cgwalters-forge/tracker#446: plan 9@2026-10-23T00:00:00Z is for fix, which is dispatched by hand".into()),
         ("no --fix-bounds", true, None, &brief, Some(pull.clone()), (vec![], 0), held("a fix plan needs --fix-bounds")),
-        ("a brief that allows comments", true, Some(UPSTREAM), "Rebase it onto main.", Some(pull.clone()), (vec![], 0),
-            held(&format!("its brief lacks {NO_UPSTREAM_COMMENT:?}"))),
+        ("stale brief", true, Some(UPSTREAM), "Rebase it onto main.", Some(pull.clone()), (vec![], 0), String::new()),
+        ("stale brief on merged PR", true, Some(UPSTREAM), "Rebase it onto main.", edit(json!({"state": "MERGED"})), (vec![], 0), String::new()),
         ("unread", true, Some(UPSTREAM), &brief, None, (vec![], 0), String::new()),
         ("not a pull request", true, Some(UPSTREAM), &brief, Some(Value::Null), (vec![], 0), held("it is not a pull request")),
-        ("closed", true, Some(UPSTREAM), &brief, edit(json!({"state": "CLOSED"})), (vec![], 0), held("it is closed")),
+        ("stale closed PR", true, Some(UPSTREAM), &brief, edit(json!({"state": "CLOSED"})), (vec![], 0), String::new()),
+        ("stale merged PR", true, Some(UPSTREAM), &brief, edit(json!({"state": "MERGED"})), (vec![], 0), String::new()),
+        ("stale merged PR without fix bounds", true, None, &brief, edit(json!({"state": "MERGED"})), (vec![], 0), String::new()),
+        ("stale with triage off", true, Some(UPSTREAM), &brief, edit(json!({"state": "MERGED"})), (vec![], 0), String::new()),
+        ("stale outside own space", true, Some(UPSTREAM), &brief, edit(json!({"state": "MERGED"})), (vec![], 0), String::new()),
+        ("stale superseded before posting", true, Some(UPSTREAM), &brief, edit(json!({"state": "MERGED"})), (vec![], 0), String::new()),
+        ("stale at the recheck", true, Some(UPSTREAM), &brief, Some(pull.clone()), (vec![], 0), String::new()),
+        // Replacement would publish a private or unread target's state.
+        ("private merged PR", true, Some(UPSTREAM), &brief,
+            edit(json!({"state": "MERGED", "baseRepository": {"isPrivate": true}})), (vec![], 0), held("it is merged")),
+        ("private closed PR without fix bounds", true, None, &brief,
+            edit(json!({"state": "CLOSED", "baseRepository": {"isPrivate": true}})), (vec![], 0), held("a fix plan needs --fix-bounds")),
+        ("merged PR of unread visibility", true, Some(UPSTREAM), &brief,
+            edit(json!({"state": "MERGED", "baseRepository": null})), (vec![], 0), held("it is merged")),
+        ("unknown PR state", true, Some(UPSTREAM), &brief, edit(json!({"state": null})), (vec![], 0), held("its state could not be read")),
         ("someone else's", true, Some(UPSTREAM), &brief, edit(json!({"author": {"login": "visitor"}})), (vec![], 0),
             held("it is not cgwalters-bot's pull request from a head it may push to")),
         ("a head outside headOwners", true, Some(UPSTREAM), &brief, edit(json!({"headRepositoryOwner": {"login": "visitor"}})), (vec![], 0),
@@ -21304,7 +21319,10 @@ fn accepted_fix_plans_start_on_the_bots_pull_request() {
             start.clone()),
     ];
     for (name, on, repo, brief, read, (markers, round), expected) in cases {
-        let mut config = config(json!({"wip": 5, "pr": {"headOwners": ["cgwalters-forge"]}}));
+        let stale = name.starts_with("stale ");
+        let mut config = config(
+            json!({"wip": 5, "triage": stale && name != "stale with triage off", "pr": {"headOwners": ["cgwalters-forge"]}}),
+        );
         config.fix_plans = on;
         config.pr.poll.hold_dependencies = name == "dependency held";
         config.pr.poll.stack_recovery = name.starts_with("stack ");
@@ -21432,22 +21450,45 @@ fn accepted_fix_plans_start_on_the_bots_pull_request() {
         };
         forge.replay.requests.push(json!({
             "request": graphql_key(FIX_PULL_QUERY, &variables), "answer": answered}));
+        if name == "stale superseded before posting" {
+            let inspected = Cell::new(false);
+            forge.racing = Some(Box::new(move |query, data| {
+                if query == FIX_PULL_QUERY && data["repository"]["pullRequest"]["state"] == "MERGED"
+                {
+                    inspected.set(true);
+                }
+                if query == plan::COMMENTS_QUERY && inspected.get() {
+                    let nodes = &mut data["repository"]["issue"]["comments"]["nodes"];
+                    nodes.as_array_mut().unwrap().push(json!({
+                        "url": "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-10",
+                        "body": format!("```{PLAN_FENCE}\n{{}}\n```"),
+                        "createdAt": "2026-10-23T01:00:00Z", "lastEditedAt": null,
+                        "author": {"login": "cgwalters"}, "editor": null,
+                    }));
+                }
+            }));
+        }
         let url = format!("{API_ROOT}repos/{UPSTREAM}/issues/429/comments?per_page=100");
         forge.replay.requests.push(json!({"request": {"get": url},
             "answer": {"status": 200, "link": null, "body": if name == "legacy upstream accounting" { vec![marker(4, earlier.clone())] } else { vec![] }}}));
         let url = format!("{API_ROOT}repos/{CONTROL}/issues/70/comments?per_page=100");
         forge.replay.requests.push(json!({"request": {"get": url},
             "answer": {"status": 200, "link": null, "body": markers}}));
-        if name == "held at the recheck" {
+        if matches!(name, "held at the recheck" | "stale at the recheck") {
             let reads = Cell::new(0);
+            let merged = name == "stale at the recheck";
             forge.racing = Some(Box::new(move |query, data| {
                 if query == FIX_PULL_QUERY
                     && data["repository"]["pullRequest"]["isCrossRepository"] == true
                 {
                     reads.set(reads.get() + 1);
                     if reads.get() > 1 {
-                        data["repository"]["pullRequest"]["labels"]["nodes"] =
-                            json!([{"name": "hold"}]);
+                        let pull = &mut data["repository"]["pullRequest"];
+                        if merged {
+                            pull["state"] = "MERGED".into();
+                        } else {
+                            pull["labels"]["nodes"] = json!([{"name": "hold"}]);
+                        }
                     }
                 }
             }));
@@ -21568,7 +21609,112 @@ fn accepted_fix_plans_start_on_the_bots_pull_request() {
                 report.lines
             );
         }
+        if name == "stale outside own space" {
+            // The issue's organization is no longer the pass's own.
+            config.pr.poll.own_space_only = true;
+            config.dispatch_repo = "another/controller".into();
+            let requests: Vec<Value> = forge
+                .replay
+                .requests
+                .iter()
+                .map(|entry| {
+                    serde_json::from_str(&entry.to_string().replace(
+                        "repos/cgwalters-forge/tracker/actions/",
+                        "repos/another/controller/actions/",
+                    ))
+                    .unwrap()
+                })
+                .collect();
+            forge.replay.requests.extend(requests);
+        }
         let report = apply(&forge, &config);
+        if stale {
+            assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+            assert!(forge.comments_on(UPSTREAM, 429).is_empty(), "{name}");
+            assert!(forge.comments_on(CONTROL, 70).is_empty(), "{name}");
+            let skipped = match name {
+                "stale with triage off" => Some("triage is off"),
+                "stale superseded before posting" => Some("the plan changed before replacement"),
+                "stale outside own space" => Some(poll::NOT_OURS),
+                _ => None,
+            };
+            if let Some(why) = skipped {
+                let verb = if why == poll::NOT_OURS {
+                    "hold"
+                } else {
+                    "skip"
+                };
+                assert!(
+                    report.lines.iter().any(|l| l
+                        .starts_with(&format!("{verb} cgwalters-forge/tracker#446:"))
+                        && l.contains(why)),
+                    "{name}: {:#?}",
+                    report.lines
+                );
+                assert!(forge.dispatches().is_empty(), "{name}");
+                assert!(
+                    forge.comments_on("cgwalters-forge/tracker", 446).is_empty(),
+                    "{name}"
+                );
+                continue;
+            }
+            assert!(
+                report
+                    .lines
+                    .iter()
+                    .any(|l| l.starts_with("start triage cgwalters-forge/tracker#446 ")),
+                "{name}: {:#?}",
+                report.lines
+            );
+            assert_eq!(
+                forge.dispatches(),
+                ["cgwalters-forge/tracker#446"],
+                "{name}"
+            );
+            let posted = forge.comments_on("cgwalters-forge/tracker", 446);
+            let replacement = posted
+                .iter()
+                .find(|body| body.starts_with(STALE_FIX_REPLAN))
+                .expect("replacement triage plan comment");
+            let reference = format!("{UPSTREAM}#429");
+            let literal = format!("`{reference}`");
+            let intro = replacement.lines().next().unwrap();
+            assert_eq!(intro.matches(&literal).count(), 2, "{name}");
+            assert!(
+                !replacement.replace(&literal, "").contains(&reference),
+                "{name}"
+            );
+            let second = apply(&forge, &config);
+            assert_eq!(second.failures, 0, "{name}: {:#?}", second.lines);
+            assert_eq!(
+                forge.dispatches(),
+                ["cgwalters-forge/tracker#446"],
+                "{name}"
+            );
+            if name == "stale merged PR" {
+                let posted = (forge.replay.now + time::Duration::hours(1))
+                    .format(&Rfc3339)
+                    .unwrap();
+                forge.added.borrow_mut().entry(("cgwalters-forge/tracker".into(), 446)).or_default().push(json!({
+                    "id": 12345, "url": "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-12345",
+                    "body": format!("```{PLAN_FENCE}\n{job}\n```"), "createdAt": posted,
+                    "lastEditedAt": null, "author": {"login": "cgwalters-bot"}, "editor": null,
+                }));
+                let third = apply(&forge, &config);
+                assert_eq!(third.failures, 0, "{:#?}", third.lines);
+                assert!(
+                    third
+                        .lines
+                        .iter()
+                        .any(|l| l.starts_with("skip cgwalters-forge/tracker#446:")
+                            && l.contains("replacement already requested")),
+                    "{:#?}",
+                    third.lines
+                );
+                assert_eq!(forge.dispatches(), ["cgwalters-forge/tracker#446"]);
+            }
+            continue;
+        }
         if name == "operator token" {
             assert!(
                 report.lines.iter().any(|l| l.starts_with(&expected)),
