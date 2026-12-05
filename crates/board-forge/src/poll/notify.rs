@@ -4681,6 +4681,7 @@ mod tests {
                 merged: 0,
                 preview_merges: 0,
                 queues: BTreeMap::new(),
+                base_checks: BTreeMap::new(),
                 pressure: Default::default(),
                 updated: Default::default(),
                 outages: None,
