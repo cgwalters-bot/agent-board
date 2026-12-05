@@ -33,6 +33,7 @@ mod dependencies;
 pub mod direction;
 pub mod drafts;
 pub mod lock;
+mod narrow;
 pub mod notify;
 mod operator_keys;
 mod overlap_recovery;
@@ -347,6 +348,7 @@ pub(crate) const AUTHORED_STEPS: &[&str] = &[
     "refund",
     "update",
     "retitle",
+    narrow::NARROW_TEXT,
 ];
 
 /// agentic-job's apply pushes a round's commit to a head repository other
@@ -697,6 +699,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stalledHeadReports",
     "holdRecurringBlockers",
     "waitPriorFix",
+    "narrowText",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -888,6 +891,10 @@ pub struct PollPolicy {
     /// be running, so a second round's run does not push the same branch.
     /// Off by default.
     pub wait_prior_fix: bool,
+    /// `narrowText` (agent-board#1318): at most this many pull requests a
+    /// pass get the title and body a fix run that pushed nothing recommends
+    /// ([`narrow`]), in place of its stop. Zero (the default) is off.
+    pub narrow_text: usize,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -1388,6 +1395,8 @@ pub struct PrOptions {
     pub hold_recurring_blockers: bool,
     #[serde(default)]
     pub wait_prior_fix: bool,
+    #[serde(default)]
+    pub narrow_text: usize,
 }
 
 // holds/v1 hashes the pass config's Debug representation. Preserve the
@@ -1433,6 +1442,9 @@ impl std::fmt::Debug for PrOptions {
             .field("wait_prior_fix", &self.wait_prior_fix);
         if self.recover_auto_merge_queue {
             options.field("recover_auto_merge_queue", &true);
+        }
+        if self.narrow_text > 0 {
+            options.field("narrow_text", &self.narrow_text);
         }
         options.finish()
     }
@@ -1598,6 +1610,11 @@ impl PrOptions {
             self.stalled_head_reports <= STALLED_HEAD_REPORT_LIMIT,
             "{at}stalledHeadReports is not 0 to {STALLED_HEAD_REPORT_LIMIT}"
         );
+        ensure!(
+            self.narrow_text <= narrow::NARROW_TEXT_LIMIT,
+            "{at}narrowText is not 0 to {}",
+            narrow::NARROW_TEXT_LIMIT
+        );
         Ok(())
     }
 
@@ -1637,6 +1654,7 @@ impl PrOptions {
             stalled_head_reports,
             hold_recurring_blockers,
             wait_prior_fix,
+            narrow_text,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1674,6 +1692,7 @@ impl PrOptions {
         policy.stalled_head_reports = stalled_head_reports;
         policy.hold_recurring_blockers = hold_recurring_blockers;
         policy.wait_prior_fix = wait_prior_fix;
+        policy.narrow_text = narrow_text;
     }
 }
 
@@ -1844,6 +1863,7 @@ impl PollPolicy {
             stalled_head_reports: 0,
             hold_recurring_blockers: false,
             wait_prior_fix: false,
+            narrow_text: 0,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,
@@ -4917,7 +4937,8 @@ fn step_kind(action: &str) -> Option<Kind> {
         "fix" | "continue" | "rebase" | "answer" | "triage" | RUN_RERUN | REVIEW => {
             Some(Kind::Dispatch)
         }
-        // merge, update, refund, needs-human, retitle and a review rerun.
+        // merge, update, refund, needs-human, retitle, narrow-text and a
+        // review rerun.
         _ => Some(Kind::Write),
     }
 }
@@ -6508,6 +6529,12 @@ struct Pass<'a, R, G> {
     /// read before its first write so that [`Pass::stop`] posts it with the
     /// stop: the supervisor alone edits a posted stop, to record its bug.
     empty_fix_message: Option<String>,
+    /// The title and body a [`narrow::NARROW_TEXT`] step writes, decided
+    /// from the pull request read this pass.
+    narrowing: Option<(String, String)>,
+    /// The edits `narrowText` planned this pass, where no [`Caps`] are
+    /// shared with the pass's other walks.
+    narrowed_texts: usize,
     rest: &'a R,
     graphql: &'a G,
     config: &'a Config,
@@ -6784,6 +6811,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         Pass {
             authored: BTreeSet::new(),
             empty_fix_message: None,
+            narrowing: None,
+            narrowed_texts: 0,
             rest,
             graphql,
             config,
@@ -7691,7 +7720,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     Some((Review::ChangesRequested, body)) => Some(body),
                     _ => None,
                 };
-                fix_task(repo, pull, checks, review, (round, fix_rounds))
+                let mut task = fix_task(repo, pull, checks, review, (round, fix_rounds));
+                if self.config.policy.narrow_text > 0 && review.is_some() {
+                    task = format!("{task}\n\n{}", narrow::task(pull));
+                }
+                task
             }
         };
         let task = midstream_task(&self.config.policy, repo, task);
@@ -7972,6 +8005,35 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     0,
                 )?;
                 Ok(Some("retitled from its head commit".into()))
+            }
+            // GitHub's update takes no precondition: read the text again just
+            // before it, so only an edit in between is lost to this one.
+            narrow::NARROW_TEXT => {
+                let (title, body) = self
+                    .narrowing
+                    .take()
+                    .context("no narrowed text was decided")?;
+                let (owner, name) = repo
+                    .split_once('/')
+                    .context("repository is not OWNER/REPO")?;
+                let fresh = self.read_pull(owner, name, number)?;
+                if ["/headRefOid", "/title", "/body"]
+                    .iter()
+                    .any(|field| fresh.pointer(field) != pull.pointer(field))
+                {
+                    return Ok(Some(
+                        "not taken: its head or text changed since it was read".into(),
+                    ));
+                }
+                let rest = self.rest;
+                self.send(
+                    rest,
+                    "PATCH",
+                    &format!("repos/{repo}/pulls/{number}"),
+                    json!({"title": title, "body": body}),
+                    0,
+                )?;
+                Ok(Some("narrowed its title and description".into()))
             }
             action @ ("fix" | "continue" | "rebase") => {
                 let round = decision.round.context("a run without a round")?;
@@ -9495,6 +9557,20 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// Only a public caller's report is quoted: its artifacts are already
     /// readable by anyone who can read the pull request.
     fn empty_fix_reason(&mut self, id: u64, run: &Value) -> Result<Option<String>> {
+        let item = self.empty_fix_item(id, run)?;
+        Ok(item
+            .as_ref()
+            .and_then(|item| match item["type"].as_str() {
+                Some("noop") => item["message"].as_str(),
+                Some("missing_data") if self.config.policy.stop_reasons => item["reason"].as_str(),
+                _ => None,
+            })
+            .map(str::to_owned))
+    }
+
+    /// The one item of the checked report of `run`, a completed first
+    /// attempt of the caller's that pushed nothing ([`Self::empty_fix_reason`]).
+    fn empty_fix_item(&mut self, id: u64, run: &Value) -> Result<Option<Value>> {
         let repo = self.config.dispatch_repo.clone();
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
@@ -9566,12 +9642,102 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             return Ok(None);
         }
-        Ok(match item["type"].as_str() {
-            Some("noop") => item["message"].as_str(),
-            Some("missing_data") if self.config.policy.stop_reasons => item["reason"].as_str(),
-            _ => None,
+        Ok(Some(item.clone()))
+    }
+
+    /// With `narrowText`, the step in place of `stop`, the stop of a
+    /// successful fix run of the marker's that left the head unchanged on a
+    /// change request alone: the edit of the PR text the run's checked
+    /// `noop` recommends ([`narrow`]), or a wait for the review of the text
+    /// it already made. A recommendation not taken says why in the stop; a
+    /// read that fails cannot hold the stop.
+    fn narrow_text(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        (marker, run): (&Marker, &Value),
+        review_run: Option<&Value>,
+        mut stop: Decision,
+    ) -> Decision {
+        let Some(id) = marker.run else {
+            return stop;
+        };
+        let item = match self.empty_fix_item(id, run) {
+            Ok(item) => item,
+            Err(error) => {
+                stop.reason.push_str(&format!(
+                    "; its recommendation could not be read: {error:#}"
+                ));
+                return stop;
+            }
+        };
+        let message = item
+            .as_ref()
+            .filter(|item| item["type"] == "noop")
+            .and_then(|item| item["message"].as_str());
+        let url = format!(
+            "https://github.com/{}/actions/runs/{id}",
+            self.config.dispatch_repo
+        );
+        match message.and_then(|m| narrow::plan(m, repo, pull)) {
+            None => stop,
+            Some(narrow::Plan::Refused(why)) => {
+                stop.reason.push_str(&format!(
+                    "; its narrow_text recommendation was not applied: {why}"
+                ));
+                stop
+            }
+            Some(narrow::Plan::Edit { title, body }) => {
+                let planned = self
+                    .caps
+                    .map_or(self.narrowed_texts, |c| c.narrowed_texts.get());
+                if planned >= self.config.policy.narrow_text {
+                    return step(
+                        "wait",
+                        format!(
+                            "narrowText's {} PR text edits this pass are used; {url} recommends one",
+                            self.config.policy.narrow_text
+                        ),
+                    );
+                }
+                // Counted where planned, so one `--max-writes` holds later
+                // still uses its slot: a pass edits fewer, never more.
+                match self.caps {
+                    Some(caps) => caps.narrowed_texts.set(planned + 1),
+                    None => self.narrowed_texts += 1,
+                }
+                self.narrowing = Some((title, body));
+                step(
+                    narrow::NARROW_TEXT,
+                    format!(
+                        "{url} pushed nothing and recommends a narrower title and description for {}",
+                        short(text(pull, "/headRefOid"))
+                    ),
+                )
+            }
+            // Editing the text starts no review by itself; the caller's
+            // review job may run on the edit. Wait for a verdict newer than
+            // the run for as long as a round may take, then stop as before.
+            Some(narrow::Plan::Applied) => {
+                let reviewed = head_verdict(pull, self.config, review_run).is_some_and(|(_, r)| {
+                    timestamp(r["submittedAt"].as_str()) > timestamp(run["updated_at"].as_str())
+                });
+                let updated = run["updated_at"].as_str();
+                if reviewed || older_than(self.now, updated, FIX_RUN_TIMEOUT_SECONDS) {
+                    stop.reason
+                        .push_str("; its narrow_text recommendation was applied before");
+                    return stop;
+                }
+                step(
+                    "wait",
+                    format!(
+                        "the title and description {url} recommended are applied; waiting for a review of {}",
+                        short(text(pull, "/headRefOid"))
+                    ),
+                )
+                .followed(timestamp(updated))
+            }
         }
-        .map(str::to_owned))
     }
 
     /// Two bounded fresh reads, only for an unchanged head's recorded failed
@@ -11367,6 +11533,30 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             decision = step("wait", reason);
         }
+        // Only the round this pass's marker records, on the head it left, and
+        // only where the text can be all that blocks it.
+        if self.config.policy.narrow_text > 0
+            && decision.action == "needs-human"
+            && decision.empty_run
+            && answer.is_empty()
+            && retarget.is_none()
+            && !missing_data
+            && !merge_only
+            && !marker.stopped
+            && !marker.answering
+            && !marker.rebasing
+            && marker.sha.as_deref() == Some(head)
+            && is_harness(&pull, self.config)
+            && review_at_head(&pull, self.config, review_run.as_ref())
+                == Some(Review::ChangesRequested)
+            && checks.failed.is_empty()
+            && pull["mergeable"] == "MERGEABLE"
+            && let Some(run) = fix_run
+                .as_ref()
+                .filter(|r| r["status"] == "completed" && r["conclusion"] == "success")
+        {
+            decision = self.narrow_text(repo, &pull, (&marker, run), review_run.as_ref(), decision);
+        }
         if decision.action == "update"
             && self
                 .updated
@@ -11860,6 +12050,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             self.observe_overlap(repo, number, observation);
         }
         self.empty_fix_message = None;
+        self.narrowing = None;
         let mut done = done.map(|d| format!(" -> {d}")).unwrap_or_default();
         if let Some(error) = evidence_error.filter(|_| ran) {
             done.push_str(&format!("; run reason not added: {error:#}"));
@@ -25930,6 +26121,210 @@ mod tests {
         }
     }
 
+    /// `narrowText` (agent-board#1318): the stop of a successful fix run that
+    /// pushed nothing on a change request becomes the edit its checked `noop`
+    /// recommends, while the text is the one it read, then a wait for the
+    /// head's review; otherwise the stop stands and says why.
+    #[test]
+    fn narrow_text_replaces_the_stop_of_an_empty_fix() {
+        use std::io::{Cursor, Write as _};
+
+        const TITLE: &str = "Do a and b";
+        const BODY: &str = "Does a and b.\n\nCloses #5\n\n<!-- agentic-job-applied: 1/0/abc -->";
+        const NARROWED: &str = "Does a.\n\nPart of #5\n\n<!-- agentic-job-applied: 1/0/abc -->";
+        let caller = "cgwalters-forge/tracker";
+        let run = 79;
+        let listing = format!(
+            "repos/{caller}/actions/runs/{run}/artifacts?name={FIX_CHECKED_OUTPUTS}&per_page=2"
+        );
+        let recommendation = json!({"schema": "agent-board/recommendation/v1", "action": "narrow_text",
+            "repository": REPO, "pr": 470, "head": HEAD, "read_sha256": narrow::text_sha256(TITLE, BODY),
+            "title": "Do a", "body": "Does a.\n\nPart of #5"});
+        let message = format!(
+            "Only the text is wrong.\n\n```agent-board-recommendation\n{recommendation}\n```"
+        );
+        let patch = (
+            format!("PATCH {API_ROOT}repos/{REPO}/pulls/470"),
+            json!({"title": "Do a", "body": NARROWED}),
+        );
+        for (case, narrow_text, (title, body), expected) in [
+            ("narrowed", 1, (TITLE, BODY), narrow::NARROW_TEXT),
+            ("default off", 0, (TITLE, BODY), "needs-human"),
+            ("edited since the run", 1, ("Do a, b", BODY), "needs-human"),
+            (
+                "edited before the write",
+                1,
+                (TITLE, BODY),
+                narrow::NARROW_TEXT,
+            ),
+            ("cap used", 1, (TITLE, BODY), "wait"),
+            ("applied, review pending", 1, ("Do a", NARROWED), "wait"),
+            (
+                "applied and reviewed again",
+                1,
+                ("Do a", NARROWED),
+                "needs-human",
+            ),
+            ("applied, timed out", 1, ("Do a", NARROWED), "needs-human"),
+            ("failing check", 1, (TITLE, BODY), "needs-human"),
+            ("private caller", 1, (TITLE, BODY), "needs-human"),
+            ("patch handed back", 1, (TITLE, BODY), "needs-human"),
+            ("preview", 1, (TITLE, BODY), narrow::NARROW_TEXT),
+        ] {
+            let mut fake = github();
+            if case == "edited before the write" {
+                fake.late_pull_fields = Some(json!({"body": "Edited by a person"}));
+            }
+            let updated = match case {
+                "applied, timed out" => "2026-10-11T18:00:00Z",
+                _ => "2026-10-12T01:20:00Z",
+            };
+            fake.page(
+                &format!("repos/{caller}/actions/runs/{run}"),
+                None,
+                None,
+                json!({"id": run, "repository": {"full_name": caller, "private": case == "private caller"},
+                    "event": DISPATCH_EVENT, "head_branch": DISPATCH_REF,
+                    "path": ".github/workflows/dispatch.yml", "status": "completed",
+                    "conclusion": "success", "created_at": "2026-10-11T17:56:00Z",
+                    "updated_at": updated, "run_attempt": 1}),
+            );
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file("report.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            let item = json!({"type": "noop", "message": message});
+            let handed = match case {
+                "patch handed back" => json!({"files": 1}),
+                _ => Value::Null,
+            };
+            write!(
+                zip,
+                "{}",
+                json!({"ok": true, "errors": [], "items": [item], "patch": handed})
+            )
+            .unwrap();
+            let archive = zip.finish().unwrap().into_inner();
+            fake.page(
+                &listing,
+                None,
+                None,
+                json!({"total_count": 1, "artifacts": [{
+                "id": 80, "name": FIX_CHECKED_OUTPUTS, "workflow_run": {"id": run},
+                "expired": false, "size_in_bytes": archive.len()}]}),
+            );
+            fake.downloads.insert(
+                format!("{API_ROOT}repos/{caller}/actions/artifacts/80/zip"),
+                archive,
+            );
+            let mut verdict = review(
+                "CHANGES_REQUESTED",
+                user("cgwalters"),
+                HEAD,
+                "Say Part of #5.",
+            );
+            if case == "applied and reviewed again" {
+                verdict = later(verdict);
+            }
+            let mut change = json!({"title": title, "body": body, "reviews": {"nodes": [verdict]}});
+            if case == "failing check" {
+                change["contexts"] = json!({"ci": {"conclusion": "FAILURE"}});
+            }
+            fake.pulls.insert(470, pull("pull-470", change));
+            fake.answers.borrow_mut().insert(
+                format!("{API_ROOT}repos/{REPO}/labels"),
+                vec![(422, json!({}))],
+            );
+            let state = json!({"rounds": 1, "sha": HEAD, "at": "2026-10-12T00:55:00Z", "run": run});
+            let comments = format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100");
+            fake.rest.get_mut(&comments).unwrap().3 = json!([
+                {"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "body": marker_body(&state, "Fix round.")}
+            ]);
+            let dispatcher = Fake::default();
+            let mut cfg = config();
+            cfg.policy = PollPolicy::from_json(&json!({"narrowText": narrow_text})).unwrap();
+            let caps = caps::Caps::new(caps::Limits::default());
+            if case == "cap used" {
+                caps.narrowed_texts.set(1);
+            }
+            // A preview plans the edit, uncapped, and writes nothing.
+            let preview = case == "preview";
+            if preview {
+                cfg.policy.fix_caller_workflow = Some("dispatch.yml".into());
+            }
+            let outcome = run_capped(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                (&[], &[REPO.into()]),
+                applying(&dispatcher).filter(|_| !preview),
+                Some(&caps).filter(|_| !preview),
+                now(),
+            )
+            .unwrap();
+            if preview {
+                assert!(fake.writes.borrow().is_empty(), "{:?}", fake.writes);
+            }
+            assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+            assert_eq!(
+                outcome.steps[0].action, expected,
+                "{case}: {:?}",
+                outcome.lines
+            );
+            let patched = fake.writes.borrow().contains(&patch);
+            assert_eq!(patched, case == "narrowed", "{case}: {:?}", fake.writes);
+            let line = &outcome.lines.join("\n");
+            let said = match case {
+                "edited since the run" => {
+                    "not applied: the title or body changed since the run read it"
+                }
+                "edited before the write" => "not taken: its head or text changed",
+                "cap used" => "narrowText's 1 PR text edits this pass are used",
+                "applied, review pending" => "waiting for a review of",
+                "applied and reviewed again" | "applied, timed out" => "applied before",
+                "narrowed" => "narrowed its title and description",
+                "preview" => "recommends a narrower title and description",
+                _ => "pushed no new head",
+            };
+            assert!(line.contains(said), "{case}: {line}");
+            if expected != "needs-human" {
+                assert!(
+                    !written(&fake.writes).iter().any(|w| w.contains("labels")),
+                    "{case}: {:?}",
+                    fake.writes
+                );
+            }
+        }
+    }
+
+    /// Only with `narrowText` is a fix round on a change request told how to
+    /// recommend PR text, with the digest of the text it starts on.
+    #[test]
+    fn narrow_text_tells_a_review_fix_how_to_recommend() {
+        for narrow_text in [0, 1] {
+            let verdict = review(
+                "CHANGES_REQUESTED",
+                user("cgwalters"),
+                HEAD,
+                "Say Part of #5.",
+            );
+            let (outcome, _, dispatcher) = applied_policy_on(
+                github(),
+                PollPolicy::from_json(&json!({"narrowText": narrow_text})).unwrap(),
+                json!({"reviews": {"nodes": [verdict]}}),
+                json!({}),
+                None,
+            );
+            assert_eq!(outcome.steps[0].action, "fix", "{:?}", outcome.lines);
+            let brief = dispatcher.writes.borrow()[0].1.to_string();
+            assert_eq!(
+                brief.contains("agent-board-recommendation"),
+                narrow_text > 0,
+                "{brief}"
+            );
+        }
+    }
+
     #[test]
     fn assign_holds_keeps_a_supported_hold_on_exhausted_drafts() {
         let fake = github();
@@ -28211,18 +28606,26 @@ mod tests {
 
     #[test]
     fn stalled_head_report_cap_validation() {
-        for (value, valid) in [
-            (json!(0), true),
-            (json!(1), true),
-            (json!(3), true),
-            (json!(4), false),
-            (json!(true), false),
-            (json!(-1), false),
+        for (key, value, valid) in [
+            ("stalledHeadReports", json!(0), true),
+            ("stalledHeadReports", json!(1), true),
+            ("stalledHeadReports", json!(3), true),
+            ("stalledHeadReports", json!(4), false),
+            ("stalledHeadReports", json!(true), false),
+            ("stalledHeadReports", json!(-1), false),
+            ("narrowText", json!(0), true),
+            ("narrowText", json!(5), true),
+            ("narrowText", json!(6), false),
+            ("narrowText", json!(true), false),
         ] {
-            let options = PollPolicy::from_json(&json!({"stalledHeadReports": value}));
-            assert_eq!(options.is_ok(), valid, "{value}");
+            let options = PollPolicy::from_json(&json!({key: value}));
+            assert_eq!(options.is_ok(), valid, "{key}: {value}");
             if let Ok(options) = options {
-                assert_eq!(options.stalled_head_reports as u64, value.as_u64().unwrap());
+                let got = match key {
+                    "narrowText" => options.narrow_text,
+                    _ => options.stalled_head_reports,
+                };
+                assert_eq!(got as u64, value.as_u64().unwrap(), "{key}");
             }
         }
     }
@@ -29232,6 +29635,7 @@ mod tests {
             ("refund", Some(Write)),
             ("needs-human", Some(Write)),
             ("retitle", Some(Write)),
+            (narrow::NARROW_TEXT, Some(Write)),
             ("some-new-step", Some(Write)),
         ] {
             assert_eq!(step_kind(action), kind, "{action}");
@@ -31518,6 +31922,8 @@ mod tests {
         let mut pass = Pass {
             authored: Default::default(),
             empty_fix_message: None,
+            narrowing: None,
+            narrowed_texts: 0,
             rest: &fake,
             graphql: &fake,
             config: &cfg,

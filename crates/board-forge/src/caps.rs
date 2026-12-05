@@ -59,6 +59,8 @@ pub struct Caps {
     dispatched: Cell<usize>,
     // Display only; shared by the approved search and ordinary PR walk.
     pub(crate) stalled_head_reports: Cell<usize>,
+    // The PR text edits `narrowText` planned, against its own cap.
+    pub(crate) narrowed_texts: Cell<usize>,
     written: Cell<usize>,
     held: Cell<usize>,
 }

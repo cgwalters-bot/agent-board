@@ -235,12 +235,14 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         off.legacy.classify(source, name, activation);
     }
     if !forgejo {
-        for name in [
-            "holds.memoEpicActivity",
-            "pr.recoverAutoMergeQueue",
-            "promote.retryTransport",
+        for (name, activation) in [
+            ("holds.memoEpicActivity", Bool),
+            ("pr.recoverAutoMergeQueue", Bool),
+            ("promote.retryTransport", Bool),
+            ("pr.narrowText", Positive),
         ] {
-            off.display_only.classify(source, name.to_owned(), Bool);
+            off.display_only
+                .classify(source, name.to_owned(), activation);
         }
     }
     Ok(off)

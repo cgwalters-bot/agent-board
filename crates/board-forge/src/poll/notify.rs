@@ -4660,6 +4660,8 @@ mod tests {
             let mut pass = Pass {
                 authored: Default::default(),
                 empty_fix_message: None,
+                narrowing: None,
+                narrowed_texts: 0,
                 rest: &fake,
                 graphql: &fake,
                 config: &config,
