@@ -15,7 +15,7 @@ recovery rounds, writes or approval authority.
 The deterministic catalog is in `pass/features.rs`. It includes behavioral
 opt-ins, not every optional key. The GitHub catalog consists of:
 
-- Boolean switches: `notifications`, `issueIntake`, `reserveScheduling`,
+- Boolean switches: `notifications`, `issueIntake`, `operatorIntakeFirst`, `reserveScheduling`,
   `poolHeadroom`, `publicState`, `skipActiveWork`, `idleReplan`, `existingChildPlans`,
   `researchPlans`, `fixPlans`, `sessionPlans`, `stackHeld`, `ciRepair`, `triageClose`, `replanInvalid`, `replanClosedTarget`,
   `operatorQuestionsOnly`,

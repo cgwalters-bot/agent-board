@@ -171,6 +171,7 @@
     "dispatchRef": {"verdict": "native", "forgejo": "the dispatch ref"},
     "trackingRepo": {"verdict": "refused", "reason": "the tracking issues it hosts come from the GitHub operator-direction intake (stage 2)"},
     "follow": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
+    "operatorIntakeFirst": {"verdict": "refused", "reason": "orders the candidates of issueIntake, which needs a GitHub board"},
     "midstream.owner": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "midstream.topic": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "authored": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
