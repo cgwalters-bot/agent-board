@@ -111,11 +111,35 @@ claim's own issue retakes it unless its pull request is open. A preview reads
 the claim and holds as a start would, but writes nothing. An applying pass
 binds a pull request it finds as one write step.
 
-This slice does not send later causes to the repair PR: a waiting plan says
-which PR holds the claim, and the operator or planner folds the cause into
-it. Nor does it change how the first repair is published, or ordinary fix
-rounds. `stackHeld` never stacks a CI repair. Only the pass takes the claim:
-`agent-board dispatch` does not. The field and option are GitHub only.
+A waiting plan says which PR holds the claim. Claims do not change how the
+first repair is published, or ordinary fix rounds. `stackHeld` never stacks
+a CI repair. Only the pass takes the claim: `agent-board dispatch` does not.
+The field and option are GitHub only.
+
+#### Routing later causes
+
+With the pass's `ciRepairRoute` (off by default; it needs `ciRepair`,
+`fixPlans` and `triage`), a CI repair plan that waits on another issue's
+open repair PR is not left waiting for a person to fold its cause in. The
+pass asks one triage run on the waiting issue to check the failing checks.
+If the cause belongs to that PR's incident, the run posts a `fix` plan for
+that PR on the issue. The plan lists the cause and its evidence, and asks
+for a separate commit for it whose message closes the issue too, since a fix
+run changes commits, not the PR's description. The fix plan starts only as any [fix plan](pass.md#scheduling) does, inside
+`--fix-bounds` on the bot's own pull request. If the cause does not belong,
+or cannot be verified, the run posts the repair plan again unchanged, since
+the request superseded it. This adds no new kind of write: the request,
+the triage run and the fix run go through the pass's existing paths.
+
+Only a comment plan the bot wrote and last edited is routed; the operator's
+plan, a body plan, the issue's own open repair and a claim with no PR yet
+keep waiting. So does a plan whose work repository is not its issue's: the
+request would post the PR there, where the write check did not pass and the
+PR may not be visible. A rerun keeps waiting too. `openPrCap` does not hold
+the routing triage, which opens no pull request. The request carries a hidden line
+naming the PR and is made once per issue and PR. After that the repair plan
+waits on the claim as it would without the option, so routing cannot loop.
+The first repair still publishes one patch as one commit.
 
 ### Multi-item plans
 

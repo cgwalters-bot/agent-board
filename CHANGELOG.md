@@ -35,6 +35,11 @@ Since the workspace started at 0.1.0 it has gained:
   run's reason is not started again on that head when its label comes off
   (agent-board#1301).
 
+- With `ciRepairRoute`, a bot's CI repair plan waiting on another issue's open
+  repair pull request asks one triage run to route its verified cause into
+  that pull request as a `fix` plan, rather than waiting for the operator
+  (agent-board#1173).
+
 - With `pr.baseFailures`, a pull request whose failed checks all fail as the
   same checks at the tip of its base branch waits, logging `pre-existing failure
   on base: CHECK (BASE RUN)`, instead of taking a fix round or a stop

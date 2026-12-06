@@ -403,8 +403,12 @@ fn check_admits_one_repair_per_repository_bound_to_its_pull_request() {
         let admission = check(&forge, &config, &issue(7), &found, now()).unwrap();
         match (held, admission) {
             (None, Admission::Free) => (),
-            (Some(said), Admission::Held(why, claim)) => {
+            (Some(said), Admission::Held(why, claim, open)) => {
                 assert!(why.contains(said), "{case}: {why}");
+                // Only another issue's open repair takes a routed cause.
+                let other = !case.starts_with("own") && why.ends_with("later causes belong there");
+                // The pull request just found, else the bound one, #9.
+                assert_eq!(open, other.then_some(bound.unwrap_or(9)), "{case}");
                 let claim = claim.map(|c| (c.pull, Claim { pull: None, ..c }));
                 let unbound = message
                     .as_deref()
