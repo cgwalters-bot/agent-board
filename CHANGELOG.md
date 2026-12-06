@@ -11,6 +11,12 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `pr.landableFirst` and `openPrCap`, only an older bot pull request
+  that is approved or at most one fix round in holds overlapping younger
+  work: the wait names it, why, and the older ones it passed over. Registry
+  files (CHANGELOG, features list, configuration table) are no overlap
+  (agent-board#1351).
+
 - With `pr.stopRepeatedEmpty`, the poll stops a pull request, as at the fix
   limit, when its second fix round on the same head pushes nothing, instead
   of spending the rest of `fixRounds` there. The marker records the earlier

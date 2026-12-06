@@ -191,7 +191,11 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         if default == false
             && !matches!(
                 name.as_str(),
-                "directionFirst" | "recoverAutoMergeQueue" | "baseFailures" | "stopRepeatedEmpty"
+                "directionFirst"
+                    | "recoverAutoMergeQueue"
+                    | "baseFailures"
+                    | "stopRepeatedEmpty"
+                    | "landableFirst"
             )
         {
             catalog.insert(format!("pr.{name}"), Bool);
@@ -243,6 +247,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "holds.memoEpicActivity",
             "operatorIntakeFirst",
             "pr.baseFailures",
+            "pr.landableFirst",
             "pr.recoverAutoMergeQueue",
             "pr.stopRepeatedEmpty",
             "promote.retryTransport",

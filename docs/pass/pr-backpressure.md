@@ -63,6 +63,32 @@ grant more fix rounds. Explicit stage-4 `fixPlans` retain their existing policy.
 Stacked multi-issue runs remain deferred until the stacked-output dependencies
 in #750 and agentic-job#3438 are usable. This option does not synthesize stacks.
 
+## Landable first (#1351)
+
+The overlap wait above can line a cluster up behind an older PR that cannot
+land soon: on 2026-12-06 twenty agent-board PRs waited behind one going
+through seven failed fix rounds, and the next line formed behind one that
+conflicted with main. Set `pr.landableFirst: true` (off by default; it does
+nothing without `openPrCap`) so that only an older PR that can land soon holds
+younger work. One whole read of each older, unparked, overlapping PR judges it:
+
+- a draft, one that conflicts with its base, one whose poll marker is a stop,
+  or one more than one fix round in without approval does not hold;
+- one approved at its head, as the poll reads approval (the operator's newest
+  verdict, else the review job's where it counts), holds first, the oldest such;
+- otherwise the oldest one at most one fix round in holds. A read that fails
+  holds, as does work past the 100-PR scan bound, as without the option.
+
+The wait names the PR, why it holds and those passed over, for example
+`open-pr-cap: land o/r#12 first (approved); overlapping paths; passed over
+#7 (3 fix rounds), #9 (conflicts with its base)`. A cluster whose older
+members all cannot land soon waits on none of them.
+
+With the option, `CHANGELOG.md`, `crates/board-forge/src/pass/features.rs`
+and `docs/pass/configuration.md` count as no overlap: nearly every change
+appends to them, and a rebase resolves their conflicts mechanically. A merge
+step still never waits, and the passed-over PRs still count toward the cap.
+
 ## Aged overlap recovery (observation only)
 
 When several approved bot pull requests conflict with the base and the cap
