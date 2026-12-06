@@ -437,6 +437,12 @@ pub(crate) fn targets(
     }
     let mut found = BTreeMap::new();
     for repo in names.into_values() {
+        if config
+            .deferred_midstreams
+            .contains(&repo.to_ascii_lowercase())
+        {
+            continue;
+        }
         let metadata = get(client, &format!("repos/{repo}"))?;
         let legacy = settings
             .forks

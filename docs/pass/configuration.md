@@ -9,6 +9,18 @@ not a new field to add to a deployment. It is not the poll/supervisor's
 agent-board.json and does not automatically accept the old caller file.
 The pinned executable/build reference belongs in the workflow, not this file.
 
+`retryTransport` (GitHub only, default `false`) keeps a dropped connection or
+timeout on a read from failing the whole pass. The shared client retries REST
+GETs, downloads and GraphQL queries at most twice, after 1 and 2 seconds for
+consecutive transport failures, within the existing retry deadline. Transport
+retries share the client's retry accounting with rate limits and REST server
+errors; they never resend a mutation or otherwise change write retry policy.
+The pass logs and defers an individual unreadable PR or a dynamically discovered
+midstream whose parent cannot be read; with `promote.publish`, such a fork
+holds repairs and hand-over as a failed publication discovery would. Required
+inventory reads, explicitly followed midstream parents and non-transient
+failures retain their existing error handling. `--check-config` still requires complete repository resolution.
+
 ## Organization repository entries
 
 Repository lists can mix explicit names with `{"org":"cgwalters-forge","forks":false}`.

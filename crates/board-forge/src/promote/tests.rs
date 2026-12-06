@@ -5894,6 +5894,7 @@ fn promotion_targets_require_metadata_and_the_actual_parent() {
 fn metadata_discovery_does_not_need_static_fork_entries() {
     for (origin, topic, fork, expected) in [
         ("fork", true, true, "selected"),
+        ("fork", true, true, "selected after deferral"),
         ("owned", true, true, "skip"),
         ("fork", false, true, "skip"),
         ("fork", true, false, "error"),
@@ -5902,7 +5903,7 @@ fn metadata_discovery_does_not_need_static_fork_entries() {
         value["promote"]["forks"] = json!({});
         value["midstream"] = json!({"owner":"cgwalters-forge","topic":"bot-midstream"});
         value["pr"] = json!({"fixPools":["claude"]});
-        let config = Config::parse(&value.to_string()).unwrap();
+        let mut config = Config::parse(&value.to_string()).unwrap();
         assert!(enabled(&config));
         let mut replay = scenario();
         let metadata = json!({"full_name":REPO,"fork":fork,
@@ -5910,11 +5911,20 @@ fn metadata_discovery_does_not_need_static_fork_entries() {
             "topics":if topic {json!(["bot-midstream"])} else {json!([])},
             "parent":{"full_name":"composefs/composefs-rs","default_branch":"trunk"}});
         *body(&mut replay, &format!("repos/{REPO}")) = metadata.clone();
+        let mut inventory = vec![metadata.clone()];
+        if expected == "selected after deferral" {
+            let name = "cgwalters-forge/another-fork";
+            let mut unread = metadata;
+            unread["full_name"] = json!(name);
+            inventory.push(unread);
+            config.deferred_midstreams.insert(name.into());
+            // No detail response for the deferred fork is recorded.
+        }
         replay.requests.push(json!({"request":{"get":format!("{API}orgs/cgwalters-forge/repos?type=public&per_page=100")},
-            "answer":{"status":200,"link":null,"body":[metadata]}}));
+            "answer":{"status":200,"link":null,"body":inventory}}));
         let result = targets(&replay, &config);
         match expected {
-            "selected" => {
+            "selected" | "selected after deferral" => {
                 let found = result.unwrap();
                 assert_eq!(found.len(), 1);
                 assert_eq!(found[REPO].base, "trunk");

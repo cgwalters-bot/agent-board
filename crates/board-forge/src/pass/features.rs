@@ -253,6 +253,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "pr.stopRepeatedEmpty",
             "promote.retryTransport",
             "replanIndependentPr",
+            "retryTransport",
         ] {
             off.display_only.classify(source, name.to_owned(), Bool);
         }

@@ -634,6 +634,8 @@ pub struct Config {
     repository_sources: Option<String>,
     #[serde(skip)]
     resolved_midstreams: Option<Vec<String>>,
+    #[serde(skip)]
+    pub(crate) deferred_midstreams: BTreeSet<String>,
     pub operator: String,
     pub bot: String,
     pub dispatch_repo: String,
@@ -650,6 +652,9 @@ pub struct Config {
     pub tracking_repo: Option<String>,
     #[serde(default)]
     pub follow: Vec<String>,
+    /// Retry interrupted GitHub reads so a lost connection need not fail the pass.
+    #[serde(default)]
+    pub retry_transport: bool,
     /// Off unless set: stage 2 also follows the repositories with this topic,
     /// and never merges in them, as if in `pr.noMerge` ([`midstream`]).
     pub midstream: Option<midstream::Midstream>,
@@ -1689,7 +1694,10 @@ impl Config {
         let sources = crate::repository_lists::Sources::take(&mut value)?;
         let midstreams = sources.resolve(&mut value, client, lines)?;
         let mut config = Self::parse(&value.to_string())?;
-        config.resolved_midstreams = midstreams;
+        if let Some(resolution) = midstreams {
+            config.resolved_midstreams = Some(resolution.midstreams);
+            config.deferred_midstreams = resolution.deferred;
+        }
         config.pools = source_pools(text)?;
         config.fix_bounds = self.fix_bounds.clone();
         Ok(Some(config))
@@ -1721,6 +1729,10 @@ impl Config {
     }
 
     fn check(&self) -> Result<()> {
+        ensure!(
+            !self.retry_transport || self.forgejo_board().is_none(),
+            "retryTransport supports GitHub only"
+        );
         let naming = if self.forgejo_board().is_some() {
             crate::forgejo::Naming::Forgejo
         } else {
@@ -5164,10 +5176,13 @@ fn hold_scope(config: &Config, response_scope: &str) -> String {
             // Options added after holds/v1 enter the scope only when enabled.
             macro_rules! legacy_fields {
                 ($($field:ident),+ $(,)?) => {{
+                    // Transport recovery doesn't change decisions from the same facts.
                     let Config {
                         $($field,)+
                         operator_intake_first,
                         replan_independent_pr,
+                        retry_transport: _,
+                        deferred_midstreams: _,
                     } = self.0;
                     let mut fields = f.debug_struct("Config");
                     $(fields.field(stringify!($field), $field);)+
@@ -7025,6 +7040,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     }
                 }
             }
+            // A fork whose parent read was deferred may still have published,
+            // so it holds like a failed discovery whether or not this one did.
+            poll.policy
+                .unavailable_publication_forks
+                .extend(config.deferred_midstreams.iter().cloned());
         }
         poll.policy.notification_intake = routes.as_ref().map(|r| r.staging.clone());
         poll.policy.notification_tracker_work = config.works_in(config.tracking_repo());

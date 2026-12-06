@@ -482,12 +482,19 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     }
                 }
                 Err(error) => {
-                    outcome.error(&format!("{}#{}", review.repo, review.number), &error);
+                    let item = format!("{}#{}", review.repo, review.number);
                     outcome.undecided.insert(review.repo.to_ascii_lowercase());
-                    outcome.lines[line] = if crate::pass::budget_spent(&error) {
-                        format!("{}#{} deferred: budget", review.repo, review.number)
+                    outcome.lines[line] = if error.is::<ReadTransportExhausted>() {
+                        // Unread is not idle: the poll keeps its pace.
+                        outcome.activity += 1;
+                        format!("{item} skipped: {error:#}; try next pass")
                     } else {
-                        format!("{}#{} error: {error:#}", review.repo, review.number)
+                        outcome.error(&item, &error);
+                        if crate::pass::budget_spent(&error) {
+                            format!("{item} deferred: budget")
+                        } else {
+                            format!("{item} error: {error:#}")
+                        }
                     };
                     failed.extend(stepped);
                 }
