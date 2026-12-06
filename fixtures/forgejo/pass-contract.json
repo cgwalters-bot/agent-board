@@ -180,6 +180,7 @@
     "promote.onApproval": {"verdict": "refused", "reason": "part of promotion, which has no reviewed Forgejo equivalent"},
     "promote.retryTransport": {"verdict": "refused", "reason": "part of promotion, which has no reviewed Forgejo equivalent"},
     "promote.followUpstream": {"verdict": "refused", "reason": "part of promotion, which has no reviewed Forgejo equivalent"},
+    "promote.carryRebasedApproval": {"verdict": "refused", "reason": "part of promotion, which has no reviewed Forgejo equivalent"},
     "promote.botAuthorEmails": {"verdict": "refused", "reason": "part of promotion, which has no reviewed Forgejo equivalent"},
     "promote.signoff.name": {"verdict": "refused", "reason": "part of promotion, which has no reviewed Forgejo equivalent"},
     "promote.signoff.email": {"verdict": "refused", "reason": "part of promotion, which has no reviewed Forgejo equivalent"},

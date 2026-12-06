@@ -2650,6 +2650,10 @@ struct FakeRewrite {
     legacy_checks: usize,
     /// Every compare prepared: a rebuild is one Git run.
     prepared: Vec<Value>,
+    /// Whether the outgoing commits after a fork base move change the patch.
+    patch_changed: bool,
+    /// Every upstream base the outgoing commits' patch-ids were checked on.
+    rebased: Vec<String>,
     pushed: Rc<RefCell<Option<String>>>,
 }
 
@@ -2662,6 +2666,8 @@ impl FakeRewrite {
             legacy_upstream_tip: Rc::clone(&forge.legacy_upstream_tip),
             legacy_checks: 0,
             prepared: vec![],
+            patch_changed: false,
+            rebased: vec![],
             pushed: Rc::clone(&forge.promote_ref),
         }
     }
@@ -2705,6 +2711,21 @@ impl rewrite::Rewrite for FakeRewrite {
             "does not match the approved replay tree"
         );
         Ok(())
+    }
+
+    fn patch_unchanged(
+        &mut self,
+        _: &Config,
+        _: &pass::promote::Fork,
+        pull: &Value,
+        commits: &rewrite::Commits,
+        onto: &str,
+        _: Option<&str>,
+    ) -> Result<bool> {
+        assert_eq!(pull["head"]["sha"], commits.head());
+        self.rebased.push(onto.into());
+        ensure!(!self.conflict, "rebase conflict");
+        Ok(!self.patch_changed)
     }
 
     fn publish(&mut self, _: &str, _: &str, head: &str, previous: Option<&str>) -> Result<()> {
@@ -4239,6 +4260,169 @@ fn fork_base_advance_after_the_head_push_holds_for_a_new_head() {
     let applied = apply(&forge, &config, forge.replay.now, 3).unwrap();
     assert!(applied[0].contains("push a new head"), "{applied:?}");
     assert!(forge.writes.borrow().is_empty());
+}
+
+/// agent-board#1345: midstream sync moves the fork base after the approved
+/// head was pushed. With `promote.carryRebasedApproval`, the cut stays at the
+/// tip the head was pushed on, and the approval carries only if those commits
+/// go out onto upstream with unchanged patch-ids.
+#[test]
+fn approval_carries_across_a_fork_base_move_only_with_an_unchanged_patch() {
+    let moved = "e".repeat(40);
+    let contained = "f".repeat(40);
+    let behind = "9".repeat(40);
+    // (case, moves since the head was pushed, patch changed, rebase
+    // conflicts, how the history deviates, expected hold)
+    for (case, moves, patch_changed, conflict, deviation, expected) in [
+        ("not moved", 0, false, false, "", None),
+        ("unchanged", 1, false, false, "", None),
+        ("behind", 1, false, false, "behind", None),
+        (
+            "changed",
+            1,
+            true,
+            false,
+            "",
+            Some("change the patch; push a new head"),
+        ),
+        ("conflict", 1, false, true, "", Some("rebase conflict")),
+        (
+            "beyond one page",
+            PAGE_SIZE,
+            false,
+            false,
+            "",
+            Some("moved more than 100 times"),
+        ),
+        (
+            "another ref",
+            1,
+            false,
+            false,
+            "foreign",
+            Some("branch activity for another ref"),
+        ),
+        (
+            "force push",
+            1,
+            false,
+            false,
+            "force",
+            Some("was not fast-forwarded from"),
+        ),
+        // The tip took in the PR's first commit (and reverted it): a review
+        // then showed only the rest, though every patch still matches.
+        (
+            "contains a PR commit",
+            1,
+            false,
+            false,
+            "contained",
+            Some("contains some of the PR's commits"),
+        ),
+    ] {
+        let (mut forge, mut config) = publication();
+        config.promote.as_mut().unwrap().carry_rebased_approval = true;
+        let approved = forge.fresh["base"]["sha"].as_str().unwrap().to_owned();
+        if moves > 0 {
+            let mut observed = forge.fresh.clone();
+            observed["base"]["sha"] = json!(moved);
+            base_evidence(&mut forge.replay, &observed, STALE, None);
+            // The branch's newest pushes, newest first: the moves since the
+            // head was pushed, then the push that set the approved tip, if on
+            // the page.
+            let reference = format!("refs/heads/{}", observed["base"]["ref"].as_str().unwrap());
+            let kind = if deviation == "force" {
+                "force_push"
+            } else {
+                "push"
+            };
+            let mut history: Vec<_> = (0..moves)
+                .map(|n| {
+                    let before = if n + 1 == moves { &approved } else { &moved };
+                    json!({"ref": reference, "before": before, "after": moved,
+                        "activity_type": kind, "timestamp": STALE})
+                })
+                .collect();
+            if moves < PAGE_SIZE {
+                let at = if deviation == "foreign" {
+                    "refs/heads/other"
+                } else {
+                    &reference
+                };
+                history.push(json!({"ref": at, "after": approved, "timestamp": BASE_SET}));
+            }
+            forge.replay.requests.push(json!({"request":{"get":format!(
+                "{API}repos/{REPO}/activity?ref={}&direction=desc&per_page={PAGE_SIZE}",
+                encode(&reference)
+            )},"answer":{"status":200,"body":history}}));
+            // A head cut behind the approved tip has an older merge base.
+            let reviewed = if deviation == "behind" {
+                &behind
+            } else {
+                &approved
+            };
+            let live = if deviation == "contained" {
+                &contained
+            } else {
+                reviewed
+            };
+            for (tip, merge_base) in [(&approved, reviewed), (&moved, live)] {
+                forge.replay.requests.push(json!({"request":{"get":format!(
+                    "{API}repos/{REPO}/compare/{tip}...{}?per_page=1",
+                    forge.fresh["head"]["sha"].as_str().unwrap()
+                )},"answer":{"status":200,"body":{"merge_base_commit":{"sha":merge_base}}}}));
+            }
+        }
+
+        let recorder = pass::Recorder::new(&forge);
+        let lines = preview(&recorder, &config, forge.replay.now).unwrap();
+        if expected.is_none_or(|why| why.contains("patch") || why.contains("conflict")) {
+            assert!(lines[0].starts_with("would promote "), "{case} {lines:?}");
+            assert_eq!(
+                lines[0].contains(&format!("fork base moved to {moved}")),
+                moves > 0,
+                "{case} {lines:?}"
+            );
+        }
+        let fixture = recording(&recorder.fixture(forge.replay.now).unwrap()).unwrap();
+        let recorded = Replay::from_json(&serde_json::from_str(&fixture).unwrap()).unwrap();
+        assert_eq!(preview(&recorded, &config, recorded.now).unwrap(), lines);
+
+        let mut git = FakeRewrite::new(&forge);
+        git.patch_changed = patch_changed;
+        git.conflict = conflict;
+        let applied = publish::apply_with(&forge, &config, forge.replay.now, 3, &mut git).unwrap();
+        match expected {
+            None => {
+                assert!(applied[0].starts_with("promoted "), "{case} {applied:?}");
+                assert_eq!(
+                    applied[0].ends_with(&format!(
+                        "approval carried across fork base move to {moved} (rebased patch unchanged)"
+                    )),
+                    moves > 0,
+                    "{case} {applied:?}"
+                );
+                let writes = forge.writes.borrow();
+                let receipt = handoff::decode(writes[2].2["body"].as_str().unwrap())
+                    .unwrap()
+                    .unwrap();
+                let cut = receipt.cut.unwrap();
+                assert_eq!(cut.fork_base, approved, "{case}");
+                // The outgoing commits are checked on their upstream base.
+                let checked = if moves > 0 { vec![cut.onto] } else { vec![] };
+                assert_eq!(git.rebased, checked, "{case}");
+            }
+            Some(why) => {
+                assert!(
+                    applied[0].starts_with(&format!("hold promote {REPO}#34: "))
+                        && applied[0].contains(why),
+                    "{case} {applied:?}"
+                );
+                assert!(forge.writes.borrow().is_empty(), "{case}");
+            }
+        }
+    }
 }
 
 #[test]
