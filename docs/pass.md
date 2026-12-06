@@ -82,7 +82,7 @@ not migrated by this change:
 | `pass/forgejo/epics.rs`: Forgejo planning task | Planning procedure remains built in; `guidance` is not yet supported on Forgejo. Migration there is deferred rather than silently accepting an unsupported mapping. |
 | `pass/revisit.rs`, `pass/forgejo.rs`, `pass/sweep.rs`: revisit/sweep tasks | Evidence, close/plan/question and epic-attachment guidance remain built in. Feature controls select work, not caller prose. |
 | `pass/maintain.rs`: digest task and `PLAN_PLACEHOLDER` | Digest format, assessment and reply-drafting instructions remain built in; caller config selects the digest, not its editorial policy. |
-| `poll.rs`: continuation, rebase, fix, queue-diagnostic and review tasks | Remaining task procedure should use repository or midstream guidance. Existing poll settings choose routing and bounds, not replacement prompts. |
+| `poll.rs` and `poll/`: continuation, rebase, fix, queue-diagnostic and review tasks | Remaining task procedure should use repository or midstream guidance. Existing poll settings choose routing and bounds, not replacement prompts. |
 | `pass/holds.rs`: hold/inbox asks and recommendations | Derived review/promotion/approval and digest wording remains built in. It describes controller decisions, not agent instructions; separate presentation policy from schemas and action identities before moving any of it. |
 
 Neutral protocol text stays: plan/verdict fences and schemas, receipt markers,
