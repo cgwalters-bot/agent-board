@@ -3345,9 +3345,10 @@ struct Bounds {
     by_operation: RefCell<BTreeMap<String, OperationCounts>>,
     root_reads: RefCell<Option<RootReads>>,
     schedule_rest: RefCell<BTreeMap<&'static str, schedule_rest::Counts>>,
-    /// An optional schedule REST read is under way, whether one met the
-    /// REST primary limit, and the requests they spent of their own
-    /// allowance rather than [`Self::left`] ([`schedule_rest`]).
+    /// An optional schedule REST read, or the poll's failure evidence
+    /// ([`Rest::optional`]), is under way, whether one met the REST primary
+    /// limit, and the requests schedule's spent of their own allowance
+    /// rather than [`Self::left`] ([`schedule_rest`]).
     optional_rest: Cell<bool>,
     rest_exhausted: Cell<bool>,
     rest_spent: Cell<usize>,
@@ -4379,6 +4380,14 @@ impl<C: Rest> Rest for Budget<'_, C> {
     /// time bound.
     fn under_way(&self, on: bool) {
         self.bounds.finishing.set(on);
+    }
+
+    fn optional(&self, on: bool) {
+        self.bounds.optional_rest.set(on);
+    }
+
+    fn rest_exhausted(&self) -> bool {
+        self.bounds.rest_exhausted.get()
     }
 
     fn share_left(&self) -> Option<usize> {

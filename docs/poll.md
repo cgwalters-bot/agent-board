@@ -240,19 +240,22 @@ Where a harness head would take a fix round or stop for its failed checks
 alone (nothing else, such as a conflict, a review asking for changes, a stack
 step or an operator answer, would), and no check is pending, the poll reads the
 check rollup of its base branch's tip once a pass for each base. If every
-failed check of the head is also failing there as the same check with the same
-conclusion, the head waits with `pre-existing failure on base: CHECK (BASE RUN)`
+failed check of the head is also failing there as the same Actions check with
+the same conclusion, failing step name and first error, the head waits with
+`pre-existing failure on base: CHECK (BASE RUN)`
 instead, also on the head a round left unchanged: no round, label or stop. With
 `checkReruns` or `reruns`, the failed jobs still run once more first. A check
-run is the same check only by its name, app and workflow, a status by its
-context; the base's newest run of it, whatever its event, counts, a cancelled
-run is no failure to share, a check run without an app matches nothing, and a
-base rollup past one page matches nothing. A failure the base does not
-share or a merge-group failure keeps the usual decision. A head's failure of a
-check the base fails too is taken as the base's, even where the head broke it
-another way or set out to fix it; the wait says so each pass, and once the
-base's check passes, the next pass decides as before. A fix run's report that
-says the same carries no reason code, so its prose decides nothing here.
+run is the same check only by its name, app and workflow; the base's newest
+run of it counts, whatever its event. The first failure annotation, or a
+recognizable error logged during the failed step, is compared after normalizing
+digits and identifiable directory paths. A generic process exit message is not
+evidence. For at most four candidate pairs per pull request, the poll reads the
+job, one page of annotations and, when needed, a log smaller than 256 KiB for
+each side, without using the request margin for the ordinary PR decision. A
+different or missing failure, a cancelled run, a status context, a merge-group
+failure, or an incomplete base rollup keeps the usual decision. If the lookup
+fails, the poll logs a diagnostic and keeps that decision too. The next pass
+checks again.
 
 Deployment requires tracker `.github/pass.json` key `pr.baseFailures` set to
 `true`; no caller configuration is changed here.

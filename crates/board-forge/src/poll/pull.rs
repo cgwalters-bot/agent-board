@@ -755,7 +755,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             if !matches!(
                 otherwise.action,
                 "fix" | "needs-human" | "triage" | "triage-grant" | "rebase"
-            ) && let Some(failures) = self.failing_on_base(repo, &pull, &checks.failed)?
+            ) && let Some(failures) = self.failing_on_base(repo, &pull, &checks.failed).unwrap_or_else(|error| {
+                eprintln!("{repo}#{number}: could not compare failures with base; keeping the original decision: {error:#}");
+                None
+            })
             {
                 let said: Vec<String> = failures
                     .iter()

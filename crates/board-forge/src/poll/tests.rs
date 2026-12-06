@@ -3399,6 +3399,13 @@ struct Fake {
     missing: Vec<String>,
     /// URLs GitHub answers 500 for.
     failing: Vec<String>,
+    /// URLs GitHub refuses under the REST primary limit. As the pass's
+    /// breaker does, a refusal outside optional reads ([`Rest::optional`])
+    /// refuses every request after it.
+    rest_quota: Vec<String>,
+    optional: Cell<bool>,
+    rest_exhausted: Cell<bool>,
+    tripped: Cell<bool>,
     downloads: BTreeMap<String, Vec<u8>>,
     pulls: BTreeMap<u64, Value>,
     /// Leave `Link` out of 304s, as a response without metadata may.
@@ -3512,6 +3519,18 @@ impl Rest for Fake {
         if self.failing.iter().any(|m| m == url) {
             bail!("GET {url}: GitHub HTTP status 500: boom");
         }
+        ensure!(
+            !self.tripped.get(),
+            "GET {url}: not sent after a rate limit"
+        );
+        if self.rest_quota.iter().any(|m| m == url) {
+            match self.optional.get() {
+                true => self.rest_exhausted.set(true),
+                false => self.tripped.set(true),
+            }
+            return Err(anyhow::Error::from(crate::github::RestExhausted)
+                .context(crate::github::RateLimited(format!("GET {url}: 403"))));
+        }
         let (etag, modified, next, body) = self
             .rest
             .get(url)
@@ -3570,6 +3589,10 @@ impl Rest for Fake {
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        ensure!(
+            !self.tripped.get(),
+            "{method} {url}: not sent after a rate limit"
+        );
         self.writes
             .borrow_mut()
             .push((format!("{method} {url}"), body.clone()));
@@ -3579,10 +3602,19 @@ impl Rest for Fake {
             None => Ok((201, json!({"id": 99}))),
         }
     }
+
+    fn optional(&self, on: bool) {
+        self.optional.set(on);
+    }
+
+    fn rest_exhausted(&self) -> bool {
+        self.rest_exhausted.get()
+    }
 }
 
 impl Transport for Fake {
     fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        ensure!(!self.tripped.get(), "GraphQL: not sent after a rate limit");
         if query == action_first::SCREEN || query == action_first::screen_query(true) {
             let nodes: Vec<Value> = self
                 .pulls
@@ -3658,6 +3690,7 @@ impl Transport for Fake {
             self.base_check_reads
                 .borrow_mut()
                 .push(variables["branch"].clone());
+            ensure!(!self.refused.contains(&query), "GraphQL: refused");
             return Ok(json!({"repository": {"ref": self.base_ref}}));
         }
         if query == STOP_REQUEST_QUERY {

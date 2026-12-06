@@ -137,6 +137,14 @@ pub trait Rest {
     /// finish past the stage's share, as a claim already posted must reach
     /// its run, and run counts that bound `wip` must be whole.
     fn under_way(&self, _on: bool) {}
+    /// Optional REST reads are under way from here (`true`) until they are
+    /// done: one refused under the REST primary limit stops only the
+    /// optional REST reads after it, not the pass's other requests.
+    fn optional(&self, _on: bool) {}
+    /// Whether an optional REST read met the REST primary limit this pass.
+    fn rest_exhausted(&self) -> bool {
+        false
+    }
 }
 
 /// Which of a repository's pull requests one turn of the walk takes: the

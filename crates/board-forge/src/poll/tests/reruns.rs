@@ -1686,10 +1686,11 @@ fn a_failed_review_run_alone_is_re_run_not_fixed() {
 fn a_check_failing_on_base_too_takes_no_round_or_stop() {
     let head = text(&fixture("pull-470"), "/headRefOid").to_owned();
     let short_head = short(&head);
-    let failed = json!({"status": "COMPLETED", "conclusion": "FAILURE"});
+    let failed = json!({"status": "COMPLETED", "conclusion": "FAILURE", "databaseId": 2,
+                       "detailsUrl": format!("https://github.com/{REPO}/actions/runs/22/job/202")});
     let base_check = |name: &str, workflow: Option<u64>, conclusion: &str| {
         json!({"__typename": "CheckRun", "databaseId": 1, "name": name, "status": "COMPLETED",
-                "conclusion": conclusion, "detailsUrl": format!("https://github.com/{REPO}/runs/1"),
+                "conclusion": conclusion, "detailsUrl": format!("https://github.com/{REPO}/actions/runs/11/job/101"),
                 "checkSuite": {"app": {"databaseId": 15368},
                     "workflowRun": workflow.map(|w| json!({"workflow": {"databaseId": w}}))}})
     };
@@ -1699,20 +1700,59 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
                 "nodes": checks, "pageInfo": {"hasNextPage": more}}}}})
     };
     let red = || tip(vec![base_check("rust", None, "FAILURE")], false);
+    let evidence = |fake: &mut Fake, job, check, step: &str, message: &str| {
+        fake.page(
+            &format!("repos/{REPO}/actions/jobs/{job}"), None, None,
+            json!({"run_id": 77, "check_run_url": format!("{API_ROOT}repos/{REPO}/check-runs/{check}"),
+                   "steps": [{"name": step, "conclusion": "failure",
+                              "started_at": "2026-10-12T01:00:00Z", "completed_at": "2026-10-12T01:01:00Z"}]}),
+        );
+        fake.page(
+            &format!("repos/{REPO}/check-runs/{check}/annotations?per_page=50"),
+            None,
+            None,
+            json!([{"annotation_level": "failure", "message": message}]),
+        );
+    };
     let waits = format!(
-        "{REPO}#470 {short_head} wait: {}rust (https://github.com/{REPO}/runs/1)",
+        "{REPO}#470 {short_head} wait: {}rust (https://github.com/{REPO}/actions/runs/11/job/101)",
         base_failures::PRE_EXISTING
     );
     let fix = format!("{REPO}#470 {short_head} fix:");
     let stop = format!("{REPO}#470 {short_head} needs-human:");
     // Name, whether enabled, the head's failed checks, the base's `ref`
-    // (null: deleted), the pull request's other changes, the start of the
+    // (null: deleted, false: failed lookup), other changes, the start of the
     // step's line and whether the base was read.
     type Case<'a> = (&'a str, bool, Value, Value, Value, &'a String, bool);
     #[rustfmt::skip]
         let cases: Vec<Case> = vec![
             ("off by default it takes a fix round", false, json!({"rust": failed}), red(), json!({}), &fix, false),
             ("the same check failing on base waits", true, json!({"rust": failed}), red(), json!({}), &waits, true),
+            ("the same error in a log waits", true, json!({"rust": failed}), red(), json!({"baseLog": "same"}), &waits, true),
+            ("an earlier common error does not hide a later regression", true, json!({"rust": failed}), red(),
+                json!({"baseLog": "earlier"}), &fix, true),
+            ("an ambiguous first error does not match a later line", true, json!({"rust": failed}), red(),
+                json!({"baseLog": "boundary"}), &fix, true),
+            ("another step takes a fix round", true, json!({"rust": failed}), red(), json!({"baseStep": "Build"}), &fix, true),
+            ("another error takes a fix round", true, json!({"rust": failed}), red(), json!({"baseError": "error: type mismatch"}), &fix, true),
+            ("matching annotation headers do not hide different errors", true, json!({"rust": failed}), red(),
+                json!({"headError": "Traceback (most recent call last):\nKeyError: build", "baseError": "Traceback (most recent call last):\nValueError: test"}), &fix, true),
+            ("slash-delimited errors are not paths", true, json!({"rust": failed}), red(),
+                json!({"headError": "error: expected read/write", "baseError": "error: expected append/write"}), &fix, true),
+            ("HTTP routes are not paths", true, json!({"rust": failed}), red(),
+                json!({"headError": "error: GET /billing/status failed", "baseError": "error: GET /search/status failed"}), &fix, true),
+            ("another error out of rounds stops", true, json!({"rust": failed}), red(),
+                json!({"baseError": "error: type mismatch", "rounds": FIX_ROUNDS}), &stop, true),
+            ("no failing step takes a fix round", true, json!({"rust": failed}), red(), json!({"baseStep": ""}), &fix, true),
+            ("a generic exit alone takes a fix round", true, json!({"rust": failed}), red(),
+                json!({"baseLog": "generic"}), &fix, true),
+            ("a failed evidence read takes a fix round", true, json!({"rust": failed}), red(),
+                json!({"baseError": null}), &fix, true),
+            ("a REST quota on evidence leaves the fix", true, json!({"rust": failed}), red(), json!({"quota": true}), &fix, true),
+            ("a failed base lookup takes a fix round", true, json!({"rust": failed}), json!(false), json!({}), &fix, true),
+            ("a failed base lookup out of rounds stops", true, json!({"rust": failed}), json!(false),
+                json!({"rounds": FIX_ROUNDS}), &stop, true),
+            ("a tight budget leaves room for the fix", true, json!({"rust": failed}), red(), json!({"tight": true}), &fix, false),
             ("a head out of fix rounds waits rather than stops", true, json!({"rust": failed}), red(),
                 json!({"rounds": FIX_ROUNDS}), &waits, true),
             ("off by default a head out of fix rounds stops", false, json!({"rust": failed}), red(),
@@ -1738,6 +1778,58 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
         for apply in [false, true] {
             let mut fake = github();
             let mut change = change.clone();
+            let fields = change.as_object_mut().unwrap();
+            let tight = fields.remove("tight").is_some();
+            let quota = fields.remove("quota").is_some();
+            if quota {
+                fake.rest_quota
+                    .push(format!("{API_ROOT}repos/{REPO}/actions/jobs/202"));
+            }
+            let step = fields.remove("baseStep").unwrap_or(json!("Test"));
+            let log = fields.remove("baseLog");
+            let head_error = fields.remove("headError").unwrap_or(json!(
+                "error: assertion failed at /home/runner/work/head/test.rs:12:9"
+            ));
+            let message = fields.remove("baseError").unwrap_or_else(|| match log {
+                Some(_) => json!("Process completed with exit code 1."),
+                None => json!("error: assertion failed at /root/base/test.rs:30:4"),
+            });
+            evidence(&mut fake, 202, 2, "Test", head_error.as_str().unwrap());
+            evidence(
+                &mut fake,
+                101,
+                1,
+                step.as_str().unwrap(),
+                message.as_str().unwrap_or_default(),
+            );
+            if message.is_null() {
+                fake.failing.push(format!(
+                    "{API_ROOT}repos/{REPO}/check-runs/1/annotations?per_page=50"
+                ));
+            }
+            if let Some(log) = log {
+                let bytes = match log.as_str().unwrap() {
+                    "same" => {
+                        "2026-10-12T01:00:10.0Z ##[error]error: assertion failed at /tmp/checkout/test.rs:99:6\n"
+                    }
+                    "earlier" => concat!(
+                        "2026-10-12T00:59:55.0Z ##[error]error: assertion failed at /tmp/checkout/test.rs:99:6\n",
+                        "2026-10-12T01:00:10.0Z ##[error]error: unbound variable\n"
+                    ),
+                    "boundary" => concat!(
+                        "2026-10-12T01:00:00.2Z ##[error]error: unbound variable\n",
+                        "2026-10-12T01:00:10.0Z ##[error]error: assertion failed at /tmp/checkout/test.rs:99:6\n"
+                    ),
+                    "generic" => {
+                        "2026-10-12T01:00:10.0Z ##[error]Process completed with exit code 2.\n"
+                    }
+                    other => panic!("unknown log fixture {other}"),
+                };
+                fake.downloads.insert(
+                    format!("{API_ROOT}repos/{REPO}/actions/jobs/101/logs"),
+                    bytes.as_bytes().to_vec(),
+                );
+            }
             if let Some(rounds) = change.as_object_mut().unwrap().remove("rounds") {
                 let marker = json!({"rounds": rounds, "sha": "e".repeat(40)});
                 fake.page(
@@ -1753,6 +1845,9 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
             }
             fake.pulls.insert(470, pull("pull-470", change));
             fake.base_ref = (!base.is_null()).then(|| base.clone());
+            if base == false {
+                fake.refused.push(base_failures::BASE_CHECKS_QUERY);
+            }
             fake.answers.borrow_mut().insert(
                 format!("{API_ROOT}repos/{REPO}/labels"),
                 vec![(422, json!({}))],
@@ -1760,6 +1855,28 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
             let mut cfg = config();
             cfg.policy.base_failures = enabled;
             let dispatcher = Fake::default();
+            if tight {
+                let mut pass = Pass::new(&fake, &fake, &cfg, now());
+                pass.remaining = PULL_SHARE_MARGIN;
+                pass.apply = if apply { applying(&dispatcher) } else { None };
+                let (got, _, _, _) = pass
+                    .pull(
+                        REPO,
+                        470,
+                        (false, None),
+                        &mut BTreeMap::new(),
+                        &mut PullObservations::default(),
+                    )
+                    .unwrap();
+                assert!(got.starts_with(line.as_str()), "{name}: {got}");
+                assert!(fake.base_check_reads.borrow().is_empty());
+                assert_eq!(
+                    dispatcher.writes.borrow().is_empty(),
+                    !apply,
+                    "{name}: {got}"
+                );
+                continue;
+            }
             let follow = [REPO.to_owned()];
             let outcome = run_capped(
                 &fake,
@@ -1772,6 +1889,7 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
                 now(),
             )
             .unwrap();
+            assert_eq!(outcome.errors, 0, "{name}: {:?}", outcome.lines);
             let got = outcome.lines.last().unwrap();
             assert!(
                 got.starts_with(line.as_str()),
@@ -1784,6 +1902,10 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
                 vec![]
             };
             assert_eq!(*reads, expected, "{name} (apply {apply})");
+            assert_eq!(fake.rest_exhausted.get(), quota, "{name}");
+            if quota && apply {
+                assert_ne!(written(&dispatcher.writes), Vec::<String>::new(), "{name}");
+            }
             if apply && *line == waits {
                 assert_eq!(written(&fake.writes), Vec::<String>::new(), "{name}");
                 assert_eq!(written(&dispatcher.writes), Vec::<String>::new(), "{name}");
@@ -1795,8 +1917,12 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
     for check_reruns in [true, false] {
         let mut fake = failed_check_github();
         let p = fake.pulls.get_mut(&470).unwrap();
-        p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0]["checkSuite"] =
-            json!({"app": {"databaseId": 15368}});
+        let check =
+            &mut p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0];
+        check["checkSuite"] = json!({"app": {"databaseId": 15368}});
+        check["databaseId"] = 2.into();
+        evidence(&mut fake, 88, 2, "Test", "error: assertion failed");
+        evidence(&mut fake, 101, 1, "Test", "error: assertion failed");
         fake.base_ref = Some(tip(vec![base_check("ci", None, "FAILURE")], false));
         let mut cfg = config();
         cfg.policy.base_failures = true;

@@ -260,7 +260,7 @@ impl Reader<'_> {
 
 /// First error, not a trailing process exit annotation. Preserve digits/SHAs:
 /// different error codes and test names must not acquire the same identity.
-fn first_error(log: &str) -> Option<(String, String)> {
+pub(crate) fn first_error(log: &str) -> Option<(String, String)> {
     let clean = crate::supervise::health::strip_colours(log);
     let mut test = String::new();
     for line in clean.lines() {

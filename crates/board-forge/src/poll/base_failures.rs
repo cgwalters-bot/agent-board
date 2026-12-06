@@ -23,6 +23,103 @@ pub(super) const PRE_EXISTING: &str = "pre-existing failure on base: ";
 /// The conclusion of a run stopped before it judged anything.
 const CANCELLED: &str = "CANCELLED";
 
+/// Do not let a large failed matrix spend the poll's budget on optional evidence.
+const MAX_FAILURE_PAIRS: usize = 4;
+
+const ANNOTATIONS_PER_PAGE: usize = 50;
+const JOB_LOG_BYTES: u64 = 256 * 1024;
+/// One job, one annotations page, and at most one log download on each side.
+const PAIR_READS: usize = 6;
+
+#[derive(PartialEq, Eq)]
+struct Failure {
+    step: String,
+    error: String,
+}
+
+/// Compare the text, not runner directories, line numbers or other changing
+/// numbers. Keep the file name and punctuation as evidence of what failed.
+fn error_signature(line: &str) -> Option<String> {
+    let line = line.trim();
+    let line = line.strip_prefix("##[error]").unwrap_or(line).trim();
+    if line.is_empty()
+        || line
+            .to_ascii_lowercase()
+            .contains("process completed with exit code")
+    {
+        return None;
+    }
+    let mut signature = String::new();
+    for word in line.split_whitespace() {
+        if !signature.is_empty() {
+            signature.push(' ');
+        }
+        let unquoted = word.trim_start_matches(['"', '\'', '`', '(', '[']);
+        // A bare slash-prefixed token could be an HTTP route, not a file.
+        let path = [
+            "/home/runner/",
+            "/__w/",
+            "/github/workspace/",
+            "/root/",
+            "/tmp/",
+            "./",
+            "../",
+        ]
+        .iter()
+        .any(|prefix| unquoted.starts_with(prefix))
+            || matches!(unquoted.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
+        let word = if path {
+            unquoted
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(word)
+        } else {
+            word
+        };
+        let mut digit = false;
+        for c in word.chars() {
+            if c.is_ascii_digit() {
+                if !digit {
+                    signature.push('#');
+                }
+                digit = true;
+            } else {
+                signature.push(c);
+                digit = false;
+            }
+        }
+    }
+    Some(signature)
+}
+
+/// Job logs interleave all steps. Only use lines strictly inside the failed
+/// step's time window; API timestamps have only second precision.
+fn step_error(step: &Value, log: &str) -> Option<String> {
+    let start = OffsetDateTime::parse(text(step, "/started_at"), &Rfc3339).ok()?;
+    let end = OffsetDateTime::parse(text(step, "/completed_at"), &Rfc3339).ok()?;
+    for line in log.lines() {
+        let Some((stamp, _)) = line.split_once(' ') else {
+            continue;
+        };
+        let Ok(at) = OffsetDateTime::parse(stamp, &Rfc3339) else {
+            continue;
+        };
+        if at.unix_timestamp() < start.unix_timestamp() || at >= end {
+            continue;
+        }
+        if let Some((_, error)) = crate::ci_health::first_error(line) {
+            // The previous step could also have logged during this second.
+            // Do not skip an ambiguous first error to match a later one.
+            if at.unix_timestamp() == start.unix_timestamp() {
+                return None;
+            }
+            return error_signature(&error);
+        }
+    }
+    None
+}
+
 /// A rollup entry's check, as the base's must match the head's: a check run
 /// by its name, app and workflow, a status by its context. A check run
 /// without its app is no one's, so it matches nothing.
@@ -58,14 +155,15 @@ fn state(c: &Value) -> &str {
 /// base's result. A cancelled run failed nothing to share. A name that is
 /// no rollup entry's, such as a merge-group check or one pending past
 /// `redChecks`, is not, and neither is no failure.
-pub(super) fn base_failures(
+fn base_failures(
     pull: &Value,
     failed: &[(String, Option<String>)],
     base: &str,
     contexts: &[Value],
-) -> Option<Vec<(String, String)>> {
+    mut same_failure: impl FnMut(&Value, &Value) -> Result<bool>,
+) -> Result<Option<Vec<(String, String)>>> {
     if failed.is_empty() {
-        return None;
+        return Ok(None);
     }
     let run_id = |c: &Value| c["databaseId"].as_u64();
     let mut newest = BTreeMap::new();
@@ -86,37 +184,72 @@ pub(super) fn base_failures(
     let head_failed: Vec<_> = current_check_contexts(pull)
         .filter(|c| FAILED.contains(&state(c)))
         .collect();
-    failed
-        .iter()
-        .map(|(name, _)| {
-            let same: Vec<_> = head_failed
-                .iter()
-                .filter(|c| identity(c).is_some_and(|(n, _, _)| n == name))
-                .collect();
-            let mut at = None;
-            for c in &same {
-                let conclusion = state(c);
-                if conclusion == CANCELLED {
-                    return None;
-                }
-                let mut runs = base_runs(identity(c)?).peekable();
-                runs.peek()?;
-                for b in runs {
-                    if state(b) != conclusion {
-                        return None;
-                    }
-                    at = b["detailsUrl"]
-                        .as_str()
-                        .or(b["targetUrl"].as_str())
-                        .map(str::to_owned);
-                }
+    let mut pairs = Vec::new();
+    let mut matched: Vec<(String, String)> = Vec::new();
+    for (name, _) in failed {
+        // Runs of one name from several events are each in `failed`, but
+        // they are compared once, and count once against the cap.
+        if matched.iter().any(|(m, _)| m == name) {
+            continue;
+        }
+        let before = pairs.len();
+        let mut at = None;
+        for c in head_failed.iter().copied().filter(|c| {
+            text(
+                c,
+                if c["__typename"] == "CheckRun" {
+                    "/name"
+                } else {
+                    "/context"
+                },
+            ) == name
+        }) {
+            let Some(check) = identity(c) else {
+                return Ok(None);
+            };
+            let conclusion = state(c);
+            if c["__typename"] != "CheckRun" || conclusion == CANCELLED {
+                return Ok(None);
             }
-            (!same.is_empty()).then(|| (name.clone(), at.unwrap_or_else(|| base.to_owned())))
-        })
-        .collect()
+            let mut runs = base_runs(check).peekable();
+            if runs.peek().is_none() {
+                return Ok(None);
+            }
+            for b in runs {
+                if state(b) != conclusion {
+                    return Ok(None);
+                }
+                if pairs.contains(&(c, b)) {
+                    continue;
+                }
+                if pairs.len() == MAX_FAILURE_PAIRS {
+                    return Ok(None);
+                }
+                pairs.push((c, b));
+                at = b["detailsUrl"].as_str();
+            }
+        }
+        if pairs.len() == before {
+            return Ok(None);
+        }
+        matched.push((name.clone(), at.unwrap_or(base).to_owned()));
+    }
+    for (head, base) in pairs {
+        if !same_failure(head, base)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(matched))
 }
 
 impl<R: Rest, G: Transport> Pass<'_, R, G> {
+    /// Optional evidence must leave the usual PR decision margin intact.
+    fn has_failure_read_budget(&self, reads: usize) -> bool {
+        let needed = PULL_SHARE_MARGIN + reads;
+        self.remaining.saturating_sub(self.turn_floor.unwrap_or(0)) >= needed
+            && self.rest.share_left().is_none_or(|left| left >= needed)
+    }
+
     /// [`base_failures`] of `pull` at the tip of its base branch, read once
     /// a pass for each base.
     pub(super) fn failing_on_base(
@@ -128,6 +261,12 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         let branch = text(pull, "/baseRefName");
         let key = (repo.to_ascii_lowercase(), branch.to_owned());
         if !self.base_checks.contains_key(&key) {
+            if !self.has_failure_read_budget(1) {
+                return Ok(None);
+            }
+            // Cache a failed lookup too, so other heads on this base do not
+            // retry it during this pass.
+            self.base_checks.insert(key.clone(), Default::default());
             let (owner, name) = repo.split_once('/').context("repository")?;
             self.spend()?;
             let data = self.graphql.graphql(
@@ -150,8 +289,76 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             };
             self.base_checks.insert(key.clone(), (at, contexts));
         }
-        let (at, contexts) = &self.base_checks[&key];
-        Ok(base_failures(pull, failed, at, contexts))
+        let (at, contexts) = self.base_checks[&key].clone();
+        base_failures(pull, failed, &at, &contexts, |head, base| {
+            if self.rest.rest_exhausted() || !self.has_failure_read_budget(PAIR_READS) {
+                return Ok(false);
+            }
+            // The REST quota these reads meet must not stop the GraphQL
+            // recheck before the fix or stop that follows them.
+            self.rest.optional(true);
+            let same = self.same_failure(repo, head, base);
+            self.rest.optional(false);
+            same
+        })
+    }
+
+    fn same_failure(&mut self, repo: &str, head: &Value, base: &Value) -> Result<bool> {
+        let Some(head) = self.failure(repo, head)? else {
+            return Ok(false);
+        };
+        Ok(self.failure(repo, base)?.as_ref() == Some(&head))
+    }
+
+    /// An Actions job's first failed step and first meaningful error. Missing
+    /// evidence never establishes a match, including for non-Actions checks.
+    fn failure(&mut self, repo: &str, check: &Value) -> Result<Option<Failure>> {
+        let Some(id) = job_id(repo, text(check, "/detailsUrl")) else {
+            return Ok(None);
+        };
+        let job = self.get(&format!("repos/{repo}/actions/jobs/{id}"))?;
+        let Some(step) = nodes(&job, "/steps")
+            .iter()
+            .find(|s| s["conclusion"] == "failure")
+            .filter(|s| !text(s, "/name").trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        let Some(run) =
+            check_run_id(repo, &job).filter(|id| check["databaseId"].as_u64() == Some(*id))
+        else {
+            return Ok(None);
+        };
+        let annotations = self.get(&format!(
+            "repos/{repo}/check-runs/{run}/annotations?per_page={ANNOTATIONS_PER_PAGE}"
+        ))?;
+        let error = annotations
+            .as_array()
+            .context("annotations are not an array")?
+            .iter()
+            .find(|a| a["annotation_level"] == "failure")
+            .and_then(|a| error_signature(text(a, "/message")));
+        let error = match error {
+            Some(error) => Some(error),
+            None => {
+                self.spend()?;
+                let log = self.rest.download(
+                    &format!("{API_ROOT}repos/{repo}/actions/jobs/{id}/logs"),
+                    JOB_LOG_BYTES,
+                )?;
+                if log.len() as u64 >= JOB_LOG_BYTES {
+                    return Ok(None);
+                }
+                step_error(
+                    step,
+                    std::str::from_utf8(&log).context("job log is not UTF-8")?,
+                )
+            }
+        };
+        Ok(error.map(|error| Failure {
+            step: text(step, "/name").into(),
+            error,
+        }))
     }
 }
 
@@ -168,6 +375,58 @@ mod tests {
 
     fn status(context: &str, state: &str) -> Value {
         json!({"__typename": "StatusContext", "context": context, "state": state})
+    }
+
+    #[test]
+    fn a_large_matrix_does_not_read_failure_evidence() {
+        let checks: Vec<_> = (0..=MAX_FAILURE_PAIRS)
+            .map(|i| run(&format!("job {i}"), Some(15368), Some(7), "FAILURE"))
+            .collect();
+        let pull = json!({"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": checks}}}}]}});
+        let failed: Vec<_> = checks
+            .iter()
+            .map(|c| (text(c, "/name").into(), None))
+            .collect();
+        let result = base_failures(&pull, &failed, "main", &checks, |_, _| {
+            panic!("oversized match must not read evidence")
+        });
+        assert_eq!(result.unwrap(), None);
+    }
+
+    #[test]
+    fn runs_of_one_name_are_compared_once() {
+        let debian = |id: u64, event: &str| {
+            let mut c = run("Debian", Some(15368), Some(7), "FAILURE");
+            c["databaseId"] = id.into();
+            c["checkSuite"]["workflowRun"]["event"] = event.into();
+            c
+        };
+        let rust = run("rust", Some(15368), Some(9), "FAILURE");
+        let head = vec![debian(1, "push"), debian(2, "pull_request"), rust.clone()];
+        let pull = json!({"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": head}}}}]}});
+        let failed: Vec<_> = ["Debian", "Debian", "rust"]
+            .iter()
+            .map(|f| ((*f).to_owned(), None))
+            .collect();
+        let mut reads = 0;
+        let result = base_failures(
+            &pull,
+            &failed,
+            "main",
+            &[debian(3, "push"), rust],
+            |_, _| {
+                reads += 1;
+                Ok(true)
+            },
+        );
+        let at = |name: &str| {
+            (
+                name.to_owned(),
+                format!("https://github.com/o/r/runs/{name}"),
+            )
+        };
+        assert_eq!(result.unwrap(), Some(vec![at("Debian"), at("rust")]));
+        assert_eq!(reads, 3);
     }
 
     #[test]
@@ -195,8 +454,7 @@ mod tests {
         let cases: Vec<Case> = vec![
             ("the same check failing on base", vec![debian()], vec!["Debian"], vec![debian()],
                 Some(vec![("Debian", "https://github.com/o/r/runs/Debian")])),
-            ("a status failing on base", vec![status("ci", "FAILURE")], vec!["ci"], vec![status("ci", "FAILURE")],
-                Some(vec![("ci", "main at abc")])),
+            ("a status has no step evidence", vec![status("ci", "FAILURE")], vec!["ci"], vec![status("ci", "FAILURE")], None),
             ("no failure", vec![], vec![], vec![debian()], None),
             ("passing on base", vec![debian()], vec!["Debian"], vec![run("Debian", Some(15368), Some(7), "SUCCESS")], None),
             ("absent on base", vec![debian()], vec!["Debian"], vec![], None),
@@ -232,7 +490,7 @@ mod tests {
                     .collect::<Vec<_>>()
             });
             assert_eq!(
-                base_failures(&pull, &failed, "main at abc", &base),
+                base_failures(&pull, &failed, "main at abc", &base, |_, _| Ok(true)).unwrap(),
                 expected,
                 "{name}"
             );
