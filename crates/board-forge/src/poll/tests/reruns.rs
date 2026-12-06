@@ -533,6 +533,173 @@ pub(super) fn failed_check_github() -> Fake {
 }
 
 #[test]
+fn runner_queue_timeouts_wait_without_fixing_or_parking() {
+    for (case, enabled, action, reason) in [
+        ("disabled", false, "fix", "ci"),
+        (
+            "confirmed",
+            true,
+            "wait",
+            "checks timed out waiting for a runner: ci",
+        ),
+        (
+            "exhausted",
+            true,
+            "wait",
+            "checks timed out waiting for a runner: ci",
+        ),
+        (
+            "draft",
+            true,
+            "wait",
+            "checks timed out waiting for a runner: ci",
+        ),
+        ("ordinary cancellation", true, "fix", "ci"),
+        ("wrong app", true, "fix", "ci"),
+        ("assigned runner", true, "fix", "ci"),
+        ("wrong head", true, "fix", "ci"),
+        ("mixed", true, "fix", "unit"),
+        ("unavailable", true, "fix", "unit"),
+        ("transport exhausted", true, "skipped", "try next pass"),
+        ("unreviewed", true, "wait", NO_REVIEW),
+        ("bounded", true, "fix", "extra"),
+        (
+            "retry receipt",
+            true,
+            "wait",
+            "checks timed out waiting for a runner: ci",
+        ),
+    ] {
+        const CHECK: u64 = 143_907_619_510;
+        const JOB: u64 = CHECK + 1;
+        let mut fake = github();
+        let pull = fake.pulls.get_mut(&470).unwrap();
+        pull["isDraft"] = json!(case == "draft");
+        if case == "unreviewed" {
+            pull["reviews"]["nodes"] = json!([]);
+        }
+        let mut check = check_run(Some(CHECK), "ci", "CANCELLED");
+        check["detailsUrl"] = json!(format!(
+            "https://github.com/{REPO}/actions/runs/77/job/{JOB}"
+        ));
+        check["isRequired"] = json!(true);
+        if case == "wrong app" {
+            check["checkSuite"]["app"]["databaseId"] = json!(99);
+        }
+        let mut contexts = vec![check];
+        if matches!(case, "mixed" | "unavailable") {
+            contexts.push(check_run(Some(89), "unit", "FAILURE"));
+        }
+        if case == "bounded" {
+            for id in 1..=RUNNER_TIMEOUT_CHECK_LIMIT as u64 {
+                let mut extra = check_run(Some(id), &format!("extra {id}"), "CANCELLED");
+                extra["detailsUrl"] = json!(format!(
+                    "https://github.com/{REPO}/actions/runs/77/job/{id}"
+                ));
+                contexts.push(extra);
+            }
+        }
+        pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] =
+            json!(contexts);
+        let annotations = format!("repos/{REPO}/check-runs/{CHECK}/annotations?per_page=1");
+        if enabled && case != "wrong app" {
+            let message = if case == "ordinary cancellation" {
+                "The operation was canceled."
+            } else {
+                RUNNER_TIMEOUT_ANNOTATION
+            };
+            fake.page(
+                &annotations,
+                None,
+                None,
+                json!([
+                    {"annotation_level": "failure", "message": message}
+                ]),
+            );
+            fake.page(&format!("repos/{REPO}/actions/jobs/{JOB}"), None, None, json!({
+                "id": JOB, "check_run_url": format!("{API_ROOT}repos/{REPO}/check-runs/{CHECK}"),
+                "head_sha": if case == "wrong head" { "old" } else { HEAD },
+                "status": "completed", "conclusion": "cancelled", "steps": [],
+                "runner_id": if case == "assigned runner" { 42 } else { 0 },
+            }));
+            if case == "unavailable" {
+                fake.failing.push(format!("{API_ROOT}{annotations}"));
+            }
+            if case == "transport exhausted" {
+                fake.exhausted_read = Some(format!("{API_ROOT}{annotations}"));
+            }
+        }
+        if matches!(case, "exhausted" | "retry receipt") {
+            let marker = if case == "exhausted" {
+                json!({"rounds": FIX_ROUNDS, "sha": "e".repeat(40)})
+            } else {
+                json!({"checks_rerun": HEAD})
+            };
+            fake.page(
+                &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+                None,
+                None,
+                json!([{"id": 1, "user": {"login": BOT}, "body": marker_body(
+                    &marker, "Previously attempted."
+                )}]),
+            );
+        }
+        let mut cfg = config();
+        cfg.policy = PollPolicy::from_json(&if enabled {
+            json!({"waitRunnerTimeouts": true})
+        } else {
+            json!({})
+        })
+        .unwrap();
+        cfg.policy.check_reruns = case == "retry receipt";
+        if case == "draft" {
+            cfg.policy.no_merge.push(REPO.to_owned());
+        }
+        let dispatcher = Fake::default();
+        let outcome = run_capped(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            (&[], &[REPO.to_owned()]),
+            if matches!(action, "wait" | "skipped") {
+                applying(&dispatcher)
+            } else {
+                None
+            },
+            None,
+            now(),
+        )
+        .unwrap();
+        let line = outcome.lines.last().unwrap();
+        assert!(
+            line.contains(&format!(" {action}: ")) && line.contains(reason),
+            "{case}: {line}"
+        );
+        if case == "mixed" {
+            assert!(!line.contains("`ci`"), "{case}: {line}");
+        }
+        let jobs_read = fake
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(url, _)| url.contains("/actions/jobs/"))
+            .count();
+        assert_eq!(
+            jobs_read,
+            match case {
+                "bounded" => RUNNER_TIMEOUT_CHECK_LIMIT,
+                "disabled" | "wrong app" => 0,
+                _ => 1,
+            },
+            "{case}"
+        );
+        assert!(fake.writes.borrow().is_empty(), "{case}");
+        assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+    }
+}
+
+#[test]
 fn failed_checks_are_re_run_once_per_head_before_fixing_or_stopping() {
     let follow = [REPO.to_owned()];
     for (legacy, rounds) in [false, true]

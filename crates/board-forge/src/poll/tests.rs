@@ -3400,6 +3400,8 @@ struct Fake {
     missing: Vec<String>,
     /// URLs GitHub answers 500 for.
     failing: Vec<String>,
+    /// A REST read whose transport retries are exhausted.
+    exhausted_read: Option<String>,
     downloads: BTreeMap<String, Vec<u8>>,
     pulls: BTreeMap<u64, Value>,
     pull_read_error: Option<(u64, bool)>,
@@ -3513,6 +3515,9 @@ impl Rest for Fake {
         }
         if self.failing.iter().any(|m| m == url) {
             bail!("GET {url}: GitHub HTTP status 500: boom");
+        }
+        if self.exhausted_read.as_deref() == Some(url) {
+            return Err(ReadTransportExhausted.into());
         }
         let (etag, modified, next, body) = self
             .rest

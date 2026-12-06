@@ -107,6 +107,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "queueOnlyRepository",
     "recoverAutoMergeQueue",
     "checkReruns",
+    "waitRunnerTimeouts",
     "unstall",
     "directionFirst",
     "ownerBranches",
@@ -430,6 +431,8 @@ pub struct PollPolicy {
     /// The pass's `pr.checkReruns`: only the pre-fix check retry and its
     /// recovery wait. Off by default; legacy `reruns` also enables this path.
     pub check_reruns: bool,
+    /// `waitRunnerTimeouts`: treat confirmed Actions runner-queue timeouts as pending.
+    pub wait_runner_timeouts: bool,
     /// The pass's `pr.unstall` (agent-board#666): a pull request that would
     /// sit unseen moves or is surfaced. The review job's failed run is re-run
     /// once as with [`Self::reruns`], and one too old to re-run is a stop; a
@@ -824,6 +827,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub check_reruns: bool,
     #[serde(default)]
+    pub wait_runner_timeouts: bool,
+    #[serde(default)]
     pub unstall: bool,
     #[serde(default)]
     pub direction_first: bool,
@@ -922,6 +927,9 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.stop_lapses > 0 {
             options.field("stop_lapses", &self.stop_lapses);
+        }
+        if self.wait_runner_timeouts {
+            options.field("wait_runner_timeouts", &true);
         }
         // fix_recommendations only adds to a decision line, so it is left
         // out: turning it on decides nothing differently.
@@ -1115,6 +1123,7 @@ impl PrOptions {
             review_turn,
             quiet_waits,
             check_reruns,
+            wait_runner_timeouts,
             unstall,
             direction_first,
             operator_review_fixes,
@@ -1157,6 +1166,7 @@ impl PrOptions {
         policy.quiet_waits = quiet_waits.unwrap_or(true);
         policy.supervisor_holds = supervisor_holds;
         policy.check_reruns = check_reruns;
+        policy.wait_runner_timeouts = wait_runner_timeouts;
         policy.unstall = unstall;
         policy.direction_first = direction_first;
         policy.operator_review_fixes = operator_review_fixes;
@@ -1354,6 +1364,7 @@ impl PollPolicy {
             stop_lapses: 0,
             fix_recommendations: false,
             check_reruns: false,
+            wait_runner_timeouts: false,
             unstall: false,
             hold_missing_data: false,
             stop_reasons: false,

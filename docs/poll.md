@@ -739,6 +739,24 @@ the classifier never starts fix work to make a draft quick.
 
 ## Failed checks before fix rounds
 
+`pr.waitRunnerTimeouts: true` in pass (`waitRunnerTimeouts: true` in standalone
+poll) keeps confirmed GitHub Actions runner queue timeouts pending on the bot's
+PRs in its own organization. It is off by default. The poll looks for GitHub's
+24-hour runner queue timeout annotation on a cancelled Actions check and
+confirms that the job for that head had no assigned runner and no steps. A
+cancellation alone does not qualify. It examines at most five candidates per
+PR within the normal request budget. A confirmed timeout won't trigger a fix
+round or a stop, but it doesn't make CI green. Other failures still count;
+existing operator holds aren't released.
+
+For a midstream fork, fix the workflow on the fork as well: skip the job before
+runner selection if the fork doesn't serve its `runs-on` labels, and record the
+job, labels, and reason in the fork's notes. For example, in
+`cgwalters-forge/bootc-dev-actions`, the `test-bootc-host-setup-rhel10` job in
+`.github/workflows/test-actions-pr.yml` requests `rhel10-x86_64-16c-64g`.
+Keep such a skip fork-only; don't carry it upstream or treat it as a passing
+RHEL test.
+
 A transient CI or infrastructure failure can spend the paid fix rounds on
 work the agent cannot repair, then leave the PR at `needs-human`. The pass's
 [`pr.checkReruns: true`](pass/reruns.md#reruns) (off by default; a standalone poll's `checkReruns`)

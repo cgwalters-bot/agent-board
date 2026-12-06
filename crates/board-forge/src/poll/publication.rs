@@ -150,11 +150,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         };
         let crate::promote::handoff::Publication::Current(publication) = publication else {
             return Ok(Some(Promoted::Checks(Checks {
-                failed: vec![],
                 pending: vec!["repaired fork head awaits approved upstream publication".into()],
-                queue_log: None,
-                diagnosis: None,
                 every: true,
+                ..Checks::default()
             })));
         };
         let upstream = &publication.upstream;
