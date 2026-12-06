@@ -19,11 +19,28 @@ closed, including one that closed and reopened between passes. The pass
 keeps up to 1,000 of these waits in trusted `state`; a woken
 PR stays eligible until stage 2 reaches it and no longer holds its step.
 This uses the existing diff and request caps, with no extra change-detection
-reads. Stage 2 counts the rest as unvisited. A repository without a watermark,
-one `authored` adds, and one whose diff cannot be read are walked whole; the
-last also loses its watermark, so that the next pass reads it from a first window rather than
-from an ever older one. Each repository's watermark moves to the diff's start
-only where stage 2 walked it to its end and held no step there (a start or
+reads.
+
+Stage 2 also visits a pull request whose last decision a base push can
+change, where its base branch's tip has moved since or the branch is gone:
+a wait behind a merge-queue entry, and with `pr.actionFirst` an auto-merge
+skip, which a behind or conflicting base refreshes. A pull request held for
+a person is not among them. `state` keeps the base and tip of up to 1,000
+such waits on at most 25 branches, and stage 0 reads those tips in one
+GraphQL request within its share. A decision records the tip that read
+returned; a pull request's own `baseRefOid` is GitHub's snapshot from its
+last head push, so a wait first seen on a full walk is visited once more on
+the next narrowed pass. Where that request did not return a tip, or the
+share refused it, stage 2 visits the waits on that tip, not the repository
+whole, and visits them on every pass while the read keeps failing. A wake only
+asks stage 2 to decide again; it reads approval, checks, the queue and merge
+gates afresh.
+
+Stage 2 counts the rest as unvisited. A repository without a watermark, one
+`authored` adds, and one whose diff cannot be read are walked whole; the
+last also loses its watermark, so that the next pass reads it from a first
+window rather than from an ever older one. Each repository's watermark moves
+to the diff's start only where stage 2 walked it to its end and held no step there (a start or
 write a cap held, or one turned down): a repository the request share cut,
 the envelope left out, or where a pull request's read failed is listed again
 by the next diff. Their holds and the narrowed repositories' holds are kept
@@ -42,9 +59,10 @@ corrupt progress, and a clock earlier than the last observation reset it
 conservatively to a full walk. Unread midstream membership cannot complete
 a round. What does not move a pull
 request's `updated_at` waits until then: a timer of its own (a stale draft, a
-fix run that ended without a push, a rerun window) or a base that moved under
-it. Checks that settle at the same head are not among them: the diff follows
-a running head's checks until they settle, as `checked`.
+fix run that ended without a push, a rerun window), or a base that moved under
+a pull request no tracked wait covers (one held for a person, or one past the
+limits above). Checks that settle at the same head are not among them: the
+diff follows a running head's checks until they settle, as `checked`.
 
 The store comes from an Actions cache that unrelated default-branch jobs can
 write. A forged store can leave a pull request unvisited only until the next

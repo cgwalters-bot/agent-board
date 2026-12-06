@@ -1244,6 +1244,8 @@ pub struct Outcome {
     pub steps: Vec<Stepped>,
     /// Merge-queue decisions for the pass, including non-bot merge authors.
     pub(crate) queue_observations: BTreeMap<(String, u64), QueueObservation>,
+    /// The base of each wait or skip a base push can change.
+    pub(crate) base_observations: BTreeMap<(String, u64), BaseObservation>,
     /// The followed repositories, lower case, of which this pass decided no
     /// step for some pull request: outside its envelope, or a read that
     /// failed. Any of those may wait on the operator too.
@@ -1377,10 +1379,21 @@ pub(crate) enum QueueObservation {
     HeldMerge,
 }
 
+/// The base branch of a wait or skip a base push can change without moving
+/// the pull request's `updated_at` (agent-board#1075), and the pull
+/// request's `baseRefOid`: a snapshot from its last head push, not the
+/// branch's tip, which the pass prefers where it read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BaseObservation {
+    pub(crate) base: String,
+    pub(crate) oid: String,
+}
+
 #[derive(Default)]
 pub(super) struct PullObservations {
     pub(super) stalled_head: Option<Value>,
     pub(super) queue: Option<QueueObservation>,
+    pub(super) base: Option<BaseObservation>,
 }
 
 /// How a [`Stepped`] pull request goes on, as one that waits on it sees it.

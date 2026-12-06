@@ -4470,6 +4470,223 @@ fn change_sweep_replays_a_merged_queue_blocker() {
     }
 }
 
+/// #6 waits behind merge-queue entry #5. The entry leaves the queue and
+/// the base moves with nothing the changes diff lists, #6's `updated_at`
+/// and `baseRefOid` included (GitHub's snapshot from its last head push,
+/// older than main's tip throughout). The first narrowed pass revisits #6
+/// once, as it tracked that snapshot, and records the tip it read. The
+/// third revisits #6 on a moved base tip, where it would merge, and leaves
+/// it unvisited where the tip has not moved. A tip read that fails or that
+/// the stage's share refuses visits #6 and keeps the walk narrowed. #7, held
+/// for a person, is never woken (agent-board#1075).
+#[test]
+fn change_sweep_replays_a_base_push_under_a_queue_wait() {
+    use crate::changes::{diff, format_time};
+    use board_core::NEEDS_HUMAN_LABEL;
+
+    const REPO: &str = "cgwalters-forge/agentic-job";
+    let (snapshot, a, b) = ("5".repeat(40), "a".repeat(40), "b".repeat(40));
+    let wanted = [(REPO.to_owned(), "main".to_owned())].into();
+    let (tip_query, tip_variables) = changed::base_tips_request(&wanted).unwrap();
+    let first = Forge::new(None, false).replay.now;
+    // Empty repositories after it whose diffs spend stage 0's share of a
+    // pass of `SHARE_LIMIT` before the tip read, as in
+    // `a_changes_diff_past_its_share_leaves_the_walk_its_requests`.
+    const SHARE_LIMIT: usize = 450;
+    let fillers: Vec<String> = (1..50)
+        .map(|n| format!("cgwalters-forge/repo{n:02}"))
+        .collect();
+    for action_first in [false, true] {
+        for (case, tip, share, visits) in [
+            ("base push", Some(&b), false, true),
+            ("unchanged", Some(&a), false, false),
+            ("tip unread", None, false, true),
+            ("share spent", Some(&b), true, true),
+        ] {
+            let follow: Vec<&str> = std::iter::once(REPO)
+                .chain(fillers.iter().map(String::as_str).filter(|_| share))
+                .collect();
+            let mut config = config(json!({
+                "wip": 0, "changeSweepHours": 6, "store": "s.db", "state": "s.json",
+                "follow": follow, "pr": {"mergeQueue": {}, "agentRecovery": true,
+                    "actionFirst": action_first, "fixPools": ["claude"]}
+            }));
+            config.epics = None;
+            let limit = if share {
+                SHARE_LIMIT
+            } else {
+                PASS_REQUEST_LIMIT
+            };
+            let mut state = State::default();
+            for pass in 0..3 {
+                let pushed = pass == 2;
+                let mut forge = Forge::new(None, false);
+                let at = |pass: i64| first + time::Duration::minutes(10 * pass);
+                let now = at(pass);
+                let since = format_time(if pass == 0 {
+                    first - diff::FIRST_WINDOW
+                } else {
+                    at(pass - 1) - diff::SKEW
+                })
+                .unwrap();
+                forge.replay.now = now;
+                // Only the base moved: the pull request reads the same.
+                for (number, labels) in [(6, json!([])), (7, json!([{"name": NEEDS_HUMAN_LABEL}]))]
+                {
+                    followed(
+                        &mut forge.replay,
+                        (REPO, number),
+                        json!({"baseRefOid": &snapshot,
+                        "labels": {"nodes": labels, "pageInfo": {"hasNextPage": false}},
+                        "reviews": {"nodes":[{"state":"APPROVED", "author":{"__typename":"User", "login":"cgwalters"},
+                            "commit":{"oid":"abc"}, "submittedAt":format_time(first - diff::FIRST_WINDOW).unwrap()}],
+                            "pageInfo":{"hasPreviousPage":false}}}),
+                        json!([]),
+                    );
+                }
+                let root = format!("{API_ROOT}repos/{REPO}");
+                let listing = json!([{"number":6,"user":{"login":"cgwalters-bot"}},
+                    {"number":7,"user":{"login":"cgwalters-bot"},"labels":[{"name":NEEDS_HUMAN_LABEL}]}]);
+                for entry in &mut forge.replay.requests {
+                    if entry["request"]["get"] == format!("{root}/pulls?state=open&per_page=100") {
+                        entry["answer"]["body"] = listing.clone();
+                    }
+                    if entry["request"]["get"] == format!("{root}/rules/branches/main") {
+                        entry["answer"]["body"] = json!([{"type":"merge_queue"}]);
+                    }
+                }
+                let entries = if pushed {
+                    json!([])
+                } else {
+                    json!([{"pullRequest":{"number":5,"files":{"nodes":[{"path":"README.md"}],"pageInfo":{"hasNextPage":false}}}}])
+                };
+                forge.replay.requests.extend([
+                    json!({"request":{"get":format!("{API_ROOT}user")},
+                        "answer":{"status":200,"body":{"login":"cgwalters-bot"}}}),
+                    json!({"request":graphql_key(poll::QUEUE_QUERY, &json!({"owner":"cgwalters-forge",
+                        "name":"agentic-job","branch":"main","entries":poll::QUEUE_READS,"files":overlap::FILE_READS})),
+                        "answer":{"data":{"repository":{"mergeQueue":{"entries":{"nodes":entries,"pageInfo":{"hasNextPage":false}}}}}}}),
+                    json!({"request":{"get":format!("{root}/issues?state=all&sort=updated&direction=asc&since={since}&per_page=100")},
+                        "answer":{"status":200,"body":[]}}),
+                ]);
+                if action_first {
+                    // The approved search finds nothing, so only the narrowed
+                    // walk can decide #6.
+                    let path = poll::action_first::approved_path(&config.poll(None));
+                    forge.replay.requests.push(json!({"request": {"get": format!("{API_ROOT}{path}")},
+                        "answer": {"status": 200, "link": null, "body": {"incomplete_results": false, "total_count": 0, "items": []}}}));
+                    for repo in &follow {
+                        let nodes = if *repo == REPO {
+                            [(6, json!([])), (7, json!([{"name": NEEDS_HUMAN_LABEL}]))]
+                                .map(|(number, labels)| json!({"number": number, "isDraft": false,
+                                    "reviewDecision": "APPROVED", "mergeable": "MERGEABLE",
+                                    "author": {"login": "cgwalters-bot"}, "autoMergeRequest": null,
+                                    "mergeQueueEntry": null, "reviews": {"nodes": []}, "headRefOid": "abc",
+                                    "updatedAt": format_time(first).unwrap(), "labels": {"nodes": labels}}))
+                                .into()
+                        } else {
+                            vec![]
+                        };
+                        let (owner, name) = repo.split_once('/').unwrap();
+                        forge.replay.requests.push(json!({
+                            "request": graphql_key(poll::action_first::SCREEN, &json!({"owner": owner, "name": name})),
+                            "answer": {"data": {"repository": {"pullRequests": {"nodes": nodes,
+                                "pageInfo": {"hasNextPage": false}}}}},
+                        }));
+                    }
+                }
+                for repo in follow.iter().skip(1) {
+                    for path in [
+                        format!(
+                            "issues?state=all&sort=updated&direction=asc&since={since}&per_page=100"
+                        ),
+                        "pulls?state=open&per_page=100".into(),
+                        "events?per_page=100".into(),
+                    ] {
+                        forge.replay.requests.push(json!({
+                            "request": {"get": format!("{API_ROOT}repos/{repo}/{path}")},
+                            "answer": {"status": 200, "link": null, "body": []},
+                        }));
+                    }
+                }
+                let tip = match pass {
+                    0 => None,
+                    1 => Some(&a),
+                    _ => tip,
+                };
+                if let Some(tip) = tip {
+                    forge.replay.requests.push(json!({
+                        "request": graphql_key(&tip_query, &tip_variables),
+                        "answer": {"data": {"t0": {"ref": {"target": {"oid": tip}}}}},
+                    }));
+                }
+                // Apply the observation, but cap writes so no enqueue need be mocked.
+                let limits = Limits {
+                    writes: Some(0),
+                    ..Limits::default()
+                };
+                let limit = if pushed { limit } else { PASS_REQUEST_LIMIT };
+                let bounds = Bounds::new(
+                    limit,
+                    Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT),
+                );
+                let report = block(run_within(
+                    &forge,
+                    &forge,
+                    &config,
+                    (state, Mode::Actions(&own()), limits, now),
+                    &bounds,
+                ))
+                .unwrap();
+                let name = format!("{case}, actionFirst {action_first}, pass {pass}");
+                assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+                let has = |start: &str| report.lines.iter().any(|line| line.starts_with(start));
+                let six = format!("{REPO}#6 ");
+                let decided = report.lines.iter().find(|line| line.starts_with(&six));
+                if !pushed {
+                    assert!(
+                        decided.is_some_and(|line| line.contains("is ahead in the merge queue")),
+                        "{name}: {:#?}",
+                        report.lines
+                    );
+                } else if visits {
+                    assert!(
+                        report
+                            .lines
+                            .iter()
+                            .any(|line| (line.starts_with(&format!("merge {REPO}#6:"))
+                                || (line.starts_with(&six) && line.contains(" merge: ")))
+                                && line.ends_with("held by --max-writes")),
+                        "{name}: {:#?}",
+                        report.lines
+                    );
+                } else {
+                    assert!(decided.is_none(), "{name}: {:#?}", report.lines);
+                    let unvisited = "pull requests: changeSweepHours left 2 pull request(s) the changes diff did not list unvisited";
+                    assert!(has(unvisited), "{name}: {:#?}", report.lines);
+                }
+                if pushed {
+                    let reported = match case {
+                        "tip unread" => has(&format!("changes: base tips of {REPO} unread")),
+                        "share spent" => has(&format!(
+                            "changes: the stage's request share is spent at the base tips of {REPO};"
+                        )),
+                        _ => !has("changes: base tips") && !has("changes: the stage's"),
+                    };
+                    assert!(reported, "{name}: {:#?}", report.lines);
+                    // An unread tip visits only its waiters: the walk stays
+                    // narrowed, so a person-only hold is never visited.
+                    let seven = format!("{REPO}#7");
+                    let visited = report.lines.iter().any(|line| line.contains(&seven));
+                    assert!(!visited, "{name}: {:#?}", report.lines);
+                }
+                state = State::from_json(&report.state.unwrap().to_json()).unwrap();
+                state.changes = report.records.borrow().changes.clone();
+            }
+        }
+    }
+}
+
 #[test]
 fn change_sweep_accumulates_across_request_share_cuts() {
     change_sweep_walk(false, false, true, 160);
