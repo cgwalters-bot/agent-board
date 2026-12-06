@@ -28,6 +28,7 @@ use std::cell::Cell;
 
 #[cfg(test)]
 mod digest_tests;
+mod ranking;
 
 /// Track the dispatch transport, not the plan protocol's preparatory writes.
 /// Once a request reaches this transport a lost response can hide a start.
@@ -152,6 +153,33 @@ pub fn validate_digest(body: &str) -> Result<()> {
             }
         }
     }
+    if let Some(ranked) = digest.get("ranked") {
+        let ranked = ranked.as_array().context("ranked must be an array")?;
+        ensure!(
+            ranked.len() == seen.len(),
+            "ranked must cover every grouped PR exactly once"
+        );
+        for (index, entry) in ranked.iter().enumerate() {
+            let at = format!("ranked[{index}]");
+            ensure!(
+                entry["pr"]
+                    .as_str()
+                    .is_some_and(|pr| seen.remove(&pr.to_ascii_lowercase()).is_some()),
+                "{at}.pr must name a grouped PR not already ranked"
+            );
+            ensure!(
+                entry["rank"].as_u64() == Some(index as u64 + 1),
+                "{at}.rank must be {}",
+                index + 1
+            );
+            ensure!(
+                entry["why"]
+                    .as_str()
+                    .is_some_and(|why| !why.trim().is_empty()),
+                "{at}.why must be nonempty text"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -213,6 +241,9 @@ pub struct Maintain {
     pub digest: Digest,
     /// The hour, UTC, from which a day's digest is due.
     pub hour_utc: u8,
+    /// Add a cross-repository ranking and its read-only context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ranked_digest: bool,
 }
 
 /// `maintain.repos`: the repositories with at least `min` of the operator's
@@ -552,19 +583,30 @@ fn brief(
             "{more} more changed pull request(s) wait for the next digest.\n"
         ));
     }
+    if maintain.ranked_digest {
+        brief.push_str(ranking::INSTRUCTIONS);
+    }
+    let today = if maintain.ranked_digest {
+        " starting with `## Today`,"
+    } else {
+        ","
+    };
+    let mut example = example(date);
+    if maintain.ranked_digest {
+        example["ranked"] = ranking::example();
+    }
     brief.push_str(&format!(
-        "\nThe comment is a markdown summary, the groups in that order, each pull request linked, then one \
+        "\nThe comment is a markdown summary{today} the groups in that order, each pull request linked, then one \
          fenced block whose info string is `{DIGEST_FENCE}`, holding one JSON object, as in this example of \
          made-up pull requests:\n\n```{DIGEST_FENCE}\n{example:#}\n```\n\n\
-         `date` is {date}. Each pull request reviewed is in one list, a list with none is `[]`, and no \
-         other field is read. `pr` is OWNER/REPO#N. `head`, in approve and closer, is the full head listed \
+         `date` is {date}. Each pull request reviewed is in one group, and a group with none is `[]`. \
+         `pr` is OWNER/REPO#N. `head`, in approve and closer, is the full head listed \
          above, copied exactly: {operator} approves at it, and the links open the files there. `minutes` is \
          1 to 480. A link's `path` is relative to the repository root, and `start` and the optional `end` \
          are line numbers from 1. Before requesting publication, save the candidate Markdown and run \
          `agent-board check maintain-digest --body candidate.md` (or pipe the candidate to \
          `agent-board check maintain-digest`). Fix any diagnostics first. This offline check does not \
          authorize publication or enforce validation at the safe-output boundary.\n",
-        example = example(date),
         operator = config.operator,
     ));
     brief
@@ -670,7 +712,7 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
         };
         // Includes and cached rankings are not evidence of current visibility.
         // Validate before listing pulls or emitting any repository names.
-        self.public_sources(&repos)?;
+        let branches = self.public_sources(&repos)?;
         if fresh {
             self.line(format!("maintain: repositories: {}", repos.join(", ")));
         }
@@ -795,10 +837,44 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
         match pool {
             Ok(pool) if dry.is_some() || target.is_some() => {
                 let more = changed.len() - review.len();
+                let mut brief =
+                    self.directed(brief(config, maintain, from.date(), &repos, review, more));
+                if maintain.ranked_digest {
+                    let bounds = self.client.bounds;
+                    let read = |path: &str| {
+                        ensure!(
+                            !bounds.rest_exhausted.get(),
+                            "optional REST reads are exhausted"
+                        );
+                        // Optional context must not spend an admitted digest's start and record.
+                        ensure!(
+                            target.is_none()
+                                || bounds.fits(START_REQUESTS + writes + WRITE_RESERVE + 1),
+                            "no room for an optional read"
+                        );
+                        bounds.optional_rest.set(true);
+                        let answer = self.client.get(&format!("{API_ROOT}{path}"), None);
+                        bounds.optional_rest.set(false);
+                        let answer = answer?;
+                        ensure!(
+                            answer.status == 200,
+                            "optional read did not return HTTP 200"
+                        );
+                        Ok(answer)
+                    };
+                    ranking::append_context(
+                        &mut brief,
+                        &read,
+                        &repos,
+                        &branches,
+                        target.as_ref().map(|_| on.0),
+                        review,
+                    );
+                }
                 let plan = json!({
                     "schema": JOB_PLAN_SCHEMA, "repo": on.0, "item": on.1,
                     "kind": DIGEST_KIND, "runner": TRIAGE_RUNNER, "pool": pool,
-                    "brief": self.directed(brief(config, maintain, from.date(), &repos, review, more)),
+                    "brief": brief,
                 });
                 plan::JobPlan::from_json(&plan).context("the digest's plan")?;
                 let public = target.is_some();
@@ -841,34 +917,39 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
     /// Whether `repo` is public, as GitHub's `private` and `visibility`
     /// both say; an error where it cannot read them.
     pub(super) fn public(&self, repo: &str) -> Result<bool> {
+        Ok(self.public_repository(repo)?.is_some())
+    }
+
+    fn public_repository(&self, repo: &str) -> Result<Option<Value>> {
         let response = self.client.get(&format!("{API_ROOT}repos/{repo}"), None)?;
         ensure!(
             response.status == 200,
             "GitHub HTTP status {}",
             response.status
         );
-        let body = &response.body;
+        let body = response.body;
         match (body["private"].as_bool(), body["visibility"].as_str()) {
-            (Some(private), Some(visibility)) => Ok(!private && visibility == "public"),
+            (Some(private), Some(visibility)) => {
+                Ok((!private && visibility == "public").then_some(body))
+            }
             _ => bail!("GitHub names neither its private nor its visibility"),
         }
     }
 }
 
 impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
-    fn public_sources(&self, repos: &[String]) -> Result<()> {
+    fn public_sources(&self, repos: &[String]) -> Result<Vec<Option<String>>> {
+        let mut branches = Vec::with_capacity(repos.len());
         for repo in repos {
             // Do not include the name or transport error in public diagnostics.
-            let public = match self.public(repo) {
+            let public = match self.public_repository(repo) {
                 Err(error) if error.is::<ShareSpent>() => return Err(error),
-                result => result.unwrap_or(false),
-            };
-            ensure!(
-                public,
-                "a maintain source repository is nonpublic or unreadable"
-            );
+                result => result.ok().flatten(),
+            }
+            .context("a maintain source repository is nonpublic or unreadable")?;
+            branches.push(public["default_branch"].as_str().map(str::to_owned));
         }
-        Ok(())
+        Ok(branches)
     }
 
     /// Read admission facts within discovery's share before checking that

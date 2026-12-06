@@ -102,8 +102,27 @@ is due, and plans its run:
    and asks for the [digest](#the-digest) of that day, showing an example,
    which sorts each into approve (only a small, low-risk change whose checks
    all passed at that head, with a reason that says so), closer (the
-   concern, file and line links at that head, and minutes), waiting (a reply
-   drafted, never sent) or stale (with the reason).
+    concern, file and line links at that head, and minutes), waiting (a reply
+    drafted, never sent) or stale (with the reason).
+    With `maintain.rankedDigest: true`, it also asks for `## Today` at the
+    top: one cross-repository list of the grouped PRs, each with a sentence
+    explaining its rank. Operator decisions and re-reviews come before ready
+    merges, then mechanical work. Default off avoids spending requests on
+    Actions and draft discovery for callers that haven't opted in.
+    The pass uses each public source's default branch from its visibility
+    read. It reads one page of workflows and one page of completed runs per
+    active workflow (at most 20 per repository), using the latest run from
+    the repository's own branch, not a PR or merge-queue run or a fork's
+    branch of the same name. It
+    reports the conclusion and run link, and marks unread CI rather than
+    inferring a result. It reads one page of open `review-draft` issues only
+    in a verified public digest repository. It matches `Review draft: OWNER/REPO#N`
+    with or without a `: title` suffix and gives the brief the links for PRs
+    selected today. A matching title is not proof the draft covers the head.
+    A partial list is not evidence that no draft exists; the brief keeps
+    matching links on the first page and marks the rest unread. Optional
+    reads leave room for the digest start and record, and use the existing pass
+    request and time bounds. Context that does not fit the brief is unread.
 6. The pass reads the digest repository. Where GitHub says it is public
    (`private` false and `visibility` `public`), it starts the run as stage 4
    starts a triage run: unless the weekly budget holds new runs, `wip` runs
@@ -214,9 +233,9 @@ reviewed, still counts for its day, but acknowledges no heads.
 The digest comment is a markdown summary, then one fenced block with the info
 string `agent-board-maintain-digest` holding one JSON object,
 `agent-board/maintain-digest/v1`. The pass reads only its `schema`, `date`
-and each group's `pr` and `head`, to acknowledge heads ([step 2](#maintain)); the control app's Maintain
-view reads it all ([review#186](https://github.com/cgwalters-forge/review/pull/186),
-`src/github/maintain.ts`), and this is its schema.
+and each group's `pr` and `head`, to acknowledge heads ([step 2](#maintain)).
+The control app's [Maintain parser](https://github.com/cgwalters-forge/review/blob/eaabf0f9bb7203ff3e716f26cbcde34ecfc11885/src/github/maintain.ts#L114-L129)
+reads the four groups and ignores additional fields.
 `fixtures/pass/maintain-digest.md` is the example the brief shows, for
 2026-10-23; in part:
 
@@ -240,6 +259,11 @@ with `start` and an optional `end` line from 1. The view refuses a digest
 that breaks these rules, and skips approving a pull request whose head has
 moved since. These are the run's output: the pass compares them with the
 heads it planned, and never records one the run chose.
+
+Ranked digests also include an optional `ranked` array with `pr`, `rank`, and
+`why`. It lists the grouped PRs exactly once, in the same order as `## Today`,
+with consecutive ranks starting at 1 and a nonempty reason for each. A PR
+listed only in `ranked` never acknowledges a head.
 
 Before requesting publication, runs should save their candidate Markdown and run:
 

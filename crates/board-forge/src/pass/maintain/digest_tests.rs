@@ -132,3 +132,41 @@ fn candidate_block_tables() {
     }
     validate_digest(&valid).unwrap();
 }
+
+#[test]
+fn ranked_is_optional_complete_and_does_not_acknowledge_heads() {
+    let date = "2026-10-23";
+    let mut candidate = example(crate::cost::parse_date(date).unwrap());
+    candidate["ranked"] = ranking::example();
+    validate_digest(&markdown(&candidate)).unwrap();
+    for (index, key, bad, expected) in [
+        (0, "pr", json!("UP/PROJ#9"), "ranked[1].pr"),
+        (0, "pr", json!("other/lib#99"), "ranked[0].pr"),
+        (0, "rank", json!(0), "ranked[0].rank"),
+        (1, "rank", json!(1), "ranked[1].rank"),
+        (0, "why", json!(" "), "ranked[0].why"),
+    ] {
+        let mut bad_candidate = candidate.clone();
+        bad_candidate["ranked"][index][key] = bad;
+        let error = validate_digest(&markdown(&bad_candidate)).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+    candidate["ranked"] = json!([{"pr": "up/proj#99", "rank": 1, "why": "Rank only"}]);
+    assert!(
+        validate_digest(&markdown(&candidate))
+            .unwrap_err()
+            .to_string()
+            .contains("cover every grouped PR")
+    );
+    let pending = Pending {
+        plan: None,
+        heads: BTreeMap::from([
+            ("up/proj#7".into(), "1".repeat(40)),
+            ("up/proj#99".into(), "9".repeat(40)),
+        ]),
+    };
+    assert_eq!(
+        assessed(&markdown(&candidate), date, &pending),
+        Some(BTreeSet::from(["up/proj#7".into()]))
+    );
+}
