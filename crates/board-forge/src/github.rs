@@ -166,6 +166,23 @@ impl std::fmt::Display for AuthenticationRequired {
 
 impl std::error::Error for AuthenticationRequired {}
 
+/// GitHub rejected the credential at the HTTP layer, as opposed to denying
+/// access to a repository or a field in a successful GraphQL HTTP response.
+#[derive(Debug)]
+pub(crate) struct HttpAuthenticationRejected;
+
+impl std::fmt::Display for HttpAuthenticationRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub HTTP status 401")
+    }
+}
+
+impl std::error::Error for HttpAuthenticationRejected {}
+
+fn authentication_rejected() -> anyhow::Error {
+    anyhow::Error::from(AuthenticationRequired).context(HttpAuthenticationRejected)
+}
+
 /// A GET answered 404 or 410: what it names is not there, or was deleted.
 #[derive(Debug)]
 pub struct NotFound;
@@ -724,6 +741,9 @@ impl Client {
             .map_err(transport_error)?;
         self.api.observe_headers(response.headers());
         let status = response.status().as_u16();
+        if status == 401 {
+            return Err(authentication_rejected().context(format!("GET {path}")));
+        }
         if (300..400).contains(&status) {
             let location = response
                 .headers()
@@ -915,6 +935,9 @@ impl Https {
         // completion order when snapshot reads are concurrent.
         self.expiration.get_or_init(|| limits.expiration);
         let status = response.status().as_u16();
+        if status == 401 {
+            return Err(authentication_rejected());
+        }
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|error| {
             if (200..300).contains(&status) {
@@ -1337,7 +1360,7 @@ fn async_transport_error(error: reqwest::Error) -> anyhow::Error {
 
 fn transport_error(error: ureq::Error) -> anyhow::Error {
     match error {
-        ureq::Error::StatusCode(401) => AuthenticationRequired.into(),
+        ureq::Error::StatusCode(401) => authentication_rejected(),
         ureq::Error::StatusCode(403) => anyhow::anyhow!(
             "GitHub denied access: check Organization Projects read/write permission, repository Issues read/write permission, organization approval and rate limits"
         ),
@@ -1428,6 +1451,9 @@ impl Transport for Client {
                 .map_err(transport_error)?;
             self.api.observe_headers(response.headers());
             let status = response.status().as_u16();
+            if status == 401 {
+                return Err(authentication_rejected());
+            }
             let limits = Limits::of(response.headers());
             let body = match response_json(response.body_mut()) {
                 Ok(body) => body,
@@ -1521,8 +1547,7 @@ impl crate::poll::Rest for Client {
             self.api.observe_headers(response.headers());
             let status = response.status().as_u16();
             if status == 401 {
-                return Err(anyhow::Error::from(AuthenticationRequired)
-                    .context(format!("{method} {path}: GitHub HTTP status 401")));
+                return Err(authentication_rejected().context(format!("{method} {path}")));
             }
             let limits = Limits::of(response.headers());
             // 204 (a dispatch without run details) has no body.
@@ -1630,8 +1655,7 @@ impl crate::poll::Rest for Client {
         match status {
             304 | 200..300 => {}
             401 => {
-                return Err(anyhow::Error::from(AuthenticationRequired)
-                    .context(format!("GET {path}: GitHub HTTP status 401")));
+                return Err(authentication_rejected().context(format!("GET {path}")));
             }
             404 | 410 => {
                 return Err(anyhow::Error::from(NotFound)
@@ -1650,14 +1674,14 @@ impl crate::poll::Rest for Client {
 }
 
 fn http_response_data(status: u16, body: Value) -> Result<Value> {
+    if status == 401 {
+        return Err(authentication_rejected());
+    }
     if !(200..300).contains(&status) {
         let message = body["message"].as_str().unwrap_or("message unavailable");
         let diagnostic = format!("GitHub HTTP status {status}: {message}");
         if body["errors"].as_array().is_some_and(|e| !e.is_empty()) {
             return response_data(body).with_context(|| diagnostic);
-        }
-        if status == 401 {
-            return Err(anyhow::Error::from(AuthenticationRequired).context(diagnostic));
         }
         if status == 429 || (status == 403 && rate_limit_message(&body)) {
             return Err(RateLimited(diagnostic).into());
@@ -2692,6 +2716,7 @@ mod tests {
             let error = recorder.get(&url, None).err().unwrap();
             assert_eq!(error.is::<NotFound>(), status != 401, "{error:#}");
             assert_eq!(error.is::<AuthenticationRequired>(), status == 401);
+            assert_eq!(error.is::<HttpAuthenticationRejected>(), status == 401);
             let fixture: Value = serde_json::from_str(&recorder.fixture(now).unwrap()).unwrap();
             if status == 401 {
                 assert_eq!(fixture["requests"], json!([]));
@@ -3646,12 +3671,9 @@ mod tests {
             );
         }
         for (status, authentication) in [(401, true), (403, false), (429, false), (500, false)] {
-            assert_eq!(
-                transport_error(ureq::Error::StatusCode(status))
-                    .context("request")
-                    .is::<AuthenticationRequired>(),
-                authentication
-            );
+            let error = transport_error(ureq::Error::StatusCode(status)).context("request");
+            assert_eq!(error.is::<AuthenticationRequired>(), authentication);
+            assert_eq!(error.is::<HttpAuthenticationRejected>(), authentication);
         }
         for (response, authentication) in [
             (
@@ -3670,6 +3692,7 @@ mod tests {
             let has_message = response["errors"][0]["message"].is_string();
             let error = response_data(response).unwrap_err();
             assert_eq!(error.is::<AuthenticationRequired>(), authentication);
+            assert!(!error.is::<HttpAuthenticationRejected>());
             assert_eq!(error.to_string().contains("not echoed"), has_message);
         }
     }
@@ -3684,11 +3707,16 @@ mod tests {
             let error =
                 http_response_data(status, json!({"message":"Access refused","other":"hidden"}))
                     .unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("{status}: Access refused"))
-            );
+            if status == 401 {
+                assert_eq!(error.to_string(), "GitHub HTTP status 401");
+                assert!(error.is::<HttpAuthenticationRejected>());
+            } else {
+                assert!(
+                    error
+                        .to_string()
+                        .contains(&format!("{status}: Access refused"))
+                );
+            }
             assert!(!error.to_string().contains("hidden"));
             assert_eq!(error.is::<AuthenticationRequired>(), status == 401);
         }

@@ -73,6 +73,12 @@ pub struct RestResponse {
 
 /// Conditional GETs against the REST API. `validator` is a header name and value.
 pub trait Rest {
+    /// Local check before spending a request or preparing a dispatch. It
+    /// cannot authorize a write; all its ordinary gates still apply.
+    fn check_request_admission(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Parsed expiry from this credential's first API response, never a token.
     fn token_expiration(&self) -> Option<OffsetDateTime> {
         None

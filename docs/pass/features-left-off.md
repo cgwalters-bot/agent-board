@@ -20,7 +20,7 @@ opt-ins, not every optional key. The GitHub catalog consists of:
   `researchPlans`, `fixPlans`, `sessionPlans`, `stackHeld`, `ciRepair`, `triageClose`, `replanInvalid`, `replanClosedTarget`,
   `replanIndependentPr`, `operatorQuestionsOnly`,
   `reserveOperator`, `assignHolds`, `readFreeHolds`, `scheduleRestReads`, `leanReads`, `bodyPlans`, `leases`,
-  `reruns`, `reapOverdueRuns`, `cleanupHistory`, `topDown`, `usage.probe`,
+  `reruns`, `reapOverdueRuns`, `cleanupHistory`, `topDown`, `usage.probe`, `stopOnAuthenticationLoss`,
   `holds.needsYou`, `holds.approvalEvidence`, `holds.actNow`, `holds.passView`,
   `holds.today`, `holds.epicFocus`, `epics.close`, `epics.inWorkRepositories`,
   `sessions.apply`, `promote.onApproval`, `promote.followUpstream`, `promote.retryTransport`,

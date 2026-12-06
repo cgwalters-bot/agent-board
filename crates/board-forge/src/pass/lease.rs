@@ -587,11 +587,16 @@ pub fn check_outside(config: &Config, target: &Target, pool: &str) -> Result<()>
 }
 
 impl<C: Rest, D: Rest> Rest for Dispatch<'_, C, D> {
+    fn check_request_admission(&self) -> Result<()> {
+        self.dispatcher.check_request_admission()
+    }
+
     fn get(&self, url: &str, condition: Option<(&str, &str)>) -> Result<RestResponse> {
         self.dispatcher.get(url, condition)
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.check_request_admission()?;
         if !self.ci_repair {
             return self.send_leased(method, url, body);
         }
@@ -620,7 +625,17 @@ impl<C: Rest, D: Rest> Rest for Dispatch<'_, C, D> {
             );
             // Left in place, it lapses; the answer's own error comes first.
             if let Err(error) = ci_repair::unclaim(self.client, self.config, &claim, &why) {
-                return answer.and(Err(error.context("giving back the CI repair claim")));
+                return match answer {
+                    Err(answer) => {
+                        let warning = format!("could not give back the CI repair claim: {error:#}");
+                        if answer.is::<Degradation>() {
+                            // The report coalesces credential-stop diagnostics.
+                            eprintln!("{}: {warning}", self.item.display());
+                        }
+                        Err(answer.context(warning))
+                    }
+                    Ok(_) => Err(error.context("giving back the CI repair claim")),
+                };
             }
         }
         answer
@@ -649,7 +664,34 @@ impl<C: Rest, D: Rest> Dispatch<'_, C, D> {
             *self.reserved.borrow_mut() = Some(held);
         }
         self.sent.set(true);
-        let answer = self.dispatcher.send(method, url, body)?;
+        let answer = match self.dispatcher.send(method, url, body) {
+            Err(error) if error.is::<Degradation>() => {
+                self.sent.set(false);
+                self.status.set(None);
+                if let Some(held) = self.reserved.borrow_mut().take() {
+                    let release = || -> Result<()> {
+                        for found in read(self.client, &self.config.dispatch_repo, self.now)? {
+                            if found.held.as_ref() == Some(&held) {
+                                free(
+                                    self.client,
+                                    &self.config.dispatch_repo,
+                                    &found,
+                                    "dispatch credential rejected",
+                                )?;
+                            }
+                        }
+                        Ok(())
+                    };
+                    if let Err(also) = release() {
+                        let warning = format!("could not release the dispatch lease: {also:#}");
+                        eprintln!("{}: {warning}", self.item.display());
+                        return Err(error.context(warning));
+                    }
+                }
+                return Err(error);
+            }
+            answer => answer?,
+        };
         self.status.set(Some(answer.0));
         let run = answer.1["workflow_run_id"].as_u64();
         let binding = match run.or(self.rerun) {
@@ -667,7 +709,13 @@ impl<C: Rest, D: Rest> Dispatch<'_, C, D> {
         {
             eprintln!("Could not record run {run} on the CI repair claim: {error:#}");
         }
-        binding?;
+        // Authentication loss on the primary cannot undo an accepted start.
+        // Return the forge's answer so the pass can keep its receipt.
+        if let Err(error) = binding
+            && !error.is::<Degradation>()
+        {
+            return Err(error);
+        }
         Ok(answer)
     }
 

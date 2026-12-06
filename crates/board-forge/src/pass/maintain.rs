@@ -37,6 +37,10 @@ struct Attempt<'a, C> {
 }
 
 impl<C: Rest> Rest for Attempt<'_, C> {
+    fn check_request_admission(&self) -> Result<()> {
+        self.client.check_request_admission()
+    }
+
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<crate::poll::RestResponse> {
         self.client.get(url, validator)
     }
@@ -47,7 +51,7 @@ impl<C: Rest> Rest for Attempt<'_, C> {
         // starts nothing; the next request, if any, supplies its own outcome.
         self.maybe_started.set(match &response {
             Ok((status, _)) => !(400..500).contains(status),
-            Err(_) => true,
+            Err(error) => !error.is::<Degradation>(),
         });
         response
     }
@@ -1333,6 +1337,9 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
         plan: &Value,
         target: &Target,
     ) -> Result<Start> {
+        if self.apply {
+            self.dispatcher.check_request_admission()?;
+        }
         let line = format!(
             "maintain: start {DIGEST_KIND} {} pool={pool}",
             issue.display()

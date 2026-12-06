@@ -18,6 +18,27 @@ identity and requires the existing local caps outside Actions. Caller configs
 and reviewed bounds files still come from a trusted checkout; fetching them
 without a checkout is not implemented yet.
 
+## Stop after authentication loss
+
+A credential can stop working after a pass has already made changes. Sending
+more requests with it only repeats the refusal. `stopOnAuthenticationLoss: true`
+opts a GitHub pass into stopping requests with that credential for the rest of
+the pass. It defaults to `false`.
+
+An HTTP 401 from the authenticated GitHub API is the stop signal, including
+GitHub's `Bad credentials` response. Repository-scoped 403/404 responses and
+authorization errors inside an HTTP 200 GraphQL response do not trip it.
+There is no probe, retry on 401, token fallback, or permission change. The
+stop follows the credential even if the main and dispatch clients were
+configured separately with the same token. A different dispatch token is not
+marked failed, but it still cannot start work without the usual evidence.
+Broker calls use neither credential and are unaffected.
+
+The pass keeps completed receipts, exits nonzero, and, with `--passes-out`,
+reports one [typed degraded outcome](outcome.md#pass-outcome) for the caller.
+Tracker enablement and outcome handling are tracked in
+[tracker#2029](https://github.com/cgwalters-forge/tracker/issues/2029).
+
 ## PAT expiry and manual rotation
 
 The concrete failure is a PAT silently expiring and stopping the caller's external
@@ -43,9 +64,8 @@ header from its first response, including an absent or invalid header. Both REST
 and GraphQL paths use it, including conditional responses. Parsing accepts GitHub's
 `YYYY-MM-DD HH:MM:SS UTC` and RFC 3339 timestamps, with a 64-byte parsing bound.
 No probe or secret read is added. Missing/invalid headers publish an unknown
-expiry, not an assertion that the credential never expires. API authentication
-failures still fail normally: an already expired credential cannot reliably
-publish its own warning.
+expiry, not an assertion that the credential never expires. An already expired
+credential cannot reliably publish its own warning.
 
 The holds status payload gains `pat_expiry` with `expires_at` (RFC 3339 or null),
 `threshold_days`, `repository`, `secret` and `settings_url`. At fewer than 30 days,

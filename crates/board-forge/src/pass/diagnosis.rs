@@ -102,6 +102,8 @@ impl Subject {
 
 /// What a diagnosis reads and writes, apart so tests can drive it.
 trait Effects {
+    fn check_dispatch_admission(&self) -> Result<()>;
+
     fn comments(&mut self, issue: &ItemRef) -> Result<Vec<plan::Comment>>;
 
     /// Posts `body` on `issue`; the comment's id.
@@ -177,6 +179,10 @@ fn diagnose<'r>(
             lines.push(format!("diagnose {at}: {held}"));
             break;
         }
+        if apply && let Err(error) = effects.check_dispatch_admission() {
+            lines.push(format!("diagnose {at}: not started on {target}: {error:#}"));
+            break;
+        }
         caps.count(Kind::Dispatch);
         started += 1;
         if !apply {
@@ -240,6 +246,10 @@ struct Forge<'s, 'a, C> {
 }
 
 impl<C: Rest + Transport> Effects for Forge<'_, '_, C> {
+    fn check_dispatch_admission(&self) -> Result<()> {
+        self.scheduler.dispatcher.check_request_admission()
+    }
+
     fn comments(&mut self, issue: &ItemRef) -> Result<Vec<plan::Comment>> {
         plan::issue_comments(&self.scheduler.client, issue)
     }
@@ -314,6 +324,7 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
+        dispatcher_stopped: bool,
         /// Per issue number, the comments it has; absent is unreadable.
         comments: BTreeMap<u64, Vec<plan::Comment>>,
         posted: Vec<(String, String)>,
@@ -323,6 +334,13 @@ mod tests {
     }
 
     impl Effects for Fake {
+        fn check_dispatch_admission(&self) -> Result<()> {
+            if self.dispatcher_stopped {
+                return Err(super::super::Degradation::CredentialAuthenticationLost.into());
+            }
+            Ok(())
+        }
+
         fn comments(&mut self, issue: &ItemRef) -> Result<Vec<plan::Comment>> {
             (self.comments.get(&issue.number).cloned()).context("HTTP status 502")
         }
@@ -383,6 +401,32 @@ mod tests {
             created: at,
             changed: at,
         }
+    }
+
+    #[test]
+    fn stopped_dispatcher_leaves_diagnosis_unreserved() {
+        let mut fake = Fake {
+            dispatcher_stopped: true,
+            comments: BTreeMap::from([(1, Vec::new())]),
+            ..Fake::default()
+        };
+        let caps = Caps::new(Limits {
+            dispatch: Some(1),
+            ..Default::default()
+        });
+        let lines = diagnose(
+            &[receipt(10, Some(1))],
+            (1, BOT, true),
+            |_| true,
+            &caps,
+            &mut fake,
+        );
+        assert!(
+            lines[0].contains("credential authentication lost"),
+            "{lines:?}"
+        );
+        assert!(fake.posted.is_empty() && fake.starts.is_empty());
+        assert!(caps.check(Kind::Dispatch).is_none());
     }
 
     #[test]

@@ -452,6 +452,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         body: Value,
         allowed: u16,
     ) -> Result<(u16, Value)> {
+        client.check_request_admission()?;
         self.writable(path)?;
         if self.intaking
             && let Some(caps) = self.caps
@@ -1071,6 +1072,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             run_details: true,
         };
         let admit = || {
+            dispatcher.check_request_admission()?;
             if self.intaking
                 && let Some(caps) = self.caps
             {
@@ -1086,6 +1088,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }) {
             StartOutcome::Started(run) => Ok(Some(run)),
             StartOutcome::Unnamed => Ok(None),
+            StartOutcome::NotStarted(error) if error.is::<crate::pass::Degradation>() => {
+                Err(error.context(NotStarted("dispatch credential refused".into())))
+            }
             StartOutcome::NotStarted(error) => Err(NotStarted(format!("{error:#}")).into()),
             StartOutcome::Ambiguous(error) => Err(error),
         }
