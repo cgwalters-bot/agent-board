@@ -89,6 +89,25 @@ fn stacked_pull_request_dependency_release_holds_on_retarget() {
 }
 
 #[test]
+fn stacked_pull_request_dependency_hold_does_not_require_a_stable_base_commit() {
+    for (before, after) in [(Value::Null, Value::Null),
+        (json!({"target":{"oid":"1".repeat(40)}}), json!({"target":{"oid":"2".repeat(40)}}))] {
+        let (mut fake, mut cfg) = dependency_fixture();
+        cfg.policy.stack_recovery = true;
+        let upper = fake.pulls.get_mut(&470).unwrap();
+        upper["baseRefName"] = "dispatch/469".into();
+        upper["baseRef"] = before;
+        fake.late_pull_fields = Some(json!({"baseRef":after}));
+        let out = dependency_pass(&fake, &cfg, true, None);
+        assert_eq!(out.errors, 0, "{:?}", out.lines);
+        assert_eq!(out.steps[0].action, "blocked");
+        let writes = fake.writes.borrow();
+        assert!(writes.iter().any(|(url, _)| url.contains("convertPullRequestToDraft")), "{writes:?}");
+        assert!(writes.iter().any(|(url, body)| url.ends_with("/issues/470/labels") && body["labels"] == json!(["blocked"])), "{writes:?}");
+    }
+}
+
+#[test]
 fn dependency_holds_are_opt_in_bounded_and_repeatable() {
     let (mut fake, mut cfg) = dependency_fixture();
     cfg.policy.hold_dependencies = false;
