@@ -418,19 +418,34 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 return Ok(None);
             }
         }
-        if let Some((_, review)) = job_verdict(pull)
+        // A draft's classifier result is usually a commented review, which
+        // job_verdict does not read; without it intake would wait on its run.
+        let current = if draft {
+            drafts::result_review(pull, repo)
+        } else {
+            job_verdict(pull).map(|(_, review)| review)
+        };
+        if let Some(review) = current
             && let Some((base, id)) = cited_run(text(review, "/body"))
             && base == repo
         {
-            let run = self.get(&format!("repos/{repo}/actions/runs/{id}"))?;
-            if (review_run_matches(pull, review, Some(&run), self.config)
-                || review_run_for_workflow(
-                    pull,
-                    review,
-                    Some(&run),
-                    self.config,
-                    review_workflow(self.config, repo),
-                ))
+            // Any workflow can cite a run in a draft's result comment. A
+            // deleted run verifies nothing: intake goes on as for a head
+            // without a review, rather than failing the item and its wait.
+            let run = match self.get(&format!("repos/{repo}/actions/runs/{id}")) {
+                Ok(run) => Some(run),
+                Err(error) if draft && error.is::<crate::github::NotFound>() => None,
+                Err(error) => return Err(error),
+            };
+            if let Some(run) = run
+                && (review_run_matches(pull, review, Some(&run), self.config)
+                    || review_run_for_workflow(
+                        pull,
+                        review,
+                        Some(&run),
+                        self.config,
+                        review_workflow(self.config, repo),
+                    ))
                 && after_request(&requested, &run)
             {
                 return Ok(None);

@@ -621,8 +621,21 @@ required one does. It has been exercised against recorded responses only.
 
 The [pass's opt-in draft route](pass/reviews.md#midstream-draft-buckets-opt-in-producer-slice-of-648)
 is the producer slice of #648. The result producer must submit an Actions-bot
-`APPROVED` review at the inspected head, containing exactly one JSON fence
-named `agent-board-draft-review` and the existing single gh-aw run marker.
+`COMMENTED` (or `APPROVED`) review at the inspected head, containing exactly one
+JSON fence named `agent-board-draft-review` and the existing single gh-aw run
+marker. The pass reads the Actions bot's newest `APPROVED` or
+`CHANGES_REQUESTED` review of the head, its approval-withheld comment, or a
+`COMMENTED` one that cites a run in the draft's repository and whose fence
+names this repository, pull request and head; other comments neither supersede
+a result nor steer review intake. A change request, a withheld approval, or a
+newer approval without a valid result, means deep. The actions wrapper does
+not publish an approving review for a classifier, since a ruleset that accepts Actions-bot
+approvals could count it toward merging. Accepting a comment widens who can
+post one: any base-repository workflow with `pull-requests: write`, even where
+Actions may not approve. The run, writer-job and submission-window checks still
+apply, and a forged result buys only a label. The review state never decides quick
+or deep, and a commented result is not read as a merge approval: the pass never
+marks ready, merges or approves from a classification.
 This is not a PR-body annotation, label or arbitrary comment. For example
 (the title/description must be the exact current PR strings):
 

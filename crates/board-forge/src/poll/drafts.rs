@@ -324,6 +324,62 @@ fn result(pull: &Value, repo: &str, review: &Value) -> Result<ReviewResult> {
     Ok(r)
 }
 
+/// Whether an Actions-bot comment is this head's classifier result: it cites
+/// a run in `repo` and its fence names this repository, pull and head. Any
+/// base-repository workflow can comment, so an unrelated one must neither
+/// supersede a verified result nor send intake to an unrelated run.
+fn carries_result(pull: &Value, repo: &str, review: &Value) -> bool {
+    let body = text(review, "/body");
+    body.len() <= MAX_RESULT_BYTES
+        && cited_run(body).is_some_and(|(base, _)| base == repo)
+        && fenced_json(body, RESULT_FENCE)
+            .ok()
+            .flatten()
+            .is_some_and(|r| {
+                r["schema"] == RESULT_SCHEMA
+                    && r["repository"] == repo
+                    && r["pr"]
+                        .as_u64()
+                        .is_some_and(|n| Some(n) == pull["number"].as_u64())
+                    && r["reviewed_head"] == text(pull, "/headRefOid")
+            })
+}
+
+/// Whether a review stops an older result: a change request, or a comment
+/// withholding approval, which [`job_verdict`] also reads as the head's review.
+fn vetoes(review: &Value) -> bool {
+    match text(review, "/state") {
+        "CHANGES_REQUESTED" => true,
+        "COMMENTED" => text(review, "/body").lines().next() == Some(WITHHELD),
+        _ => false,
+    }
+}
+
+/// The Actions bot's newest approving, vetoing or result-carrying commented
+/// review of the head. The actions wrapper will not publish an approving
+/// review for a classifier, which a ruleset taking Actions-bot approvals
+/// could count toward merging, so its writer comments; an approving writer
+/// still counts. Neither says quick or deep: the fence does. A newer veto
+/// still stops an older result. Only the draft classifier and its review
+/// intake read it; merge verdicts stay with [`job_verdict`], which reads no
+/// comment as an approval.
+pub(super) fn result_review<'a>(pull: &'a Value, repo: &str) -> Option<&'a Value> {
+    reviews_at_head(pull)
+        .into_iter()
+        .filter(|r| {
+            job_review(r)
+                && (vetoes(r)
+                    || match text(r, "/state") {
+                        "APPROVED" => true,
+                        "COMMENTED" => carries_result(pull, repo, r),
+                        _ => false,
+                    })
+        })
+        .filter_map(|r| Some((timestamp(r["submittedAt"].as_str())?, r)))
+        .max_by_key(|(submitted, _)| *submitted)
+        .map(|(_, r)| r)
+}
+
 impl<R: Rest, G: Transport> Pass<'_, R, G> {
     fn draft_assessment(
         &mut self,
@@ -331,10 +387,10 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         pull: &mut Value,
         comments: &[Value],
     ) -> Result<Assessment> {
-        let (verdict, review) = job_verdict(pull).context("missing current-head review")?;
+        let review = result_review(pull, repo).context("missing current-head review")?;
         ensure!(
-            verdict == Review::Approved,
-            "semantic review did not approve"
+            !vetoes(review),
+            "semantic review requested changes or withheld approval"
         );
         ensure!(
             pull.pointer("/reviews/pageInfo/hasPreviousPage") == Some(&Value::Bool(false)),
