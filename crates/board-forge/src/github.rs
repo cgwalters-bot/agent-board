@@ -191,6 +191,19 @@ impl std::fmt::Display for TransientTransport {
 
 impl std::error::Error for TransientTransport {}
 
+/// An opted-in read ran out of transport retries. Only item-scoped reads
+/// may defer on this error; a lost write response is never marked this way.
+#[derive(Debug)]
+pub(crate) struct ReadTransportExhausted;
+
+impl std::fmt::Display for ReadTransportExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub read transport retries exhausted")
+    }
+}
+
+impl std::error::Error for ReadTransportExhausted {}
+
 /// GitHub refused a request under a rate limit, primary or secondary, and
 /// it was not waited out ([`Backoff`]); or a pass stopped by one did not
 /// send it. It says why.
@@ -665,6 +678,12 @@ impl Client {
         self
     }
 
+    /// Opt in to bounded retries after a connection loss on a read only.
+    pub fn retry_read_transport(mut self, enabled: bool) -> Self {
+        self.api.retry_read_transport = enabled;
+        self
+    }
+
     fn authorize<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
         if self.token.is_empty() {
             return request;
@@ -680,6 +699,15 @@ impl Client {
             url.starts_with(API_ROOT),
             "refusing to send the token outside {API_ROOT}"
         );
+        let (bytes, _) = retrying(
+            self.backoff(true),
+            || self.download_once(url, limit).map(|bytes| (bytes, None)),
+            std::thread::sleep,
+        )?;
+        Ok(bytes)
+    }
+
+    fn download_once(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
         let path = url.trim_start_matches(API_ROOT);
         self.requests
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -723,6 +751,7 @@ impl Client {
             .with_config()
             .limit(limit)
             .read_to_vec()
+            .map_err(body_transport_error)
             .with_context(|| format!("GET {path}: body unreadable or over {limit} bytes"))
     }
 
@@ -835,6 +864,12 @@ pub(crate) struct Https {
 /// rustls with ring, as ureq's, and the platform's trust store, which
 /// honors locally installed CAs, including sandbox egress proxies.
 fn https_client() -> Result<reqwest::Client> {
+    https_builder()?
+        .build()
+        .context("build the GitHub HTTPS client")
+}
+
+fn https_builder() -> Result<reqwest::ClientBuilder> {
     use rustls_platform_verifier::BuilderVerifierExt;
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let tls = rustls::ClientConfig::builder_with_provider(provider)
@@ -843,12 +878,10 @@ fn https_client() -> Result<reqwest::Client> {
         .with_platform_verifier()
         .context("platform TLS verifier")?
         .with_no_client_auth();
-    reqwest::Client::builder()
+    Ok(reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .timeout(Duration::from_secs(REQUEST_SECONDS))
-        .user_agent("agent-board")
-        .build()
-        .context("build the GitHub HTTPS client")
+        .user_agent("agent-board"))
 }
 
 impl Http for Https {
@@ -857,7 +890,6 @@ impl Http for Https {
             .client
             .get_or_try_init(|| async { https_client() })
             .await?;
-        let failed = |_| anyhow::anyhow!("GitHub transport failed");
         let response = client
             .post(url)
             .bearer_auth(&self.token)
@@ -865,7 +897,7 @@ impl Http for Https {
             .body(body.to_vec())
             .send()
             .await
-            .map_err(failed)?;
+            .map_err(async_transport_error)?;
         self.reply(response).await
     }
 }
@@ -884,11 +916,13 @@ impl Https {
         self.expiration.get_or_init(|| limits.expiration);
         let status = response.status().as_u16();
         let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| anyhow::anyhow!("GitHub transport failed"))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            if (200..300).contains(&status) {
+                async_transport_error(error)
+            } else {
+                anyhow::anyhow!("GitHub transport failed")
+            }
+        })? {
             ensure!(
                 body.len() + chunk.len() <= RESPONSE_BYTES,
                 "GitHub response over {RESPONSE_BYTES} bytes"
@@ -916,6 +950,7 @@ pub(crate) struct Api<H = Https> {
     in_flight: tokio::sync::Semaphore,
     /// No retry waits past it ([`Client::retry_within`]).
     deadline: Option<Instant>,
+    retry_read_transport: bool,
 }
 
 impl Api {
@@ -948,20 +983,30 @@ impl<H: Http> Api<H> {
             http,
             in_flight: tokio::sync::Semaphore::new(MAX_IN_FLIGHT),
             deadline: None,
+            retry_read_transport: false,
         }
     }
 
     /// POST `body`, and again after each rate-limited refusal while the
     /// bounds allow. A request waiting out a limit holds no slot. The last
     /// reply comes back with why it was not retried, if it was refused.
-    async fn post(&self, url: &str, body: &[u8]) -> Result<(Reply, Option<String>)> {
-        let mut backoff = Backoff::new(self.deadline);
+    async fn post(&self, url: &str, body: &[u8], read: bool) -> Result<(Reply, Option<String>)> {
+        let mut backoff =
+            Backoff::new(self.deadline).with_transport(read && self.retry_read_transport);
         loop {
             let reply = {
                 let _slot = self.in_flight.acquire().await?;
                 self.requests
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.http.post(url, body).await?
+                self.http.post(url, body).await
+            };
+            let now = tokio::time::Instant::now().into_std();
+            let reply = match reply {
+                Ok(reply) => reply,
+                Err(error) => {
+                    tokio::time::sleep(backoff.transport(error, now)?).await;
+                    continue;
+                }
             };
             self.expiration.get_or_init(|| reply.limits.expiration);
             let decoded = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
@@ -969,7 +1014,7 @@ impl<H: Http> Api<H> {
             else {
                 return Ok((reply, None));
             };
-            match backoff.next(wait, tokio::time::Instant::now().into_std()) {
+            match backoff.next(wait, now) {
                 Ok(wait) => tokio::time::sleep(wait).await,
                 Err(why) => return Ok((reply, Some(why))),
             }
@@ -980,7 +1025,9 @@ impl<H: Http> Api<H> {
 impl<H: Http> GraphQl for Api<H> {
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
         let request = serde_json::to_vec(&json!({"query":query,"variables":variables}))?;
-        let (reply, gave_up) = self.post(GRAPHQL_URL, &request).await?;
+        let (reply, gave_up) = self
+            .post(GRAPHQL_URL, &request, graphql_read(query))
+            .await?;
         let body: Value = match serde_json::from_slice(&reply.body) {
             Ok(body) => body,
             Err(_) if !(200..300).contains(&reply.status) => json!({}),
@@ -988,6 +1035,17 @@ impl<H: Http> GraphQl for Api<H> {
         };
         http_response_data(reply.status, body).map_err(|error| given_up(error, gave_up))
     }
+}
+
+fn graphql_read(document: &str) -> bool {
+    // The client sends no operationName, so GitHub accepts only a single
+    // operation. Retry only a positively identified query, not an unknown
+    // document or a mutation whose reply may have been lost.
+    let document = document.trim_start();
+    document.starts_with('{')
+        || document.strip_prefix("query").is_some_and(|suffix| {
+            suffix.starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '{' | '('))
+        })
 }
 
 /// A refusal given up on keeps today's error, and says why, as a
@@ -1009,6 +1067,7 @@ enum Wait {
     /// Not a refusal: a GET's server error (5xx), retried by
     /// [`SERVER_ERROR_WAIT`].
     Server,
+    Transport,
 }
 
 /// Whether a GraphQL error is a rate limit's: `RATE_LIMITED` for the
@@ -1092,25 +1151,50 @@ fn rate_limited(status: u16, limits: &Limits, body: &Value, now: SystemTime) -> 
 /// after a GET's server error, [`SERVER_ERROR_WAIT`] doubled); at most
 /// [`RATE_LIMIT_RETRIES`], [`RATE_LIMIT_WAIT`] together, and none past the
 /// deadline. Every transport path retries by it.
-struct Backoff {
+pub(crate) struct Backoff {
     retries: u32,
     waited: Duration,
     deadline: Option<Instant>,
+    retry_transport: bool,
 }
 
 impl Backoff {
-    fn new(deadline: Option<Instant>) -> Self {
+    pub(crate) fn new(deadline: Option<Instant>) -> Self {
         Self {
             retries: 0,
             waited: Duration::ZERO,
             deadline,
+            retry_transport: false,
         }
+    }
+
+    pub(crate) fn with_transport(mut self, enabled: bool) -> Self {
+        self.retry_transport = enabled;
+        self
+    }
+
+    pub(crate) fn transport(&mut self, error: anyhow::Error, now: Instant) -> Result<Duration> {
+        if !self.retry_transport
+            || !error.is::<TransientTransport>()
+            || error.is::<ReadTransportExhausted>()
+        {
+            return Err(error);
+        }
+        self.next(Wait::Transport, now)
+            .map_err(|_| error.context(ReadTransportExhausted))
     }
 
     /// How long to wait at `now` before retrying a refusal that asks for
     /// `wait`, or why it is not retried.
     fn next(&mut self, wait: Wait, now: Instant) -> std::result::Result<Duration, String> {
         let doubled = 1u32.checked_shl(self.retries).unwrap_or(u32::MAX);
+        // Share the retry counter with rate limits and 5xx. A mixed failure
+        // sequence cannot extend the transport retry budget.
+        let retry_limit = if wait == Wait::Transport {
+            2
+        } else {
+            RATE_LIMIT_RETRIES
+        };
         let (wait, asked, what) = match wait {
             Wait::Asked(wait) => (wait, "asked to wait", "rate limit"),
             Wait::Unsaid => (
@@ -1123,12 +1207,17 @@ impl Backoff {
                 "backing off",
                 "server error",
             ),
+            Wait::Transport => (
+                Duration::from_secs(u64::from(doubled)),
+                "backing off",
+                "transport",
+            ),
         };
         let total = self.waited.saturating_add(wait);
         let late = self
             .deadline
             .is_some_and(|deadline| now.checked_add(wait).is_none_or(|at| at > deadline));
-        if self.retries >= RATE_LIMIT_RETRIES || total > RATE_LIMIT_WAIT || late {
+        if self.retries >= retry_limit || total > RATE_LIMIT_WAIT || late {
             let past = if late { ", past the time bound" } else { "" };
             return Err(format!(
                 "GitHub {what}: gave up after {} retries and {}s of waiting, {asked} {}s more{past}",
@@ -1157,7 +1246,13 @@ fn retrying<T>(
     mut sleep: impl FnMut(Duration),
 ) -> Result<(T, Option<String>)> {
     loop {
-        let (answer, wait) = send()?;
+        let (answer, wait) = match send() {
+            Ok(answer) => answer,
+            Err(error) => {
+                sleep(backoff.transport(error, Instant::now())?);
+                continue;
+            }
+        };
         let Some(wait) = wait else {
             return Ok((answer, None));
         };
@@ -1199,19 +1294,44 @@ fn select_token_or_else(
 }
 
 fn transient_transport(error: &ureq::Error) -> bool {
-    use std::io::ErrorKind;
     match error {
         ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => true,
-        ureq::Error::Io(e) => matches!(
-            e.kind(),
-            ErrorKind::ConnectionReset
-                | ErrorKind::ConnectionAborted
-                | ErrorKind::ConnectionRefused
-                | ErrorKind::BrokenPipe
-                | ErrorKind::TimedOut
-                | ErrorKind::UnexpectedEof
-        ),
+        ureq::Error::Io(e) => transient_io(e),
         _ => false,
+    }
+}
+
+fn transient_io(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::BrokenPipe
+            | ErrorKind::TimedOut
+            | ErrorKind::UnexpectedEof
+    )
+}
+
+fn async_transport_error(error: reqwest::Error) -> anyhow::Error {
+    let mut cause = std::error::Error::source(&error);
+    while let Some(source) = cause {
+        if source
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(transient_io)
+            || source.downcast_ref::<hyper::Error>().is_some_and(|error| {
+                error.is_incomplete_message() || error.is_closed() || error.is_body_write_aborted()
+            })
+        {
+            return TransientTransport.into();
+        }
+        cause = source.source();
+    }
+    if error.is_timeout() {
+        TransientTransport.into()
+    } else {
+        anyhow::anyhow!("GitHub transport failed")
     }
 }
 
@@ -1228,19 +1348,21 @@ fn transport_error(error: ureq::Error) -> anyhow::Error {
 }
 
 fn response_json(body: &mut ureq::Body) -> Result<Value> {
-    body.read_json().map_err(|error| {
-        // Streaming JSON can wrap the reader's I/O error. A syntactically
-        // incomplete JSON document from a complete body is not a disconnect.
-        let error = match error {
-            ureq::Error::Json(e) if e.is_io() => ureq::Error::from(std::io::Error::from(e)),
-            error => error,
-        };
-        if transient_transport(&error) {
-            TransientTransport.into()
-        } else {
-            error.into()
-        }
-    })
+    body.read_json().map_err(body_transport_error)
+}
+
+fn body_transport_error(error: ureq::Error) -> anyhow::Error {
+    // Streaming JSON can wrap the reader's I/O error. A syntactically
+    // incomplete JSON document from a complete body is not a disconnect.
+    let error = match error {
+        ureq::Error::Json(e) if e.is_io() => ureq::Error::from(std::io::Error::from(e)),
+        error => error,
+    };
+    if transient_transport(&error) {
+        TransientTransport.into()
+    } else {
+        error.into()
+    }
 }
 
 pub(crate) fn response_data(response: Value) -> Result<Value> {
@@ -1315,14 +1437,15 @@ impl Transport for Client {
             let wait = rate_limited(status, &limits, &body, SystemTime::now());
             Ok(((status, body), wait))
         };
-        let ((status, body), gave_up) = retrying(self.backoff(), send, std::thread::sleep)?;
+        let ((status, body), gave_up) =
+            retrying(self.backoff(graphql_read(query)), send, std::thread::sleep)?;
         http_response_data(status, body).map_err(|error| given_up(error, gave_up))
     }
 }
 
 impl Client {
-    fn backoff(&self) -> Backoff {
-        Backoff::new(self.api.deadline)
+    fn backoff(&self, read: bool) -> Backoff {
+        Backoff::new(self.api.deadline).with_transport(read && self.api.retry_read_transport)
     }
 }
 
@@ -1406,6 +1529,13 @@ impl crate::poll::Rest for Client {
             let text = response
                 .body_mut()
                 .read_to_string()
+                .map_err(|error| {
+                    if method == "GET" && (200..300).contains(&status) {
+                        body_transport_error(error)
+                    } else {
+                        error.into()
+                    }
+                })
                 .with_context(|| format!("read {method} {path}"))?;
             let body = if text.trim().is_empty() {
                 Value::Null
@@ -1415,7 +1545,8 @@ impl crate::poll::Rest for Client {
             let wait = rate_limited(status, &limits, &body, SystemTime::now());
             Ok(((status, body), wait))
         };
-        let ((status, body), gave_up) = retrying(self.backoff(), send, std::thread::sleep)?;
+        let ((status, body), gave_up) =
+            retrying(self.backoff(method == "GET"), send, std::thread::sleep)?;
         if let Some(why) = gave_up {
             let message = body["message"].as_str().unwrap_or("message unavailable");
             return Err(
@@ -1462,10 +1593,15 @@ impl crate::poll::Rest for Client {
             let wait = wait
                 .flatten()
                 .or(server_error(status).then_some(Wait::Server));
-            Ok(((response, refusal), wait))
+            let body = if (200..300).contains(&status) {
+                response_json(response.body_mut()).with_context(|| format!("decode GET {path}"))?
+            } else {
+                Value::Null
+            };
+            Ok(((response, refusal, body), wait))
         };
-        let ((mut response, refusal), gave_up) =
-            retrying(self.backoff(), send, std::thread::sleep)?;
+        let ((response, refusal, body), gave_up) =
+            retrying(self.backoff(true), send, std::thread::sleep)?;
         let status = response.status().as_u16();
         if server_error(status) {
             let retried = gave_up.map_or(String::new(), |why| format!(" ({why})"));
@@ -1491,11 +1627,8 @@ impl crate::poll::Rest for Client {
         };
         let (etag, last_modified) = (header("etag"), header("last-modified"));
         let link = header("link");
-        let body = match status {
-            304 => Value::Null,
-            200..300 => {
-                response_json(response.body_mut()).with_context(|| format!("decode GET {path}"))?
-            }
+        match status {
+            304 | 200..300 => {}
             401 => {
                 return Err(anyhow::Error::from(AuthenticationRequired)
                     .context(format!("GET {path}: GitHub HTTP status 401")));
@@ -1505,7 +1638,7 @@ impl crate::poll::Rest for Client {
                     .context(format!("GET {path}: GitHub HTTP status {status}")));
             }
             _ => anyhow::bail!("GET {path}: GitHub HTTP status {status}"),
-        };
+        }
         Ok(crate::poll::RestResponse {
             status,
             etag,
@@ -2692,6 +2825,7 @@ mod tests {
     #[derive(Default)]
     struct Scripted {
         replies: RefCell<VecDeque<Reply>>,
+        disconnects: std::cell::Cell<usize>,
         posts: std::cell::Cell<usize>,
         in_flight: std::cell::Cell<usize>,
         peak: std::cell::Cell<usize>,
@@ -2704,6 +2838,10 @@ mod tests {
             self.peak.set(self.peak.get().max(self.in_flight.get()));
             tokio::time::sleep(Duration::from_secs(1)).await;
             self.in_flight.set(self.in_flight.get() - 1);
+            if self.disconnects.get() > 0 {
+                self.disconnects.set(self.disconnects.get() - 1);
+                return Err(TransientTransport.into());
+            }
             Ok(self.replies.borrow_mut().pop_front().unwrap_or(Reply {
                 status: 200,
                 limits: Limits::default(),
@@ -3091,6 +3229,139 @@ mod tests {
             // Each request takes a second of the paused clock.
             let elapsed = start.elapsed().as_secs();
             assert_eq!(elapsed, waited + posts as u64, "{expected}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn async_transport_retry_table() {
+        for (document, enabled, failures, deadline, sends, waited, exhausted) in [
+            ("query { viewer { login } }", false, 1, None, 1, 0, false),
+            (
+                "query Read { viewer { login } }",
+                true,
+                1,
+                None,
+                2,
+                1,
+                false,
+            ),
+            ("{ viewer { login } }", true, 2, None, 3, 3, false),
+            ("{ viewer { login } }", true, 3, None, 3, 3, true),
+            ("{ viewer { login } }", true, 1, Some(1), 1, 0, true),
+            (" mutation { doSomething }", true, 1, None, 1, 0, false),
+        ] {
+            let mut api = Api::with_http(Scripted::default());
+            api.http.disconnects.set(failures);
+            api.retry_read_transport = enabled;
+            let start = tokio::time::Instant::now();
+            api.deadline = deadline.map(|s| start.into_std() + Duration::from_secs(s));
+            let result = api.graphql(document, json!({})).await;
+            if sends > failures {
+                assert_eq!(result.unwrap(), json!({"ok":true}));
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.is::<TransientTransport>(), "{error:#}");
+                assert_eq!(error.is::<ReadTransportExhausted>(), exhausted, "{error:#}");
+            }
+            assert_eq!(api.http.posts.get(), sends);
+            assert_eq!(start.elapsed().as_secs(), waited + sends as u64);
+        }
+    }
+
+    #[test]
+    fn sync_transport_retry_table() {
+        for (enabled, failures, hard, sleeps, exhausted) in [
+            (false, 1, false, vec![], false),
+            (true, 1, false, vec![1], false),
+            (true, 3, false, vec![1, 2], true),
+            (true, 1, true, vec![], false),
+        ] {
+            let mut sends = 0;
+            let mut waited = Vec::new();
+            let result = retrying(
+                Backoff::new(None).with_transport(enabled),
+                || {
+                    sends += 1;
+                    if sends > failures {
+                        Ok(((), None))
+                    } else if hard {
+                        Err(AuthenticationRequired.into())
+                    } else {
+                        Err(TransientTransport.into())
+                    }
+                },
+                |wait| waited.push(wait.as_secs()),
+            );
+            assert_eq!(sends, 1 + sleeps.len());
+            assert_eq!(waited, sleeps);
+            assert_eq!(result.is_ok(), sends > failures);
+            assert_eq!(
+                result.is_err_and(|e| e.is::<ReadTransportExhausted>()),
+                exhausted
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn async_transport_retries_wire_disconnects_only_for_reads() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        const TRUNCATED: &[u8] =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{";
+        const MALFORMED: &[u8] =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{";
+        const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        for (first, read, second) in [
+            (&b""[..], true, Some(OK)),
+            (TRUNCATED, true, Some(OK)),
+            (TRUNCATED, false, None),
+            (MALFORMED, true, None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let served = std::thread::spawn(move || {
+                for reply in std::iter::once(first).chain(second) {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut request = BufReader::new(&mut socket);
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    request.read_exact(&mut [0; 2]).unwrap();
+                    socket.write_all(reply).unwrap();
+                }
+            });
+            let mut api = Api::new(String::new());
+            api.http
+                .client
+                .set(https_builder().unwrap().no_proxy().build().unwrap())
+                .unwrap();
+            api.retry_read_transport = true;
+            let result = api.post(&url, b"{}", read).await;
+            if read {
+                let (reply, _) = result.unwrap();
+                assert_eq!(
+                    reply.body,
+                    if second.is_some() {
+                        &b"{}"[..]
+                    } else {
+                        &b"{"[..]
+                    }
+                );
+            } else {
+                assert!(result.err().unwrap().is::<TransientTransport>());
+            }
+            assert_eq!(
+                api.requests.load(std::sync::atomic::Ordering::Relaxed),
+                1 + usize::from(second.is_some())
+            );
+            served.join().unwrap();
         }
     }
 

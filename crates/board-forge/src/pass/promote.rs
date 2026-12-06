@@ -1,9 +1,8 @@
 //! Shared promotion configuration and read-only pass visibility.
 use super::*;
-use crate::github::TransientTransport;
+use crate::github::{Backoff, ReadTransportExhausted};
 
 const MAX_BOT_AUTHOR_EMAILS: usize = 16;
-const TRANSPORT_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
 /// `promote` in the configuration ([`Config::promote`]): which of our forks
 /// send command-authorized pull requests to which upstream, and as whom. Configuration,
@@ -183,21 +182,28 @@ impl<C> Reads<'_, '_, C> {
     }
 
     fn read<T>(&self, mut request: impl FnMut() -> Result<T>) -> Result<T> {
-        let mut waits = TRANSPORT_BACKOFF.into_iter();
+        let mut backoff =
+            Backoff::new(Some(self.client.bounds.admit_by)).with_transport(self.retry_transport);
         loop {
             if !self.can_read_at(Instant::now()) {
                 self.exhausted.set(true);
                 bail!("promotion read budget spent");
             }
-            let result = request();
-            if self.retry_transport
-                && result.as_ref().is_err_and(|e| e.is::<TransientTransport>())
-                && let Some(wait) = waits.next()
-                && self.can_read_at(Instant::now() + wait)
-            {
-                std::thread::sleep(wait);
-            } else {
-                return self.observe(result);
+            match request() {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    if self.retry_transport
+                        && !self.can_read_at(Instant::now())
+                        && error.is::<crate::github::TransientTransport>()
+                        && !error.is::<ReadTransportExhausted>()
+                    {
+                        return self.observe(Err(error.context(ReadTransportExhausted)));
+                    }
+                    match backoff.transport(error, Instant::now()) {
+                        Ok(wait) => std::thread::sleep(wait),
+                        Err(error) => return self.observe(Err(error)),
+                    }
+                }
             }
         }
     }
@@ -218,7 +224,7 @@ impl<C> Reads<'_, '_, C> {
                 self.exhausted.set(true);
             } else {
                 self.failed(ReadError {
-                    transient: self.retry_transport && e.is::<TransientTransport>(),
+                    transient: e.is::<ReadTransportExhausted>(),
                     detail: format!("{e:#}"),
                 });
             }
@@ -366,7 +372,10 @@ pub(super) fn view<C: Rest + Transport>(
     if !crate::promote::enabled(config) {
         return (vec!["promote: off".into()], 0, None);
     }
-    let mut holds = Holds::default();
+    let mut holds = Holds {
+        incomplete: !config.deferred_midstreams.is_empty(),
+        ..Holds::default()
+    };
     let unknown = || Holds::unevaluated(config);
     let mut reads = Reads {
         client,

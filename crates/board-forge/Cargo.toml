@@ -22,6 +22,7 @@ toml = "0.8"
 tempfile = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+hyper = "1" # Typed disconnects from reqwest's error chain.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 tokio = { version = "1", features = ["sync", "time"] }

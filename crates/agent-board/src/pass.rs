@@ -636,7 +636,9 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             // No wait under a rate limit outlasts the pass's time bound,
             // which starts with it.
             let deadline = Instant::now() + Duration::from_secs(pass::PASS_SECONDS_LIMIT);
-            let client = pass_client()?.retry_within(deadline);
+            let client = pass_client()?
+                .retry_within(deadline)
+                .retry_read_transport(config.retry_transport);
             match (seed, record) {
                 (Some((seed, _)), Some(path)) => {
                     let seeded = Seeded {
@@ -674,8 +676,11 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                         Some(Some(own)) => Mode::Actions(own),
                         Some(None) => Mode::Local,
                     };
-                    let dispatcher = Client::from_var("DISPATCH_TOKEN")
-                        .map(|dispatcher| dispatcher.retry_within(deadline));
+                    let dispatcher = Client::from_var("DISPATCH_TOKEN").map(|dispatcher| {
+                        dispatcher
+                            .retry_within(deadline)
+                            .retry_read_transport(config.retry_transport)
+                    });
                     let dispatcher = dispatcher.as_ref().unwrap_or(&client);
                     let ran = runtime.block_on(pass::run_with_response_cache(
                         &client,

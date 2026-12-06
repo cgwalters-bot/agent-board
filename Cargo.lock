@@ -209,6 +209,7 @@ dependencies = [
  "board-core",
  "flate2",
  "getrandom 0.3.4",
+ "hyper",
  "reqwest",
  "rusqlite",
  "rustls",

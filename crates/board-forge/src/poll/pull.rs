@@ -2083,7 +2083,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
                 Err(error) => {
                     outcome.undecided.insert(repo.to_ascii_lowercase());
-                    outcome.error(&format!("{repo}#{number}"), &error);
+                    if error.is::<ReadTransportExhausted>() {
+                        // Unread is not idle: the poll keeps its pace.
+                        outcome.activity += 1;
+                        outcome
+                            .lines
+                            .push(format!("{repo}#{number} skipped: {error:#}; try next pass"));
+                    } else {
+                        outcome.error(&format!("{repo}#{number}"), &error);
+                    }
                 }
             }
         }

@@ -13,7 +13,7 @@
 //! costs one query a pass.
 use crate::caps::{self, Kind};
 use crate::dispatch::{GitHub, Handle, Start, StartOutcome, Target};
-use crate::github::{API_ROOT, Transport, is_github_login};
+use crate::github::{API_ROOT, ReadTransportExhausted, Transport, is_github_login};
 use crate::{Footer, overlap};
 use anyhow::{Context, Result, bail, ensure};
 use board_core::{NEEDS_HUMAN_LABEL as LABEL, admission};

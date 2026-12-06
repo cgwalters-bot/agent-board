@@ -3401,6 +3401,7 @@ struct Fake {
     failing: Vec<String>,
     downloads: BTreeMap<String, Vec<u8>>,
     pulls: BTreeMap<u64, Value>,
+    pull_read_error: Option<(u64, bool)>,
     /// Leave `Link` out of 304s, as a response without metadata may.
     bare_304: bool,
     sent: RefCell<Vec<(String, Option<String>)>>,
@@ -3721,6 +3722,15 @@ impl Transport for Fake {
         );
         self.run_path_reads.borrow_mut().push(run_path);
         let number = variables["number"].as_u64().unwrap();
+        if let Some((unread, transport)) = self.pull_read_error
+            && unread == number
+        {
+            return Err(if transport {
+                ReadTransportExhausted.into()
+            } else {
+                crate::github::AuthenticationRequired.into()
+            });
+        }
         let mut pull = self.pulls[&number].clone();
         if *self.labelled.borrow() {
             pull["labels"]["nodes"] = json!([{"name": LABEL}]);
@@ -3878,6 +3888,39 @@ fn configured_pass(
     .unwrap();
     assert!(fake.writes.borrow().is_empty(), "a preview wrote");
     outcome
+}
+
+#[test]
+fn exhausted_pull_read_defers_only_that_item() {
+    for transport in [true, false] {
+        let mut fake = github();
+        fake.page(
+            &format!("repos/{REPO}/pulls?state=open&per_page=100"),
+            None,
+            None,
+            json!([{"number": 469, "user": {"login": BOT}},
+                   {"number": 470, "user": {"login": BOT}}]),
+        );
+        fake.pull_read_error = Some((469, transport));
+        let outcome = pass(&fake, State::default(), &[], &[REPO]);
+        assert_eq!(
+            outcome.errors,
+            usize::from(!transport),
+            "{:?}",
+            outcome.lines
+        );
+        assert!(outcome.undecided.contains(REPO));
+        assert!(!outcome.decided.contains(&(REPO.into(), 469)));
+        assert!(outcome.decided.contains(&(REPO.into(), 470)));
+        if transport {
+            assert!(
+                outcome
+                    .lines
+                    .iter()
+                    .any(|line| line.starts_with(&format!("{REPO}#469 skipped:")))
+            );
+        }
+    }
 }
 
 /// With `waitPriorFix`, a change request on a head that the previous
