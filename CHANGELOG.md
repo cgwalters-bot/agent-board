@@ -12,10 +12,23 @@ The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
 - With the supervisor's `agent.dispatchPassRules`, the executor drops a
-  dispatch the pass's published holds hold (`held: KIND: REASON`), one asking
+  dispatch the pass's published holds hold (`held: KIND`), one asking
   for a pass `mix` variant, or one whose paced pool has no room. It gives the
   others the pass's mix draw and logs each pool with why it was chosen
   (agent-board#1170).
+
+- With `pr.stopLapses` and `assignHolds`, a pass stop whose review request
+  still holds a pull request after its head moved lapses: the pass removes its
+  own request, unless someone else renewed it or the operator commented or
+  reviewed since, and follows
+  the pull request again with fresh rounds, logging `stop lapse: …`
+  (agent-board#1329).
+
+- With `pr.landableFirst` and `openPrCap`, only an older bot pull request
+  that is approved or at most one fix round in holds overlapping younger
+  work: the wait names it, why, and the older ones it passed over. Registry
+  files (CHANGELOG, features list, configuration table) are no overlap
+  (agent-board#1351).
 
 - With `pr.stopRepeatedEmpty`, the poll stops a pull request, as at the fix
   limit, when its second fix round on the same head pushes nothing, instead
@@ -26,6 +39,12 @@ Since the workspace started at 0.1.0 it has gained:
   same checks at the tip of its base branch waits, logging `pre-existing failure
   on base: CHECK (BASE RUN)`, instead of taking a fix round or a stop
   (agent-board#1312).
+
+- With `changeSweepHours`, a narrowed walk also revisits a pull request
+  waiting behind a merge-queue entry, or with `pr.actionFirst` an auto-merge
+  skip, when its base branch's tip has moved, from one bounded read of the
+  tracked tips per pass. Before, such a pull request waited for the next full
+  walk (agent-board#1075).
 
 - A fix round the poll started whose run failed or pushed no new head is
   counted toward `fixRounds` and the next fix round starts, instead of

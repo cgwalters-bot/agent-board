@@ -9,6 +9,14 @@ pub(crate) const OPEN_LIMIT: usize = PAGES * 100;
 pub(crate) const OLDER_LIMIT: usize = 100;
 pub(crate) const FILE_LIMIT: usize = 3000;
 
+/// With `pr.landableFirst`, files nearly every change appends a line to, whose
+/// conflicts a rebase resolves mechanically: they are no overlap.
+pub(crate) const REGISTRY_PATHS: &[&str] = &[
+    "CHANGELOG.md",
+    "crates/board-forge/src/pass/features.rs",
+    "docs/pass/configuration.md",
+];
+
 /// Refuses an `openPrCap` outside 1 to [`CAP_LIMIT`], in the pass's and the
 /// standalone poll's config alike.
 pub(crate) fn check_cap(cap: usize) -> Result<()> {

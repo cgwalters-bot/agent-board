@@ -283,21 +283,46 @@ pub(super) fn applied_policy(
 
 /// [`applied_policy`], dispatching from `git_ref`.
 pub(super) fn applied_policy_on(
-    mut fake: Fake,
+    fake: Fake,
     policy: PollPolicy,
     change: Value,
     state: Value,
     git_ref: Option<&str>,
+) -> (Outcome, Fake, Fake) {
+    let comments = json!([
+        {"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "body": marker_body(&state, "Fix round.")}
+    ]);
+    applied_comments(fake, policy, change, comments, git_ref)
+}
+
+/// [`applied_policy_on`] with #470's `comments` whole.
+pub(super) fn applied_comments(
+    fake: Fake,
+    policy: PollPolicy,
+    change: Value,
+    comments: Value,
+    git_ref: Option<&str>,
+) -> (Outcome, Fake, Fake) {
+    capped_comments(fake, policy, change, comments, (git_ref, true), None)
+}
+
+/// [`applied_comments`] under `caps`, applied or, with `apply` false,
+/// previewed.
+pub(super) fn capped_comments(
+    mut fake: Fake,
+    policy: PollPolicy,
+    change: Value,
+    comments: Value,
+    (git_ref, apply): (Option<&str>, bool),
+    caps: Option<&caps::Caps>,
 ) -> (Outcome, Fake, Fake) {
     fake.pulls.insert(470, pull("pull-470", change));
     fake.answers.borrow_mut().insert(
         format!("{API_ROOT}repos/{REPO}/labels"),
         vec![(422, json!({}))],
     );
-    let comments = format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100");
-    fake.rest.get_mut(&comments).unwrap().3 = json!([
-        {"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "body": marker_body(&state, "Fix round.")}
-    ]);
+    let url = format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100");
+    fake.rest.get_mut(&url).unwrap().3 = comments;
     // The `ci` check's job, and the annotations of its check run: more
     // than a task carries, a backtick in the last.
     let job = "114620746365";
@@ -329,17 +354,17 @@ pub(super) fn applied_policy_on(
     );
     let mut cfg = config();
     cfg.policy = policy;
-    let outcome = run(
+    let outcome = run_capped(
         &fake,
         &fake,
         &cfg,
         State::default(),
-        &[],
-        &[REPO.into()],
-        applying(&dispatcher).map(|apply| Apply {
+        (&[], &[REPO.into()]),
+        applying(&dispatcher).filter(|_| apply).map(|apply| Apply {
             git_ref: git_ref.map(Into::into),
             ..apply
         }),
+        caps,
         now(),
     )
     .unwrap();
@@ -1569,6 +1594,317 @@ fn assign_holds_requests_review_and_waits_until_it_is_released() {
         PollPolicy::from_json(&json!({"assignHolds": true})).unwrap(),
     ] {
         assign_holds_request_and_release(policy);
+    }
+}
+
+/// With `stopLapses`, the pass's own stop on an older head stops holding
+/// the PR through its review request, unless the operator took part since
+/// or the stop is not one that requested it (agent-board#1329).
+#[test]
+fn stop_lapses_release_a_stop_on_an_older_head() {
+    let requested = json!({"nodes": [{"requestedReviewer": {"login": "cgwalters"}}], "pageInfo": {"hasNextPage": false}});
+    let stopped_at = "2026-10-11T00:00:00Z";
+    let (before, after) = ("2026-10-10T00:00:00Z", "2026-10-11T12:00:00Z");
+    let older = json!({"rounds": FIX_ROUNDS, "stopped": true, "sha": "older"});
+    let requested_stop = "The poll stopped following this pull request: x. cgwalters's review is requested; submit a review or remove the request.";
+    let operator_review = |at: &str| json!({"nodes": [{"author": {"login": "cgwalters"}, "state": "COMMENTED", "commit": {"oid": "older"}, "submittedAt": at}], "pageInfo": {"hasPreviousPage": false}});
+    let event = |kind: &str, actor: &str, at: &str| json!({"__typename": kind, "actor": {"login": actor}, "createdAt": at, "requestedReviewer": {"login": "cgwalters"}});
+    let (requested_event, removed_event) = ("ReviewRequestedEvent", "ReviewRequestRemovedEvent");
+    let unlabelled = json!({"nodes": [], "pageInfo": {"hasNextPage": false}});
+    let comments = json!([{"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "body": marker_body(&older, requested_stop), "created_at": stopped_at}]);
+    let policy = PollPolicy {
+        assign_holds: true,
+        stop_lapses: 1,
+        ..PollPolicy::default()
+    };
+    // A person's label, `hold` or `needs-human`, or one past those read,
+    // keeps its hold; so does a request a person renewed, one whose event
+    // is not read, and one the bot made after the stop, as a later stop
+    // whose marker was not written does.
+    for (case, labels, events) in [
+        (
+            "hold label",
+            json!({"nodes": [{"name": HOLD_LABEL}], "pageInfo": {"hasNextPage": false}}),
+            None,
+        ),
+        (
+            "needs-human label",
+            json!({"nodes": [{"name": LABEL}], "pageInfo": {"hasNextPage": false}}),
+            None,
+        ),
+        (
+            "labels past those read",
+            json!({"nodes": [], "pageInfo": {"hasNextPage": true}}),
+            None,
+        ),
+        (
+            "request renewed by a maintainer",
+            unlabelled.clone(),
+            Some(json!([
+                event(requested_event, BOT, stopped_at),
+                event(removed_event, "maintainer", after),
+                event(requested_event, "maintainer", after),
+            ])),
+        ),
+        (
+            "request event not read",
+            unlabelled.clone(),
+            Some(json!([])),
+        ),
+        (
+            "request by a later stop",
+            unlabelled.clone(),
+            Some(json!([
+                event(requested_event, BOT, before),
+                event(removed_event, "cgwalters", stopped_at),
+                event(requested_event, BOT, after),
+            ])),
+        ),
+        (
+            "request time not read",
+            unlabelled.clone(),
+            Some(
+                json!([{"__typename": requested_event, "actor": {"login": BOT},
+                "requestedReviewer": {"login": "cgwalters"}}]),
+            ),
+        ),
+    ] {
+        let change = json!({"contexts": {"ci": {"conclusion": "FAILURE"}}, "reviewRequests": requested,
+            "labels": labels});
+        let fake = Fake {
+            review_request_events: events,
+            ..github()
+        };
+        let (outcome, fake, dispatcher) =
+            applied_comments(fake, policy.clone(), change, comments.clone(), None);
+        assert!(
+            !outcome.lines.iter().any(|l| l.contains("stop lapse")),
+            "{case}: {:?}",
+            outcome.lines
+        );
+        assert!(
+            fake.writes.borrow().is_empty(),
+            "{case}: {:?}",
+            fake.writes.borrow()
+        );
+        assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+    }
+    // A lapse is a write step in a preview as in apply, and one a cap holds
+    // back is a held step, which a narrowed walk visits again.
+    for (apply, writes, lapsed, held) in [
+        (true, 0, 0, "--max-writes"),
+        (false, 0, 0, "--max-writes"),
+        (true, 1, 1, "stopLapses"),
+    ] {
+        let caps = caps::Caps::new(caps::Limits {
+            writes: Some(writes),
+            ..caps::Limits::default()
+        });
+        caps.stop_lapses.set(lapsed);
+        let change =
+            json!({"contexts": {"ci": {"conclusion": "FAILURE"}}, "reviewRequests": requested});
+        let (outcome, fake, dispatcher) = capped_comments(
+            github(),
+            policy.clone(),
+            change,
+            comments.clone(),
+            (None, apply),
+            Some(&caps),
+        );
+        assert!(
+            outcome
+                .lines
+                .contains(&format!("{REPO}#470 stop lapse: held by {held}")),
+            "apply {apply}: {:?}",
+            outcome.lines
+        );
+        assert_eq!(
+            outcome.lapses_held,
+            [(REPO.to_owned(), 470)].into(),
+            "apply {apply}"
+        );
+        assert!(
+            outcome
+                .lines
+                .last()
+                .unwrap()
+                .contains(" skip: operator review pending"),
+            "apply {apply}: {:?}",
+            outcome.lines
+        );
+        assert!(fake.writes.borrow().is_empty(), "apply {apply}");
+        assert!(dispatcher.writes.borrow().is_empty(), "apply {apply}");
+    }
+    for (case, lapses, state, body, created, operator_comment, reviews, released) in [
+        (
+            "released",
+            1,
+            older.clone(),
+            requested_stop,
+            Some(stopped_at),
+            None,
+            None,
+            true,
+        ),
+        (
+            "off by default",
+            0,
+            older.clone(),
+            requested_stop,
+            Some(stopped_at),
+            None,
+            None,
+            false,
+        ),
+        (
+            "stop on the current head",
+            1,
+            json!({"rounds": FIX_ROUNDS, "stopped": true, "sha": HEAD}),
+            requested_stop,
+            Some(stopped_at),
+            None,
+            None,
+            false,
+        ),
+        (
+            "a round, not a stop",
+            1,
+            json!({"rounds": 1, "sha": "older"}),
+            requested_stop,
+            Some(stopped_at),
+            None,
+            None,
+            false,
+        ),
+        (
+            "stop that requested no review",
+            1,
+            older.clone(),
+            "The poll stopped following this pull request: x. It is labelled `needs-human`.",
+            Some(stopped_at),
+            None,
+            None,
+            false,
+        ),
+        (
+            "no stop time",
+            1,
+            older.clone(),
+            requested_stop,
+            None,
+            None,
+            None,
+            false,
+        ),
+        (
+            "operator commented before",
+            1,
+            older.clone(),
+            requested_stop,
+            Some(stopped_at),
+            Some(before),
+            None,
+            true,
+        ),
+        (
+            "operator commented since",
+            1,
+            older.clone(),
+            requested_stop,
+            Some(stopped_at),
+            Some(after),
+            None,
+            false,
+        ),
+        (
+            "operator reviewed before",
+            1,
+            older.clone(),
+            requested_stop,
+            Some(stopped_at),
+            None,
+            Some(operator_review(before)),
+            true,
+        ),
+        (
+            "operator reviewed since",
+            1,
+            older.clone(),
+            requested_stop,
+            Some(stopped_at),
+            None,
+            Some(operator_review(after)),
+            false,
+        ),
+        (
+            "reviews not read to the stop",
+            1,
+            older.clone(),
+            requested_stop,
+            Some(stopped_at),
+            None,
+            Some(json!({"nodes": [], "pageInfo": {"hasPreviousPage": true}})),
+            false,
+        ),
+    ] {
+        let mut change =
+            json!({"contexts": {"ci": {"conclusion": "FAILURE"}}, "reviewRequests": requested});
+        if let Some(reviews) = reviews {
+            change["reviews"] = reviews;
+        }
+        let mut comments = vec![
+            json!({"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "body": marker_body(&state, body), "created_at": created}),
+        ];
+        if let Some(at) = operator_comment {
+            comments.push(json!({"id": 6, "node_id": "IC_6", "user": {"login": "CGWalters"}, "body": "Looking.", "created_at": at}));
+        }
+        // GitHub's later reads show the request gone once it is removed.
+        let fake = Fake {
+            late_review_requests: released
+                .then(|| json!({"nodes": [], "pageInfo": {"hasNextPage": false}})),
+            ..github()
+        };
+        let policy = PollPolicy {
+            assign_holds: true,
+            stop_lapses: lapses,
+            ..PollPolicy::default()
+        };
+        let (outcome, fake, dispatcher) =
+            applied_comments(fake, policy, change, Value::Array(comments), None);
+        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        assert!(outcome.lapses_held.is_empty(), "{case}");
+        let lapse = format!(
+            "{REPO}#470 stop lapse: pass stop for older head older removed cgwalters's review request"
+        );
+        assert_eq!(
+            outcome.lines.contains(&lapse),
+            released,
+            "{case}: {:?}",
+            outcome.lines
+        );
+        let writes = fake.writes.borrow();
+        let last = outcome.lines.last().unwrap();
+        if released {
+            assert_eq!(
+                writes[0].0,
+                format!("DELETE {API_ROOT}repos/{REPO}/pulls/470/requested_reviewers"),
+                "{case}"
+            );
+            assert_eq!(writes[0].1, json!({"reviewers": ["cgwalters"]}), "{case}");
+            // Fresh rounds, as a request the operator removed gives.
+            assert!(last.contains(" fix:"), "{case}: {:?}", outcome.lines);
+            assert_eq!(dispatcher.writes.borrow().len(), 1, "{case}");
+            let round = parse_marker(MARKER, text(&writes.last().unwrap().1, "/body")).unwrap();
+            assert_eq!(round["rounds"], 1, "{case}");
+        } else {
+            assert!(
+                last.contains(" skip: operator review pending"),
+                "{case}: {:?}",
+                outcome.lines
+            );
+            assert!(writes.is_empty(), "{case}: {writes:?}");
+            assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+        }
     }
 }
 

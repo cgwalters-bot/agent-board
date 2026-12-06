@@ -579,14 +579,16 @@ reads the pass config `agent.passConfig` names, and the pass bot's comments
 on that config's `holds` and `usage` issues. A dispatch is dropped, its log
 line naming why, as the daily cap drops one past it:
 
-- `held: KIND: REASON` where the pass's published holds hold its item
+- `held: KIND` where the pass's published holds hold its item
   (`open-pr-cap`, `overlap`, `in-flight`, `dispatched`, `pr-open`) or the
-  whole pass (`wip`, `pools`, `budget`). The reason is the pass's own, on one
-  line and at most 200 characters.
+  whole pass (`wip`, `pools`, `budget`).
 - `Pool is a pass mix variant` where it asks for one of the pass config's
   `mix` pools. Only the pass's draw picks those.
-- `held: pace: WHY` where its pool is one the pass config paces and the usage
+- `held: pace` where its pool is one the pass config paces and the usage
   snapshot gives it no room.
+
+These are fixed codes: the holds and usage issues may be private and the log
+public, so the log quotes neither a hold's reason nor the usage snapshot.
 - `held: the pass's config, holds or usage could not be verified` for every
   dispatch of the batch where the config does not read, or the holds snapshot
   is missing, truncated, stale by more than a day or from the future. The
@@ -601,7 +603,8 @@ An admitted dispatch then takes the pass's mix draw, from its issue's labels
 and the Priority the holds publish for it. An item the pass has not held has
 no published Priority, so it never draws on `P0`. Its log line names the pool and
 why: `(research, fable (mix), no-plan)` or `(research, claude (requested),
-no-plan)`. A variant missing from the pools file keeps the requested pool.
+no-plan)`. A variant missing from the pools file, or outside the kind's
+`kindPools` pool or tier, keeps the requested pool.
 Other writes in the batch are unaffected. The option takes no lease and adds
 no write. The executor does not count open pull requests itself, so an item
 the pass has not considered since it reached the cap is not held. Off, the

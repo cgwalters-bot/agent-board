@@ -90,8 +90,9 @@ pub(super) fn planning(
 /// The pool of a dispatch the supervisor's executor admitted on a pool
 /// other than a mix variant, and whether the mix sampled it, by the pass's
 /// rules (agent-board#1170). A pool the pass paces takes no run without
-/// room under its pace. The draw is the pass's, from the item's labels and
-/// Priority.
+/// room under its pace; the error is a fixed code, since the usage snapshot
+/// may be private and the executor's log public. The draw is the pass's,
+/// from the item's labels and Priority.
 pub(crate) fn supervised(
     config: &Config,
     snapshot: Option<&Value>,
@@ -100,7 +101,7 @@ pub(crate) fn supervised(
     now: OffsetDateTime,
 ) -> std::result::Result<(String, bool), String> {
     if let Some(settings) = config.pool(requested) {
-        room(snapshot, requested, settings, now).map_err(|why| format!("held: pace: {why}"))?;
+        room(snapshot, requested, settings, now).map_err(|_| "held: pace".to_owned())?;
     }
     let pool = select_with(
         config,

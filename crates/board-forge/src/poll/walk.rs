@@ -32,6 +32,8 @@ pub(super) struct Pass<'a, R, G> {
     pub(super) apply: Option<Apply<'a, R>>,
     pub(super) dispatched: usize,
     pub(super) stalled_heads_reported: usize,
+    /// Stops [`Pass::stop_lapse`] released, where no [`Caps`] counts them.
+    pub(super) stop_lapses: usize,
     /// See [`Outcome::merged`].
     pub(super) merged: usize,
     /// Preview merge decisions, including followed non-bot authors.
@@ -318,6 +320,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             apply: None,
             dispatched: 0,
             stalled_heads_reported: 0,
+            stop_lapses: 0,
             merged: 0,
             preview_merges: 0,
             queues: BTreeMap::new(),
@@ -757,7 +760,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         };
         let release = if request_review {
             format!(
-                "{}'s review is requested; submit a review or remove the request to have the poll start again on it, with fresh fix rounds.",
+                "{}{REQUESTED_STOP}; submit a review or remove the request to have the poll start again on it, with fresh fix rounds.",
                 self.config.operator
             )
         } else {
@@ -803,6 +806,157 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             ));
         }
         self.post_marker(repo, number, &mut stop, &text, None)
+    }
+
+    /// With `stopLapses`, a stop of the pass's own that requested the
+    /// operator's review for a head the PR has since moved off no longer
+    /// holds it (agent-board#1329): the request is removed, from `pull` too,
+    /// and the PR is decided as a released stop is, with fresh rounds. The
+    /// line it puts in `observations` says so. Only where that stop is the
+    /// bot's newest marker and the request is what it wrote: the newest
+    /// review request event for the operator is the bot's request, made by
+    /// the time the stop was posted, so one a person renewed stays theirs,
+    /// as does one a later stop whose marker was not written made; and the
+    /// operator has neither reviewed nor commented since, so a request they
+    /// kept after looking stays theirs too. At most `stopLapses` a pass, each
+    /// a write step under `--max-writes` in a preview as in apply, bound the
+    /// requests a wrong release removes; one either holds back is marked
+    /// held, so that a narrowed walk visits the PR again.
+    pub(super) fn stop_lapse(
+        &mut self,
+        repo: &str,
+        number: u64,
+        pull: &mut Value,
+        (marker, comments): (&Marker, &[Value]),
+        observations: &mut PullObservations,
+    ) -> Result<()> {
+        let limit = self.config.policy.stop_lapses.min(STOP_LAPSE_LIMIT);
+        let lapsed = self
+            .caps
+            .map_or(self.stop_lapses, |caps| caps.stop_lapses.get());
+        let head = text(pull, "/headRefOid");
+        let Some(sha) = marker
+            .sha
+            .as_deref()
+            .filter(|sha| marker.stopped && *sha != head)
+        else {
+            return Ok(());
+        };
+        if limit == 0
+            || head.is_empty()
+            || text(pull, "/author/login") != self.config.bot
+            || pull["isDraft"] == true
+            || !stall_labels_clear(pull)
+            || !self.config.writes_in(repo)
+            || self.config.held_in(repo).is_some()
+            || review_hold(self.config, pull) != Some(ReviewHold::Pending)
+        {
+            return Ok(());
+        }
+        let operator = self.config.operator.as_str();
+        let Some(stop) =
+            (marker.id).and_then(|id| comments.iter().find(|c| c["id"].as_u64() == Some(id)))
+        else {
+            return Ok(());
+        };
+        let Some(at) = stale::stopped_at(marker, comments) else {
+            return Ok(());
+        };
+        if !text(stop, "/body").contains(&format!("{operator}{REQUESTED_STOP}")) {
+            return Ok(());
+        }
+        let since = |login: &str, when: Option<&str>| {
+            login.eq_ignore_ascii_case(operator) && timestamp(when).is_none_or(|t| t >= at)
+        };
+        let reviews = nodes(pull, "/reviews/nodes");
+        // `reviews` are the newest: read back to the stop, or whole.
+        let reviews_read = pull.pointer("/reviews/pageInfo/hasPreviousPage")
+            == Some(&Value::Bool(false))
+            || reviews
+                .iter()
+                .any(|r| timestamp(r["submittedAt"].as_str()).is_some_and(|t| t < at));
+        if !reviews_read
+            || comments
+                .iter()
+                .any(|c| since(text(c, "/user/login"), c["created_at"].as_str()))
+            || reviews
+                .iter()
+                .any(|r| since(&author_login(&r["author"]), r["submittedAt"].as_str()))
+        {
+            return Ok(());
+        }
+        // Before the read, which a pass at its limit need not spend.
+        let held = if lapsed >= limit {
+            Some("held by stopLapses".to_owned())
+        } else if !self.requested_by_bot(repo, number, at)? {
+            return Ok(());
+        } else {
+            self.caps.and_then(|caps| caps.check(Kind::Write))
+        };
+        if let Some(held) = held {
+            observations.stop_lapse_held = true;
+            observations.stop_lapse = Some(format!("{repo}#{number} stop lapse: {held}"));
+            return Ok(());
+        }
+        let verb = if self.apply.is_some() {
+            let rest = self.rest;
+            self.send(
+                rest,
+                "DELETE",
+                &format!("repos/{repo}/pulls/{number}/requested_reviewers"),
+                json!({"reviewers": [operator]}),
+                0,
+            )?;
+            "removed"
+        } else {
+            "would remove"
+        };
+        match self.caps {
+            Some(caps) => {
+                caps.count(Kind::Write);
+                caps.stop_lapses.set(lapsed + 1);
+            }
+            None => self.stop_lapses += 1,
+        }
+        if let Some(requests) = pull
+            .pointer_mut("/reviewRequests/nodes")
+            .and_then(Value::as_array_mut)
+        {
+            requests
+                .retain(|r| !text(r, "/requestedReviewer/login").eq_ignore_ascii_case(operator));
+        }
+        observations.stop_lapse = Some(format!(
+            "{repo}#{number} stop lapse: pass stop for older head {} {verb} {operator}'s review request",
+            short(sha)
+        ));
+        Ok(())
+    }
+
+    /// Whether the newest of the review request events [`STOP_REQUEST_QUERY`]
+    /// reads for the operator is the bot's request, made no later than `at`,
+    /// when its stop was posted: none among them, one by anyone else, and
+    /// one made after it, such as a stop's whose marker was not written, is
+    /// not.
+    fn requested_by_bot(&mut self, repo: &str, number: u64, at: OffsetDateTime) -> Result<bool> {
+        let (owner, name) = repo.split_once('/').context("repository")?;
+        self.spend()?;
+        let data = self.graphql.graphql(
+            STOP_REQUEST_QUERY,
+            json!({"owner": owner, "name": name, "number": number, "events": STOP_REQUEST_EVENTS}),
+        )?;
+        let events = data
+            .pointer("/repository/pullRequest/timelineItems/nodes")
+            .and_then(Value::as_array)
+            .with_context(|| format!("{repo}#{number}: review request events have no nodes"))?;
+        let operator = self.config.operator.as_str();
+        Ok(events
+            .iter()
+            .rfind(|e| text(e, "/requestedReviewer/login").eq_ignore_ascii_case(operator))
+            .is_some_and(|e| {
+                e["__typename"] == "ReviewRequestedEvent"
+                    && text(e, "/actor/login") == self.config.bot
+                    && timestamp(e["createdAt"].as_str()).is_some_and(|t| t <= at)
+            }))
     }
 
     pub(super) fn human_wait(&self, repo: &str, pull: &Value) -> String {

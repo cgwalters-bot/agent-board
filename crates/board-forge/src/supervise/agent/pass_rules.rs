@@ -27,8 +27,6 @@ const ITEM_HOLDS: &[&str] = &[
 /// Holds on the whole pass, which then starts no run: at its WIP limit, or
 /// out of pool room or budget.
 const PASS_HOLDS: &[&str] = &["wip", "pools", "budget"];
-/// The most of a hold's reason the log line quotes.
-const MAX_REASON: usize = 200;
 pub(super) const UNVERIFIED: &str = "held: the pass's config, holds or usage could not be verified";
 
 /// The pass's config, and its published state or why it is unverified.
@@ -122,8 +120,10 @@ impl Rules {
             } else {
                 on_item(&hold) && ITEM_HOLDS.contains(&kind)
             };
+            // The kind alone: the snapshot may be private and the log
+            // public, and a reason can name other items or usage.
             if held {
-                return Err(format!("held: {kind}: {}", reason(hold)));
+                return Err(format!("held: {kind}"));
             }
         }
         // The board's Priority, which the pass publishes on a held item.
@@ -135,8 +135,9 @@ impl Rules {
             &r.pool,
             self.now,
         )?;
-        // A variant the dispatch workflow's pools file lacks could not run.
-        if sampled && policy.pools.contains(&pool) {
+        // A variant the dispatch workflow's pools file lacks, or the kind's
+        // `kindPools` excludes, could not run.
+        if sampled && policy.allows(&r.kind, &pool) {
             r.pool = pool;
             r.chosen = Some("mix");
         } else {
@@ -144,12 +145,4 @@ impl Rules {
         }
         Ok(())
     }
-}
-
-/// The pass's reason, on one line and bounded: the log counts its lines.
-fn reason(hold: &Value) -> String {
-    let text = hold["reason"].as_str().unwrap_or_default();
-    (text.chars().take(MAX_REASON))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
 }

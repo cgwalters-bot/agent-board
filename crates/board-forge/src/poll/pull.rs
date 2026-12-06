@@ -191,6 +191,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 self.review_intake.pulls += 1;
             }
         }
+        // Before a priority turn's hold too: one held there counts as decided.
+        // A review turn's candidate check turned away a PR under a review
+        // hold already, so its lapse is left to the ordinary walk.
+        if !merge_only && !review_only {
+            self.stop_lapse(repo, number, &mut pull, (&marker, &comments), observations)?;
+        }
         if text(&pull, "/author/login") == self.config.bot
             && let Some(hold) = review_hold(self.config, &pull)
         {
@@ -791,12 +797,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             None
         };
-        if let Some(older) = pressure_blocker {
-            decision = step(
-                "wait",
-                format!("open-pr-cap: land {repo}#{older} first; overlapping paths"),
-            );
-        }
+        let pressure_blocker = pressure_blocker.map(|(older, reason)| {
+            decision = step("wait", reason);
+            older
+        });
         // A fix can push its new head before it finishes, and a verdict on
         // that head can come first: another round would push the same branch.
         // A run is timed out past the round's timeout, so an older one is not
@@ -1524,6 +1528,23 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             ("merge", _) if !ran => Some(QueueObservation::HeldMerge),
             _ => None,
         };
+        // Where a base move can change the step: a wait behind a merge-queue
+        // entry, and under actionFirst an auto-merge skip, which a behind or
+        // conflicting base refreshes, only in our own space.
+        let auto_merge = !pull["autoMergeRequest"].is_null()
+            && pull["mergeQueueEntry"].is_null()
+            && self
+                .config
+                .ours(text(&pull, "/baseRepository/nameWithOwner"));
+        observations.base = match (action, decision.waiting) {
+            ("wait", WaitReason::Queue { .. }) => true,
+            ("skip", WaitReason::Followed { .. }) => auto_merge && self.config.policy.action_first,
+            _ => false,
+        }
+        .then(|| BaseObservation {
+            base: base.clone(),
+            oid: text(&pull, "/baseRefOid").to_owned(),
+        });
         Ok((
             line,
             text(&pull, "/author/login") == self.config.bot
@@ -1587,10 +1608,110 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         self.follow_open(repo, open, outcome)
     }
 
-    /// Under pressure, an older open bot PR owns shared paths until it lands.
-    /// Number order is creation order within a GitHub repository. Reading all
-    /// older heads also preserves this order across the poll's resume cursor.
-    pub(super) fn pressure_ahead(&mut self, repo: &str, pull: &Value) -> Result<Option<u64>> {
+    /// Under pressure, an older open bot PR owns shared paths until it lands,
+    /// and the wait's reason. Number order is creation order within a GitHub
+    /// repository. Reading all older heads also preserves this order across
+    /// the poll's resume cursor. With `pr.landableFirst`, only one that can
+    /// land soon ([`Pass::landing`]) holds: the oldest approved one, else the
+    /// oldest within a round of approval; registry files are no overlap.
+    pub(super) fn pressure_ahead(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+    ) -> Result<Option<(u64, String)>> {
+        if !self.config.policy.landable_first {
+            return Ok(self.pressure_older(repo, pull)?.map(|older| {
+                (
+                    older,
+                    format!("open-pr-cap: land {repo}#{older} first; overlapping paths"),
+                )
+            }));
+        }
+        let mut held = None;
+        let mut passed = Vec::new();
+        let mut at = 0;
+        while let Some((older, truncated, next)) = self.pressure_older_from(repo, pull, at)? {
+            // Older work past the scan's bound holds, as without the option.
+            if truncated {
+                held.get_or_insert((older, Landing::Unread));
+                break;
+            }
+            match self.landing(repo, older) {
+                Landing::Not(why) => passed.push(format!("#{older} ({why})")),
+                Landing::Approved => {
+                    held = Some((older, Landing::Approved));
+                    break;
+                }
+                landing => {
+                    held.get_or_insert((older, landing));
+                }
+            }
+            at = next;
+        }
+        Ok(held.map(|(older, landing)| {
+            let mut reason = format!(
+                "open-pr-cap: land {repo}#{older} first ({}); overlapping paths",
+                landing.why()
+            );
+            if !passed.is_empty() {
+                reason += &format!("; passed over {}", passed.join(", "));
+            }
+            (older, reason)
+        }))
+    }
+
+    /// With `pr.landableFirst`, how close older bot PR `number` is to landing,
+    /// from one whole read of it: a draft, a conflict with its base, a stop or
+    /// a second fix round without approval at its head keeps it from landing
+    /// soon. Approval is the operator's newest verdict at its head, else the
+    /// review job's where it may count.
+    fn landing(&mut self, repo: &str, number: u64) -> Landing {
+        let key = (repo.to_ascii_lowercase(), number);
+        if let Some(landing) = self.pressure.landing.get(&key) {
+            return landing.clone();
+        }
+        let judged = (|| -> Result<Landing> {
+            let (owner, name) = repo.split_once('/').context("repository")?;
+            let pull = self.read_pull(owner, name, number)?;
+            let comments = self.pull_comments(repo, number, &pull)?;
+            let marker = find_marker(&comments, &self.config.bot);
+            // As the poll decides it: the operator's verdict over the job's.
+            let (operator, job) = verdicts(&pull, self.config);
+            let verdict = operator.or(job);
+            Ok(if pull["isDraft"] != false {
+                Landing::Not("draft".into())
+            } else if pull["mergeable"] == CONFLICTING {
+                Landing::Not("conflicts with its base".into())
+            } else if marker.stopped {
+                Landing::Not("stopped".into())
+            } else if matches!(verdict, Some((Review::Approved, _))) {
+                Landing::Approved
+            } else if marker.rounds <= 1 {
+                Landing::OneRound
+            } else {
+                Landing::Not(format!("{} fix rounds", marker.rounds))
+            })
+        })();
+        let landing = judged.unwrap_or(Landing::Unread);
+        self.pressure.landing.insert(key, landing.clone());
+        landing
+    }
+
+    fn pressure_older(&mut self, repo: &str, pull: &Value) -> Result<Option<u64>> {
+        Ok(self
+            .pressure_older_from(repo, pull, 0)?
+            .map(|(older, _, _)| older))
+    }
+
+    /// From the `at`th older open bot PR on, the first that is not parked
+    /// and whose paths overlap `pull`'s, whether the scan stopped at
+    /// [`crate::pass::pressure::OLDER_LIMIT`] there, and where to resume.
+    fn pressure_older_from(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        from: usize,
+    ) -> Result<Option<(u64, bool, usize)>> {
         let Some(cap) = self.config.policy.cap_for(repo) else {
             return Ok(None);
         };
@@ -1605,10 +1726,22 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         bot.sort_unstable();
         let number = pull["number"].as_u64().context("pull has no number")?;
-        let mine = changed(pull);
+        let registry = self.config.policy.landable_first;
+        let unregistered = |paths: &BTreeSet<String>| -> BTreeSet<String> {
+            (paths.iter())
+                .filter(|p| {
+                    !(registry && crate::pass::pressure::REGISTRY_PATHS.contains(&p.as_str()))
+                })
+                .cloned()
+                .collect()
+        };
+        let mine = changed(pull).map(|paths| unregistered(&paths));
         for (at, older) in bot.into_iter().filter(|n| *n < number).enumerate() {
-            if at == crate::pass::pressure::OLDER_LIMIT {
-                return Ok(Some(older));
+            if at < from {
+                continue;
+            }
+            if at >= crate::pass::pressure::OLDER_LIMIT {
+                return Ok(Some((older, true, at + 1)));
             }
             if self.pressure_parked(repo, &open, older) {
                 continue;
@@ -1631,10 +1764,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 self.pressure.files.insert(key.clone(), paths);
             }
             if match (&mine, &self.pressure.files[&key]) {
-                (Some(mine), Some(theirs)) => !mine.is_disjoint(theirs),
+                (Some(mine), Some(theirs)) => !mine.is_disjoint(&unregistered(theirs)),
                 _ => true,
             } {
-                return Ok(Some(older));
+                return Ok(Some((older, false, at + 1)));
             }
         }
         Ok(None)
@@ -1884,6 +2017,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             };
             // A round's claim made its reads under way ([`Self::claim`]).
             self.rest.under_way(false);
+            // Written whatever the PR then came to.
+            outcome.lines.extend(observations.stop_lapse.take());
+            if observations.stop_lapse_held {
+                outcome
+                    .lapses_held
+                    .insert((repo.to_ascii_lowercase(), number));
+            }
             match read {
                 Ok((line, _, _, ref stepped))
                     if priority.is_some_and(|(turn, _)| turn == PriorityTurn::Review)
@@ -1914,6 +2054,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         outcome
                             .queue_observations
                             .insert((repo.to_ascii_lowercase(), number), queue);
+                    }
+                    if let Some(base) = observations.base {
+                        outcome
+                            .base_observations
+                            .insert((repo.to_ascii_lowercase(), number), base);
                     }
                     outcome.lines.push(line);
                     outcome.in_flight += usize::from(flying);

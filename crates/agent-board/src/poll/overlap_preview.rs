@@ -220,6 +220,135 @@ fn standalone(config: &std::path::Path, bounds: &str, scenario: &Scenario) -> St
     String::from_utf8(out).unwrap()
 }
 
+/// The pass's preview lines of `scenario` under the shadow config `value`,
+/// with `pr` keys added.
+fn pass_preview(value: &Value, pr: Value, scenario: &Scenario) -> String {
+    let bounds = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/poll/maintain-shadow-fix.toml"
+    );
+    // Reconstitute a central config with the same effective PR policy, narrowed
+    // to this one repo. Non-PR stages do not need a board or a caller policy.
+    let mut central = json!({"pr": pr});
+    for (key, setting) in value.as_object().unwrap() {
+        match key.as_str() {
+            "operator" | "bot" | "dispatchRepo" | "dispatchWorkflow" | "follow" | "assignHolds"
+            | "openPrCap" => central[key] = setting.clone(),
+            _ => central["pr"][key] = setting.clone(),
+        }
+    }
+    let mut config = pass::Config::parse(&central.to_string()).unwrap();
+    config.fix_bounds = FixBoundsSet::read(&[bounds]).unwrap();
+    let report = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(pass::run(
+            &scenario,
+            &scenario,
+            &config,
+            State::default(),
+            (pass::Mode::Preview, Default::default()),
+            NOW,
+        ))
+        .unwrap();
+    assert_eq!(report.failures, 0, "{:?}", report.lines);
+    report.lines.join("\n")
+}
+
+/// The decision reasons `text` gives `number`.
+fn decisions(text: &str, number: u64) -> Vec<&str> {
+    let prefix = format!("{REPO}#{number} ");
+    text.lines()
+        .filter_map(|line| line.trim_start_matches("[dry-run] ").strip_prefix(&prefix))
+        .map(|line| line.split_once(' ').unwrap().1)
+        .collect()
+}
+
+/// agent-board#1351: a cluster led by a PR in fix rounds, with an approved
+/// one behind it and a PR that shares only the CHANGELOG with that one.
+#[test]
+fn landable_first_waits_on_the_approved_pr() {
+    const APPROVED: u64 = 2;
+    let shadow = std::path::Path::new(FIXTURE).join("maintain-shadow.json");
+    let value = read(&shadow).unwrap();
+    let mut scenario = Scenario::new();
+    let files = |paths: &[&str]| {
+        let nodes: Vec<_> = paths
+            .iter()
+            .map(|p| json!({"path": p, "changeType": "MODIFIED"}))
+            .collect();
+        let listed: Vec<_> = paths
+            .iter()
+            .map(|p| json!({"filename": p, "status": "modified"}))
+            .collect();
+        (
+            json!({"nodes": nodes, "pageInfo": {"hasNextPage": false}}),
+            json!(listed),
+        )
+    };
+    for (number, paths) in [
+        (APPROVED, &["src/shared.rs", "CHANGELOG.md"][..]),
+        (DISJOINT, &["src/file-12.rs", "CHANGELOG.md"][..]),
+    ] {
+        let (nodes, listed) = files(paths);
+        scenario.pulls.get_mut(&number).unwrap()["files"] = nodes;
+        scenario.rest.insert(
+            format!("repos/{REPO}/pulls/{number}/files?per_page=100"),
+            listed,
+        );
+    }
+    // The oldest PR is past its first fix round; the next one, unheld, is
+    // approved but still has a check running, so it neither merges nor fixes.
+    let comments = &mut scenario.pulls.get_mut(&OLDER).unwrap()["comments"]["nodes"][0]["body"];
+    *comments = comments
+        .as_str()
+        .unwrap()
+        .replacen("\"rounds\":1", "\"rounds\":3", 1)
+        .into();
+    let approved = scenario.pulls.get_mut(&APPROVED).unwrap();
+    let head = approved["headRefOid"].clone();
+    approved["labels"]["nodes"] = json!([]);
+    approved["reviews"]["nodes"] = json!([{"state": "APPROVED", "body": "",
+        "author": {"login": OPERATOR, "__typename": "User"}, "commit": {"oid": head},
+        "submittedAt": "2026-11-22T10:00:00Z"}]);
+    approved["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = json!({"state": "PENDING",
+        "contexts": {"nodes": [{"__typename": "CheckRun", "name": "ci", "status": "IN_PROGRESS",
+        "conclusion": null, "checkSuite": {"app": {"databaseId": 15368}}}], "pageInfo": {"hasNextPage": false}}});
+    let listing = scenario
+        .rest
+        .get_mut(&format!("repos/{REPO}/pulls?state=open&per_page=100"))
+        .unwrap();
+    listing[usize::try_from(APPROVED - 1).unwrap()]["labels"] = json!([]);
+
+    let off = pass_preview(&value, json!({}), &scenario);
+    let on = pass_preview(&value, json!({"landableFirst": true}), &scenario);
+    let fix = "fix: review requested changes";
+    let land = |older| format!("wait: open-pr-cap: land {REPO}#{older} first; overlapping paths");
+    assert_eq!(decisions(&off, OVERLAP), [land(OLDER)], "{off}");
+    assert_eq!(decisions(&off, DISJOINT), [land(APPROVED)], "{off}");
+    assert_eq!(
+        decisions(&on, OVERLAP),
+        [format!(
+            "wait: open-pr-cap: land {REPO}#{APPROVED} first (approved); overlapping paths; passed over #{OLDER} (3 fix rounds)"
+        )],
+        "{on}"
+    );
+    assert_eq!(decisions(&on, DISJOINT), [fix], "{on}");
+    assert_eq!(
+        decisions(&off, APPROVED),
+        ["wait: checks pending: ci"],
+        "{off}"
+    );
+    for text in [&off, &on] {
+        assert_eq!(decisions(text, OLDER), decisions(&off, OLDER), "{text}");
+        assert_eq!(
+            decisions(text, APPROVED),
+            decisions(&off, APPROVED),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn standalone_and_pass_preview_the_same_open_pr_cap() {
     let shadow = std::path::Path::new(FIXTURE).join("maintain-shadow.json");
@@ -235,32 +364,7 @@ fn standalone_and_pass_preview_the_same_open_pr_cap() {
     assert_eq!(value["openPrCap"], CAP);
     assert_eq!(value["follow"], json!([REPO]));
     let scenario = Scenario::new();
-
-    // Reconstitute a central config with the same effective PR policy, narrowed
-    // to this one repo. Non-PR stages do not need a board or a caller policy.
-    let mut central = json!({"pr": {}});
-    for (key, setting) in value.as_object().unwrap() {
-        match key.as_str() {
-            "operator" | "bot" | "dispatchRepo" | "dispatchWorkflow" | "follow" | "assignHolds"
-            | "openPrCap" => central[key] = setting.clone(),
-            _ => central["pr"][key] = setting.clone(),
-        }
-    }
-    let mut config = pass::Config::parse(&central.to_string()).unwrap();
-    config.fix_bounds = FixBoundsSet::read(&[bounds]).unwrap();
-    let report = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap()
-        .block_on(pass::run(
-            &&scenario,
-            &&scenario,
-            &config,
-            State::default(),
-            (pass::Mode::Preview, Default::default()),
-            NOW,
-        ))
-        .unwrap();
-    assert_eq!(report.failures, 0, "{:?}", report.lines);
+    let report = pass_preview(&value, json!({}), &scenario);
 
     let capped = standalone(&shadow, bounds, &scenario);
     value.as_object_mut().unwrap().remove("openPrCap").unwrap();
@@ -276,11 +380,7 @@ fn standalone_and_pass_preview_the_same_open_pr_cap() {
     std::fs::remove_file(uncapped).unwrap();
 
     let cap_reason = format!("open-pr-cap: land {REPO}#{OLDER} first; overlapping paths");
-    for (text, capped) in [
-        (report.lines.join("\n"), true),
-        (capped, true),
-        (baseline, false),
-    ] {
+    for (text, capped) in [(report, true), (capped, true), (baseline, false)] {
         let decisions = |number| {
             let prefix = format!("{REPO}#{number} ");
             text.lines()

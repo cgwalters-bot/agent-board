@@ -1164,6 +1164,30 @@ pub(super) struct Pressure {
     pub(super) open: BTreeMap<String, Vec<Value>>,
     pub(super) files: BTreeMap<(String, u64), Option<BTreeSet<String>>>,
     pub(super) stopped: BTreeMap<(String, u64), bool>,
+    pub(super) landing: BTreeMap<(String, u64), Landing>,
+}
+
+/// With `pr.landableFirst`, how close an older bot PR is to landing.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Landing {
+    Approved,
+    /// Not approved, after at most one fix round: the next can approve it.
+    OneRound,
+    /// Its read failed: it still holds, as it would without the option.
+    Unread,
+    /// It cannot land soon, and why.
+    Not(String),
+}
+
+impl Landing {
+    pub(super) fn why(&self) -> &str {
+        match self {
+            Self::Approved => "approved",
+            Self::OneRound => "at most one fix round in",
+            Self::Unread => "unread",
+            Self::Not(why) => why,
+        }
+    }
 }
 
 /// A pull request's head branch: its lowercased repository and ref.
@@ -1242,8 +1266,14 @@ pub struct Outcome {
     /// The step this pass decided for each followed pull request of the
     /// bot it decided one for.
     pub steps: Vec<Stepped>,
+    /// The pull requests, repository lower case, whose stop lapse
+    /// `--max-writes` or `stopLapses` held back: a held step, though their
+    /// own step waits on the operator ([`Pass::stop_lapse`]).
+    pub(crate) lapses_held: BTreeSet<(String, u64)>,
     /// Merge-queue decisions for the pass, including non-bot merge authors.
     pub(crate) queue_observations: BTreeMap<(String, u64), QueueObservation>,
+    /// The base of each wait or skip a base push can change.
+    pub(crate) base_observations: BTreeMap<(String, u64), BaseObservation>,
     /// The followed repositories, lower case, of which this pass decided no
     /// step for some pull request: outside its envelope, or a read that
     /// failed. Any of those may wait on the operator too.
@@ -1377,10 +1407,25 @@ pub(crate) enum QueueObservation {
     HeldMerge,
 }
 
+/// The base branch of a wait or skip a base push can change without moving
+/// the pull request's `updated_at` (agent-board#1075), and the pull
+/// request's `baseRefOid`: a snapshot from its last head push, not the
+/// branch's tip, which the pass prefers where it read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BaseObservation {
+    pub(crate) base: String,
+    pub(crate) oid: String,
+}
+
 #[derive(Default)]
 pub(super) struct PullObservations {
     pub(super) stalled_head: Option<Value>,
     pub(super) queue: Option<QueueObservation>,
+    pub(super) base: Option<BaseObservation>,
+    /// The line of a stop [`Pass::stop_lapse`] released, before the PR's own.
+    pub(super) stop_lapse: Option<String>,
+    /// Whether a cap held that lapse back ([`Outcome::lapses_held`]).
+    pub(super) stop_lapse_held: bool,
 }
 
 /// How a [`Stepped`] pull request goes on, as one that waits on it sees it.

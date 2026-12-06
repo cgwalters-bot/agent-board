@@ -460,18 +460,26 @@ fn a_pass_starts_at_most_its_dispatch_limit_of_fix_runs() {
 
 #[test]
 fn stalled_head_report_cap_validation() {
-    for (value, valid) in [
-        (json!(0), true),
-        (json!(1), true),
-        (json!(3), true),
-        (json!(4), false),
-        (json!(true), false),
-        (json!(-1), false),
+    for (key, value, valid) in [
+        ("stalledHeadReports", json!(0), true),
+        ("stalledHeadReports", json!(1), true),
+        ("stalledHeadReports", json!(3), true),
+        ("stalledHeadReports", json!(4), false),
+        ("stalledHeadReports", json!(true), false),
+        ("stalledHeadReports", json!(-1), false),
+        ("stopLapses", json!(0), true),
+        ("stopLapses", json!(20), true),
+        ("stopLapses", json!(21), false),
+        ("stopLapses", json!(true), false),
     ] {
-        let options = PollPolicy::from_json(&json!({"stalledHeadReports": value}));
-        assert_eq!(options.is_ok(), valid, "{value}");
+        let options = PollPolicy::from_json(&json!({key: value}));
+        assert_eq!(options.is_ok(), valid, "{key} {value}");
         if let Ok(options) = options {
-            assert_eq!(options.stalled_head_reports as u64, value.as_u64().unwrap());
+            let got = match key {
+                "stalledHeadReports" => options.stalled_head_reports,
+                _ => options.stop_lapses,
+            };
+            assert_eq!(got as u64, value.as_u64().unwrap());
         }
     }
 }
