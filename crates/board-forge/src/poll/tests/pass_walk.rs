@@ -2026,6 +2026,72 @@ fn red_checks_revalidate_before_writing() {
 }
 
 #[test]
+fn stored_run_fix_marker_survives_a_caller_change_and_a_hold() {
+    let cfg = config();
+    for (caller, structured, held, missing) in [
+        (cfg.dispatch_repo.as_str(), true, false, false),
+        ("example/outgoing", true, false, false),
+        ("example/outgoing", false, false, false),
+        ("example/outgoing", false, true, true),
+        ("example/outgoing", false, false, true),
+    ] {
+        let mut fake = github();
+        let path = format!("repos/{caller}/actions/runs/7");
+        if missing {
+            fake.missing.push(format!("{API_ROOT}{path}"));
+        } else {
+            fake.page(
+                &path,
+                None,
+                None,
+                json!({"status": "completed", "conclusion": "failure"}),
+            );
+        }
+        let mut state = json!({"rounds": FIX_ROUNDS, "sha": HEAD, "run": 7});
+        let link = format!("https://github.com/{caller}/actions/runs/7");
+        let prose = if structured {
+            state["run_repo"] = json!(caller);
+            "Fix round.".into()
+        } else {
+            format!("Fix round: [run]({link}).")
+        };
+        fake.page(
+            &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+            None,
+            None,
+            json!([{"id":5,"user":{"login":BOT},"body":marker_body(&state, &prose)}]),
+        );
+        if held {
+            fake.pulls.insert(470, pull("pull-470", json!({"labels": {"nodes": [{"name": LABEL}], "pageInfo": {"hasNextPage": false}}})));
+        }
+        let dispatcher = Fake::default();
+        let out = run(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.errors,
+            usize::from(missing && !held),
+            "{caller}: {:?}",
+            out.lines
+        );
+        if held {
+            assert_eq!(out.steps[0].action, "skip", "{:?}", out.lines);
+        } else if !missing {
+            assert_eq!(out.steps[0].action, "merge", "{:?}", out.lines);
+        }
+        assert!(dispatcher.writes.borrow().is_empty());
+    }
+}
+
+#[test]
 fn prior_fix_running_table() {
     // `now()` is 02:00; the fix run timeout is longer than one hour.
     const RECENT: &str = "2026-10-12T01:00:00Z";

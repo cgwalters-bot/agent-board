@@ -278,7 +278,7 @@ pub(super) fn started(
         let conclusion = run["conclusion"].as_str().unwrap_or("null");
         let url = format!(
             "https://github.com/{}/actions/runs/{}",
-            config.dispatch_repo,
+            marker.run_repo(&config.dispatch_repo),
             marker.run.unwrap_or_default()
         );
         let mut charged = String::new();
@@ -326,6 +326,18 @@ pub(super) fn started(
                 && run["run_attempt"].as_u64() == Some(1)
                 && rerun_window(now, run)
             {
+                if !marker
+                    .run_repo(&config.dispatch_repo)
+                    .eq_ignore_ascii_case(&config.dispatch_repo)
+                {
+                    return step(
+                        "wait",
+                        format!(
+                            "{round}'s run {url} needs a rerun on its original caller; this pass only reruns on {}",
+                            config.dispatch_repo
+                        ),
+                    );
+                }
                 return step(
                     RUN_RERUN,
                     format!(

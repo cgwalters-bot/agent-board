@@ -9212,7 +9212,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 let comments = plan::issue_comments(&self.client, at)?;
                 // This is the final fresh read, not the candidate's look-ahead.
                 self.kept.borrow_mut().reads.clear();
-                if let Some((rule, held)) = self.active_work(&facts, &comments, target)? {
+                if let Some((rule, held)) = self.active_work(&facts, &comments)? {
                     return Ok(Some(self.active_hold(
                         rule,
                         Hold {
@@ -9319,7 +9319,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             return Ok(Step::Hold(under.hold.clone()));
         }
         if config.skip_active_work {
-            match self.active_work(&facts, &comments, target) {
+            match self.active_work(&facts, &comments) {
                 Ok(Some((rule, held))) => return Ok(self.active_hold(rule, held)),
                 Ok(None) => (),
                 Err(error) => {
@@ -9413,7 +9413,49 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     // once its plan's item passes a start's checks below, with
                     // `reruns`, or with `starts` where it failed before its
                     // agent started.
-                    let run = epics::record_run(&record.body).and_then(|r| self.failed.get(&r));
+                    let recorded = crate::runs::receipt_link(&record.body)
+                        .map(crate::runs::run_link)
+                        .transpose()?;
+                    let mut unsuccessful_caller = None;
+                    let run = match recorded {
+                        Some((repo, id)) if repo.eq_ignore_ascii_case(&target.caller) => {
+                            self.failed.get(&id)
+                        }
+                        Some((repo, run)) => {
+                            let response = self
+                                .kept()
+                                .get(&format!("{API_ROOT}repos/{repo}/actions/runs/{run}"), None)?;
+                            ensure!(
+                                response.status == 200,
+                                "recorded run: GitHub HTTP status {}",
+                                response.status
+                            );
+                            if response.body["status"] != "completed" {
+                                return Ok(Step::Hold(Hold::new(
+                                    HoldKind::InFlight,
+                                    format!(
+                                        "plan {id}'s recorded run is not known to have finished on {repo}"
+                                    ),
+                                )));
+                            }
+                            // Hold only a run this pass would re-run on its
+                            // caller: [`Self::failed_runs`]'s and `early`'s.
+                            let run = &response.body;
+                            let recent = at(&run["created_at"]).is_some_and(|created| {
+                                (self.now - created).whole_seconds() <= RERUN_WINDOW_SECONDS
+                            });
+                            if run["conclusion"] == RERUN_CONCLUSION
+                                && recent
+                                && (config.reruns
+                                    || config.starts.is_some()
+                                        && self.before_agent(repo, run)?.is_some())
+                            {
+                                unsuccessful_caller = Some(repo);
+                            }
+                            None
+                        }
+                        _ => None,
+                    };
                     let early = match run.filter(|_| config.starts.is_some()) {
                         Some(run) => self.before_agent(&target.caller, run)?,
                         None => None,
@@ -9431,6 +9473,13 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                                 self.merged(read, (&id, record), (snapshot, target, slots))?
                         {
                             return Ok(step);
+                        }
+                        if let Some(repo) = unsuccessful_caller {
+                            let why = format!(
+                                "plan {id}'s run failed on {repo}; this pass only reruns on {}",
+                                target.caller
+                            );
+                            return Ok(Step::Hold(Hold::new(HoldKind::NeedsOperator, why)));
                         }
                         if plan.kind == "triage" && config.triage_follow_up_days > 0 {
                             return self.follow_up(read, (from, record), (snapshot, target, slots));
@@ -11594,7 +11643,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     ),
                 ));
             }
-            match self.active_work(facts, comments, target) {
+            match self.active_work(facts, comments) {
                 Ok(Some((rule, held))) => return Ok(self.active_hold(rule, held)),
                 Ok(None) => (),
                 Err(error) => {

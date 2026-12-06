@@ -1483,7 +1483,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         marker.comments = std::mem::take(&mut marker.pending);
         let run = match run {
             Some(run) => {
-                marker.run = Some(run_number(&run)?);
+                marker.bind_run(&run, &self.config.dispatch_repo)?;
                 self.record_run(repo, &marker, &format!("{of}: [run]({}).", run.url))?;
                 run.url
             }
@@ -1924,13 +1924,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         }
         if !marker.stopped && marker.sha.as_deref() == Some(head.as_str()) {
             let running = match marker.run {
-                Some(run) => {
-                    let run = self.get(&format!(
-                        "repos/{}/actions/runs/{run}",
-                        self.config.dispatch_repo
-                    ))?;
-                    run["status"] != "completed"
-                }
+                Some(run) => self.recorded_fix_run(&marker, run)?["status"] != "completed",
                 None => !older_than(self.now, marker.at.as_deref(), FIX_RUN_TIMEOUT_SECONDS),
             };
             if running {
@@ -2076,7 +2070,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             self.record_run(repo, &marker, &format!("{of}: started."))?;
             return Ok((true, format!("fix round {round} -> run started")));
         };
-        marker.run = Some(run_number(&run)?);
+        marker.bind_run(&run, &self.config.dispatch_repo)?;
         self.record_run(repo, &marker, &format!("{of}: [run]({}).", run.url))?;
         Ok((true, format!("fix round {round} -> {}", run.url)))
     }

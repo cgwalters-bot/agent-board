@@ -1,14 +1,67 @@
 //! Bounded operator lookup of dispatch.yml runs; names are correlation hints, not authority.
 use crate::{
-    github::API_ROOT,
+    github::{API_ROOT, DEFAULT_HOST},
     parse_github_item,
     poll::{Rest, next_link},
     supervise::run_title,
 };
 use anyhow::{Context, Result, ensure};
 use board_core::ItemRef;
+use serde::Deserialize;
+use serde_json::Value;
 
 pub const DISPATCH_RUN_LIMIT: usize = 100;
+
+/// Resolve a stored repository, falling back only if the record did not name one.
+pub(crate) fn recorded_repo<'a>(repo: Option<&'a str>, fallback: &'a str) -> Result<&'a str> {
+    let repo = repo.unwrap_or(fallback);
+    parse_github_item("1", Some(repo), DEFAULT_HOST).context("invalid recorded run repository")?;
+    Ok(repo)
+}
+
+/// Missing fields use serde's default (`None`); an invalid field is present
+/// but unusable, not an invitation to guess a different repository.
+pub(crate) fn read_repo<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(input)?;
+    Ok(Some(value.as_str().unwrap_or_default().to_owned()))
+}
+
+/// GitHub run links name a repository, not a REST origin. Parse only canonical
+/// links; callers always build requests against the existing GitHub API root.
+pub(crate) fn run_link(link: &str) -> Result<(&str, u64)> {
+    let (repo, id) = link
+        .strip_prefix("https://github.com/")
+        .and_then(|path| path.split_once("/actions/runs/"))
+        .context("expected a GitHub Actions run link")?;
+    let repo = recorded_repo(Some(repo), "")?;
+    ensure!(
+        id.starts_with(|c: char| ('1'..='9').contains(&c))
+            && id.bytes().all(|c| c.is_ascii_digit()),
+        "invalid Actions run ID"
+    );
+    Ok((repo, id.parse().context("parse Actions run ID")?))
+}
+
+/// The run link in a dispatch receipt. Keep a malformed candidate distinct
+/// from an unconfirmed dispatch so a caller will not retry on a parse failure.
+pub(crate) fn receipt_link(body: &str) -> Option<&str> {
+    // The dispatch receipt's prose follows its marker and optional marker
+    // headers. Prefer its named field over incidental links in the footer or
+    // notes.
+    if let Some((_, link)) = body
+        .lines()
+        .skip(1)
+        .find(|line| !line.starts_with("<!--"))
+        .and_then(|line| line.rsplit_once("[run]("))
+    {
+        return Some(link.split_once(')').map_or("", |(url, _)| url));
+    }
+    body.rsplit(|c: char| c.is_whitespace() || "()<>".contains(c))
+        .find(|part| part.contains("/actions/runs/"))
+        .map(|part| part.trim_end_matches('.'))
+}
 
 pub fn find(transport: &impl Rest, caller: &str, item: &ItemRef, kind: &str) -> Result<String> {
     parse_github_item("1", Some(caller), "github.com").context("invalid caller repository")?;
@@ -94,6 +147,49 @@ mod tests {
     use serde_json::{Value, json};
 
     const RUNNERS: &str = "example/runners";
+
+    #[test]
+    fn stored_run_link_never_falls_back_for_an_invalid_receipt_field() {
+        for (text, expected) in [
+            (
+                "[run](https://github.com/old/dispatch/actions/runs/42).",
+                Ok(("old/dispatch", 42)),
+            ),
+            (
+                "https://github.com/new/dispatch/actions/runs/8",
+                Ok(("new/dispatch", 8)),
+            ),
+            ("[run](broken).", Err(())),
+            (
+                "[run](https://github.com/old/dispatch/actions/runs/42",
+                Err(()),
+            ),
+            (
+                "[run](https://github.com/old/dispatch/actions/runs/42?extra).",
+                Err(()),
+            ),
+            (
+                "[run](https://other.example/old/dispatch/actions/runs/42).",
+                Err(()),
+            ),
+        ] {
+            // Optional headers precede the prose; a footer link never stands
+            // in for a malformed field.
+            let footer = match text.contains("[run](") {
+                true => "\n\nhttps://github.com/new/dispatch/actions/runs/9",
+                false => "",
+            };
+            for headers in ["", "<!-- agent-board-batch: o/r#1 -->\n"] {
+                let body = format!("<!-- dispatch -->\n{headers}{text}{footer}");
+                let link = receipt_link(&body).expect("named run");
+                assert_eq!(run_link(link).map_err(|_| ()), expected, "{body}");
+            }
+        }
+        assert_eq!(
+            receipt_link("<!-- dispatch -->\nGitHub did not name the run."),
+            None
+        );
+    }
 
     struct Fake(Value);
 

@@ -557,13 +557,6 @@ fn log_and_record_parsers() {
     assert_eq!(skip_line(&skip.replace("skip:", "skipped:")), None);
     assert_eq!(skip_line(&format!("{skip} trailing")), None);
     assert_eq!(
-        last_run_link(
-            "[a](https://github.com/o/r/actions/runs/1) [b](https://github.com/o/r/actions/runs/22) https://github.com/x/r/actions/runs/3",
-            "o/r"
-        ),
-        Some(22)
-    );
-    assert_eq!(
         item_links(
             "see https://github.com/o/r/issues/3, https://github.com/o/r/pull/4/files and https://github.com/o/r/actions/runs/5"
         ),
@@ -667,16 +660,16 @@ fn epic_records_table() {
         "<!-- agent-board-epic-done: hash -->\nDone".into(),
         &fresh,
     );
-    let request = |id| {
+    let request_on = |id, caller: &str| {
         comment(
             id,
             format!(
-                "<!-- agent-board-dispatch: 8@{old} -->\nhttps://github.com/{}/actions/runs/{id}",
-                s.dispatch_repo
+                "<!-- agent-board-dispatch: 8@{old} -->\nhttps://github.com/{caller}/actions/runs/{id}",
             ),
             &fresh,
         )
     };
+    let request = |id| request_on(id, &s.dispatch_repo);
     let mut foreign = plan.clone();
     foreign["author"]["login"] = json!("outsider");
     let mut edited = plan.clone();
@@ -773,6 +766,18 @@ fn epic_records_table() {
         ("fresh unanswered", vec![request(2)], "success", "ok"),
         ("one failed run", vec![request(2)], "failure", "ok"),
         (
+            "previous caller",
+            vec![request_on(2, "example/outgoing")],
+            "failure",
+            "ok",
+        ),
+        (
+            "unreadable previous caller",
+            vec![request_on(2, "example/outgoing")],
+            "unreadable",
+            "unavailable",
+        ),
+        (
             "successful runs",
             vec![request(2), request(3), request(4)],
             "success",
@@ -822,6 +827,10 @@ fn epic_records_table() {
                 );
             }
             if path.contains("/actions/runs/") {
+                if name.contains("previous caller") {
+                    assert_eq!(path, "/repos/example/outgoing/actions/runs/2");
+                    ensure!(conclusion != "unreadable", "HTTP 404");
+                }
                 return Ok(
                     json!({"status":"completed", "conclusion":conclusion, "html_url":"https://github.com/example/control/actions/runs/2"}),
                 );

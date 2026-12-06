@@ -475,7 +475,7 @@ fn racing_admits_for_the_last_slot() {
     let message: Value = serde_json::from_str(&forge.message(1)).unwrap();
     assert_eq!(
         message,
-        json!({"run": 12, "item": "cgwalters-forge/agent-board#382", "pool": "claude",
+        json!({"run": 12, "run_repo": REPO, "item": "cgwalters-forge/agent-board#382", "pool": "claude",
             "taken_at": "2026-10-23T15:15:10.452609311Z",
             "expires_at": "2026-10-24T15:15:10.452609311Z"})
     );
@@ -646,6 +646,48 @@ fn a_retried_admit_takes_one_slot() {
         assert_eq!(lines, ["admit: run 11 holds it already"]);
     }
     assert_eq!(forge.slots(), ["agent-board/leases/0"]);
+}
+
+#[test]
+fn stored_run_lease_stays_bound_to_its_caller() {
+    const OLD: &str = "example/outgoing";
+    struct Shifted(Forge, u16);
+    impl Rest for Shifted {
+        fn get(&self, url: &str, condition: Option<(&str, &str)>) -> Result<RestResponse> {
+            if url == format!("{API_ROOT}repos/{OLD}/actions/runs/12") {
+                return Ok(RestResponse {
+                    status: self.1,
+                    ..ok(json!({"status": "completed", "conclusion": "success"}))
+                });
+            }
+            self.0.get(url, condition)
+        }
+
+        fn send(&self, _: &str, _: &str, _: &Value) -> Result<(u16, Value)> {
+            panic!("lease reads must not write")
+        }
+    }
+
+    for (caller, status, reaped) in [
+        (json!(OLD), 200, true),
+        (json!(OLD), 404, false),
+        (json!(OLD), 500, false),
+        (json!(REPO), 200, true),
+        (json!(REPO), 404, false),
+        (json!(42), 200, false),
+    ] {
+        let mut forge = forge(BOT, &[]);
+        if caller != REPO || status == 200 {
+            forge.runs.extend([run(12, "completed", 60)]);
+        }
+        forge.lease(0, "claude", 12, 3600);
+        let mut lease: Value = serde_json::from_str(&forge.message(0)).unwrap();
+        lease["run_repo"] = caller;
+        forge.raw("agent-board/leases/0", &lease.to_string());
+        let leases = read(&Shifted(forge, status), REPO, now()).unwrap();
+        assert!(leases[0].held.is_some());
+        assert_eq!(leases[0].ended.is_some(), reaped, "{lease}, HTTP {status}");
+    }
 }
 
 /// A lease that expired, whose run completed or has had every job finish

@@ -3633,6 +3633,7 @@ mod tests {
         assert!(parse(&body).unwrap().get("leases").is_none(), "{body}");
         let lease = super::super::lease::Lease {
             run: 7,
+            run_repo: None,
             item: "o/r#1".into(),
             pool: "claude".into(),
             taken_at: at.into(),
@@ -4114,6 +4115,7 @@ mod tests {
             slot: 1,
             lease: super::super::lease::Lease {
                 run: 1,
+                run_repo: None,
                 item: "o/r#1".into(),
                 pool: "p".repeat(MAX_COMMENT_CHARS),
                 taken_at: snapshot.at.clone(),

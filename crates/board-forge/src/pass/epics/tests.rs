@@ -1190,6 +1190,60 @@ fn replay_epic_scenarios() {
     }
 }
 
+#[test]
+fn stored_run_epic_receipt_keeps_its_answer_and_retry_windows() {
+    const CURRENT: &str = "cgwalters-forge/tracker";
+    for caller in [CURRENT, "example/outgoing"] {
+        for (minutes, retry, status, expected) in [
+            (None, false, 200, "waits for its plan"),
+            (Some(1), false, 200, "waits for its plan"),
+            (Some(10), false, 200, "six hours after its run ended"),
+            (Some(420), true, 200, "a person comments on the epic"),
+            (
+                None,
+                false,
+                404,
+                if caller == CURRENT {
+                    "retried once"
+                } else {
+                    "could not be read"
+                },
+            ),
+        ] {
+            let mut r = replay();
+            unfinished(&mut r);
+            if retry {
+                retried(&mut r);
+            } else {
+                requested(&mut r, 60);
+                run_77(&mut r, minutes);
+            }
+            let receipt = comments(&mut r, COMMENTS_596).last_mut().unwrap();
+            receipt["body"] = receipt["body"]
+                .as_str()
+                .unwrap()
+                .replace(
+                    &format!("{CURRENT}/actions/"),
+                    &format!("{caller}/actions/"),
+                )
+                .into();
+            let response = r.requests.last_mut().unwrap();
+            response["request"]["get"] = format!("{API_ROOT}repos/{caller}/actions/runs/77").into();
+            response["answer"]["status"] = status.into();
+            let report = preview(&config(json!({})), &r);
+            let lines = stage(&report);
+            assert!(
+                lines.iter().any(|line| line.contains(expected)),
+                "{caller}: {lines:#?}"
+            );
+            assert_eq!(
+                report.failures,
+                usize::from(status == 404 && caller != CURRENT)
+            );
+        }
+    }
+}
+
 /// The recording as a forge that takes writes: comments posted and edited
 /// show in later reads of the epic, issues get numbers from 1000, and every
 /// write is kept.

@@ -754,20 +754,6 @@ fn implements(pr: &Value, repo: &str, number: u64) -> bool {
     }
 }
 
-/// The last `https://github.com/{repo}/actions/runs/ID` in `text`.
-fn last_run_link(text: &str, repo: &str) -> Option<u64> {
-    let needle = format!("https://github.com/{repo}/actions/runs/");
-    text.match_indices(&needle)
-        .filter_map(|(at, _)| {
-            let tail = &text[at + needle.len()..];
-            let len = tail
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(tail.len());
-            tail[..len].parse().ok()
-        })
-        .last()
-}
-
 /// Issues and pull requests a text links: `https://github.com/O/R/(issues|pull)/N`.
 fn item_links(text: &str) -> Vec<(String, u64)> {
     let needle = "https://github.com/";
@@ -1163,8 +1149,9 @@ impl Collector<'_> {
                 .collect::<Result<Vec<_>>>()?;
             let (mut item, runs) =
                 crate::pass::epics::health(&comments, &self.s.operator, &self.s.bot)?;
-            for run in runs {
-                let path = format!("{}/actions/runs/{run}", self.root);
+            for link in runs {
+                let (caller, run) = crate::runs::run_link(link)?;
+                let path = format!("/repos/{caller}/actions/runs/{run}");
                 let run = self.cached_get(&path)?;
                 item["run_url"] = run["html_url"].clone();
                 if run["status"] == "completed" && FAILED.iter().any(|c| run["conclusion"] == *c) {
@@ -1435,10 +1422,11 @@ impl Collector<'_> {
             if comment["user"]["login"] != self.s.bot.as_str() || !body.starts_with(&record) {
                 continue;
             }
-            let Some(run_id) = last_run_link(body, &self.s.dispatch_repo) else {
+            let Some(link) = crate::runs::receipt_link(body) else {
                 continue;
             };
-            let run = self.cached_get(&format!("{}/actions/runs/{run_id}", self.root))?;
+            let (caller, run_id) = crate::runs::run_link(link)?;
+            let run = self.cached_get(&format!("/repos/{caller}/actions/runs/{run_id}"))?;
             let Some(("implement", target, _)) =
                 run_title(run["display_title"].as_str().unwrap_or_default())
             else {

@@ -522,8 +522,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// attribute a run-scoped report to a rerun. Never read patches or logs.
     /// Only a public caller's report is quoted: its artifacts are already
     /// readable by anyone who can read the pull request.
-    pub(super) fn empty_fix_reason(&mut self, id: u64, run: &Value) -> Result<Option<String>> {
-        let repo = self.config.dispatch_repo.clone();
+    pub(super) fn empty_fix_reason(
+        &mut self,
+        marker: &Marker,
+        id: u64,
+        run: &Value,
+    ) -> Result<Option<String>> {
+        let repo = marker.run_repo(&self.config.dispatch_repo);
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
             .policy
@@ -533,7 +538,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let git_ref = self.apply.as_ref().and_then(|a| a.git_ref.as_deref());
         let git_ref = git_ref.unwrap_or(DISPATCH_REF);
         if run["id"].as_u64() != Some(id)
-            || run["repository"]["full_name"] != repo
+            || !text(run, "/repository/full_name").eq_ignore_ascii_case(repo)
             || run["repository"]["private"] != false
             || run["event"] != DISPATCH_EVENT
             || run["head_branch"] != git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref)
@@ -609,14 +614,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some(id) = marker.run else {
             return Ok(false);
         };
-        let repo = self.config.dispatch_repo.clone();
+        let repo = marker.run_repo(&self.config.dispatch_repo);
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
             .policy
             .fix_caller_workflow
             .as_deref());
         if run["id"].as_u64() != Some(id)
-            || run["repository"]["full_name"] != repo
+            || !text(run, "/repository/full_name").eq_ignore_ascii_case(repo)
             || run["event"] != DISPATCH_EVENT
             || run["head_branch"] != DISPATCH_REF
             || !workflow.is_some_and(|w| run["path"] == format!("{WORKFLOWS_DIR}{w}"))
@@ -656,7 +661,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             return Ok(false);
         }
-        let Some(check) = check_run_id(&repo, job) else {
+        let Some(check) = check_run_id(repo, job) else {
             return Ok(false);
         };
         let (annotations, next) = self.get_url(
@@ -1608,13 +1613,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 .is_some_and(|at| (self.now - at).whole_seconds() <= FIX_RUN_TIMEOUT_SECONDS)
                 .then_some("an unnamed fix run may still be in flight"));
         };
-        let repo = self.config.dispatch_repo.clone();
-        let error = match self.get(&format!("repos/{repo}/actions/runs/{run}")) {
+        let repo = marker.run_repo(&self.config.dispatch_repo);
+        let error = match self.recorded_fix_run(marker, run) {
             Ok(found) => {
                 return Ok((found["status"] != "completed")
                     .then_some("a recorded fix run is still in flight"));
             }
-            Err(error) if error.is::<crate::github::NotFound>() => error,
+            Err(error)
+                if error.is::<crate::github::NotFound>()
+                    && repo.eq_ignore_ascii_case(&self.config.dispatch_repo) =>
+            {
+                error
+            }
             Err(error) => return Err(error),
         };
         // Only whether the list answers matters, so nothing of it is cached.
@@ -1628,5 +1638,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 "telling a deleted fix run from a hidden one after: {error:#}"
             ))),
         }
+    }
+
+    pub(super) fn recorded_fix_run(&mut self, marker: &Marker, id: u64) -> Result<Value> {
+        let repo =
+            crate::runs::recorded_repo(marker.run_repo.as_deref(), &self.config.dispatch_repo)?;
+        self.get(&format!("repos/{repo}/actions/runs/{id}"))
     }
 }
