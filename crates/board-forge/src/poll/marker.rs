@@ -24,6 +24,10 @@ pub struct Marker {
     pub stopped: bool,
     /// A missing-data stop requires explicit release, never stale recovery.
     pub missing_data_run: Option<u64>,
+    /// The run whose checked report the stop on `sha` quoted
+    /// ([`PollPolicy::run_reports`]): taking the stop's label or review
+    /// request off does not start that head again ([`Pass::reported_head`]).
+    pub reported_run: Option<u64>,
     pub pool: Option<String>,
     /// What the poll last did about the merge queue, where it owns it.
     pub queue: Option<QueueState>,
@@ -201,6 +205,9 @@ impl Marker {
         }
         if let Some(run) = self.missing_data_run {
             state["missing_data_run"] = run.into();
+        }
+        if let Some(run) = self.reported_run {
+            state["reported_run"] = run.into();
         }
         if let Some(pool) = &self.pool {
             state["pool"] = pool.clone().into();
@@ -401,6 +408,8 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
             at: state["at"].as_str().map(str::to_owned),
             stopped: state["stopped"].as_bool().unwrap_or(false),
             missing_data_run: state["missing_data_run"].as_u64().filter(|id| *id > 0),
+            // A marker written before this field has no report to hold on.
+            reported_run: state["reported_run"].as_u64().filter(|id| *id > 0),
             pool: state["pool"].as_str().map(str::to_owned),
             queue: QueueState::from_json(&state["queue"]),
             // More than any cap reads as the cap reached, not as none used.

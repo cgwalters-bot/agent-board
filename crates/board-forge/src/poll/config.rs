@@ -129,6 +129,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "agentRecovery",
     "holdMissingData",
     "stopReasons",
+    "runReports",
     "reviewFailureReruns",
     "baseFailures",
     "stackRecovery",
@@ -447,6 +448,15 @@ pub struct PollPolicy {
     /// completed run left unchanged quotes that run's checked reason, which
     /// decides nothing. Off by default.
     pub stop_reasons: bool,
+    /// The pass's `pr.runReports` (agent-board#1301): a fix round the poll
+    /// started whose run succeeded, pushed no new head and reported in its
+    /// checked hand-back why it had nothing to fix stops on that head, with
+    /// that reason, instead of counting toward the next round
+    /// ([`Pass::reported_empty_round`]). A plain stop that quotes its run's
+    /// reason records that run, and its head is not started again when the
+    /// stop's label or review request comes off ([`Pass::reported_head`]).
+    /// Off by default.
+    pub run_reports: bool,
     /// The pass's `pr.reviewFailureReruns` (agent-board#1119): where every
     /// failed check of the bot's unreviewed head is a job of the review
     /// workflow's `pull_request_target` run, that run is re-run once as
@@ -804,6 +814,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub stop_reasons: bool,
     #[serde(default)]
+    pub run_reports: bool,
+    #[serde(default)]
     pub review_failure_reruns: bool,
     #[serde(default)]
     pub base_failures: bool,
@@ -918,6 +930,9 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.base_failures {
             options.field("base_failures", &true);
+        }
+        if self.run_reports {
+            options.field("run_reports", &true);
         }
         if self.stop_repeated_empty {
             options.field("stop_repeated_empty", &true);
@@ -1113,6 +1128,7 @@ impl PrOptions {
             recover_auto_merge_queue,
             hold_missing_data,
             stop_reasons,
+            run_reports,
             review_failure_reruns,
             base_failures,
             stack_recovery,
@@ -1157,6 +1173,7 @@ impl PrOptions {
         policy.hold_dependencies = hold_dependencies;
         policy.hold_missing_data = hold_missing_data;
         policy.stop_reasons = stop_reasons;
+        policy.run_reports = run_reports;
         policy.review_failure_reruns = review_failure_reruns;
         policy.base_failures = base_failures;
         policy.stack_recovery = stack_recovery;
@@ -1368,6 +1385,7 @@ impl PollPolicy {
             unstall: false,
             hold_missing_data: false,
             stop_reasons: false,
+            run_reports: false,
             review_failure_reruns: false,
             base_failures: false,
             stack_recovery: false,

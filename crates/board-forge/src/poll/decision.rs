@@ -20,6 +20,9 @@ pub struct Decision {
     /// whose reason [`PollPolicy::stop_reasons`] quotes. A step that replaces
     /// the stop, such as a broken stack's, does not carry it.
     pub empty_run: bool,
+    /// A fix round counted after the marker's completed run left the head
+    /// unchanged ([`next_round`]), which [`PollPolicy::run_reports`] can hold.
+    pub counted: bool,
     /// This decision came from exhausting the ordinary fix-round budget, or
     /// from [`PollPolicy::stop_repeated_empty`] ending it early.
     pub fix_limit: bool,
@@ -104,6 +107,7 @@ pub(super) fn step(action: &'static str, reason: impl Into<String>) -> Decision 
         waiting: WaitReason::Person,
         infrastructure: None,
         empty_run: false,
+        counted: false,
         fix_limit: false,
         fix_exhausted: false,
     }
@@ -449,6 +453,7 @@ pub(super) fn next_round(
     }
     Decision {
         round: Some(round),
+        counted: true,
         ..step(
             "fix",
             format!(
@@ -615,6 +620,7 @@ pub(super) fn decide_followup(
                     waiting: WaitReason::Person,
                     infrastructure: None,
                     empty_run: false,
+                    counted: false,
                     fix_limit: false,
                     fix_exhausted: false,
                 };
@@ -658,6 +664,7 @@ pub(super) fn decide_followup(
                     waiting: WaitReason::Person,
                     infrastructure: None,
                     empty_run: false,
+                    counted: false,
                     fix_limit: false,
                     fix_exhausted: false,
                 };
@@ -735,6 +742,7 @@ pub(super) fn decide_followup(
                 waiting: WaitReason::Person,
                 infrastructure: None,
                 empty_run: false,
+                counted: false,
                 fix_limit: false,
                 fix_exhausted: false,
             };
@@ -756,6 +764,7 @@ pub(super) fn decide_followup(
                 waiting: WaitReason::Person,
                 infrastructure: None,
                 empty_run: false,
+                counted: false,
                 fix_limit: false,
                 fix_exhausted: false,
             };
@@ -794,6 +803,7 @@ pub(super) fn decide_followup(
             waiting: WaitReason::Person,
             infrastructure: None,
             empty_run: false,
+            counted: false,
             fix_limit: false,
             fix_exhausted: false,
         };

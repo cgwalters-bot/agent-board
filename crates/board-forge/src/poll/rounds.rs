@@ -252,6 +252,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             at: Some(self.now.replace_nanosecond(0)?.format(&Rfc3339)?),
             stopped: false,
             missing_data_run: None,
+            reported_run: None,
             pool: pool.clone(),
             queue: marker.queue.clone(),
             continued: if continuing { round } else { carried.continued },

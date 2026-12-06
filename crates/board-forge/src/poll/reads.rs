@@ -649,6 +649,88 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         )
     }
 
+    /// The stop for a counted round ([`next_round`]) whose run succeeded and
+    /// left the head unchanged, and whose checked hand-back says why
+    /// ([`PollPolicy::run_reports`]), with that reason; `None` keeps the
+    /// round. The report is the exact recorded run's, read as
+    /// [`Self::empty_fix_reason`] reads it, never a comment or the PR body:
+    /// it only withholds a round, and routes, releases or grants nothing.
+    pub(super) fn reported_empty_round(
+        &mut self,
+        marker: &Marker,
+        fix_run: Option<&Value>,
+        head: &str,
+        decision: &Decision,
+    ) -> Result<Option<(Decision, String)>> {
+        let (Some(id), Some(run)) = (marker.run, fix_run) else {
+            return Ok(None);
+        };
+        if !self.config.policy.run_reports
+            || !decision.counted
+            || marker.sha.as_deref() != Some(head)
+            || run["conclusion"] != "success"
+        {
+            return Ok(None);
+        }
+        let Some(message) = self.empty_fix_reason(id, run)? else {
+            return Ok(None);
+        };
+        let stop = step(
+            "needs-human",
+            format!(
+                "{} reported nothing it could fix: its run https://github.com/{}/actions/runs/{id} pushed no new head for {}, so no further round starts on it",
+                marker.round_name(),
+                self.config.dispatch_repo,
+                short(head)
+            ),
+        )
+        .empty_round(self.config, marker)
+        .empty_run();
+        Ok(Some((stop, message)))
+    }
+
+    /// The wait for a step that would start a round again on the head whose
+    /// stop quoted its run's report ([`Marker::reported_run`]), once that
+    /// stop's label or review request is off; `None` keeps the step. Only
+    /// the operator's answer (read while labelled), their review of the head
+    /// since the stop, or a new head starts it again; nothing is read for it.
+    /// A rebase round is not held: it is for the base, and leaves a new head.
+    pub(super) fn reported_head(
+        &self,
+        pull: &Value,
+        (marker, comments): (&Marker, &[Value]),
+        decision: &Decision,
+    ) -> Option<String> {
+        let run = marker.reported_run?;
+        let head = text(pull, "/headRefOid");
+        if !self.config.policy.run_reports
+            || !marker.stopped
+            || labelled(pull)
+            || !is_harness(pull, self.config)
+            || marker.sha.as_deref() != Some(head)
+            || !matches!(decision.action, "fix" | "continue" | RUN_RERUN)
+        {
+            return None;
+        }
+        // A stop whose time is unread is released by no review.
+        let stopped = stale::stopped_at(marker, comments);
+        let reviewed = reviews_at_head(pull).iter().any(|review| {
+            text(review, "/author/__typename") != "Bot"
+                && text(review, "/author/login").eq_ignore_ascii_case(&self.config.operator)
+                && stopped
+                    .zip(timestamp(review["submittedAt"].as_str()))
+                    .is_some_and(|(stopped, at)| at > stopped)
+        });
+        (!reviewed).then(|| {
+            format!(
+                "run https://github.com/{}/actions/runs/{run} reported nothing it could fix on {} before its stop was released; waiting for a new head, or {}'s answer or review of this one",
+                self.config.dispatch_repo,
+                short(head),
+                self.config.operator
+            )
+        })
+    }
+
     /// Two bounded fresh reads, only for an unchanged head's recorded failed
     /// run. The bot-owned marker binds the PR head to the caller run; its
     /// workflow SHA is the caller's, not the PR's. No comment text is evidence.
