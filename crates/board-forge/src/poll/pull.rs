@@ -1524,6 +1524,23 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             ("merge", _) if !ran => Some(QueueObservation::HeldMerge),
             _ => None,
         };
+        // Where a base move can change the step: a wait behind a merge-queue
+        // entry, and under actionFirst an auto-merge skip, which a behind or
+        // conflicting base refreshes, only in our own space.
+        let auto_merge = !pull["autoMergeRequest"].is_null()
+            && pull["mergeQueueEntry"].is_null()
+            && self
+                .config
+                .ours(text(&pull, "/baseRepository/nameWithOwner"));
+        observations.base = match (action, decision.waiting) {
+            ("wait", WaitReason::Queue { .. }) => true,
+            ("skip", WaitReason::Followed { .. }) => auto_merge && self.config.policy.action_first,
+            _ => false,
+        }
+        .then(|| BaseObservation {
+            base: base.clone(),
+            oid: text(&pull, "/baseRefOid").to_owned(),
+        });
         Ok((
             line,
             text(&pull, "/author/login") == self.config.bot
@@ -1914,6 +1931,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         outcome
                             .queue_observations
                             .insert((repo.to_ascii_lowercase(), number), queue);
+                    }
+                    if let Some(base) = observations.base {
+                        outcome
+                            .base_observations
+                            .insert((repo.to_ascii_lowercase(), number), base);
                     }
                     outcome.lines.push(line);
                     outcome.in_flight += usize::from(flying);

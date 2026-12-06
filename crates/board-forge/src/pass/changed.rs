@@ -9,8 +9,9 @@
 //! The concrete failure it stops is the walk spending the pass's requests
 //! on pull requests nothing has moved. What does not move `updated_at`
 //! waits for the next full walk: a timer of its own (a stale draft, a run
-//! that ended without a push), or a base that moved under it. Check
-//! results the diff follows itself, as pending checks.
+//! that ended without a push), or a base that moved under a pull request
+//! no base wait tracks ([`BaseWait`]). Check results the diff follows
+//! itself, as pending checks.
 //!
 //! The store comes from an Actions cache that other default-branch jobs
 //! can write. A forged watermark can only leave a pull request unvisited
@@ -33,9 +34,61 @@ const VALIDATED_NUMBERS: usize = 99;
 /// Bound the extra candidates stale queue waits can add to a narrowed walk.
 const QUEUE_WAIT_LIMIT: usize = 1000;
 
+/// Bound the base waits trusted state keeps.
+const BASE_WAIT_LIMIT: usize = 1000;
+
+/// Bound the base tips stage 0 reads: one GraphQL request's aliases.
+const BASE_TIP_LIMIT: usize = 25;
+
 /// Repository and waiting PR to its blocker. `None` means the blocker has
 /// closed and the waiter stays eligible until stage 2 decides it.
 type QueueWaits = BTreeMap<String, BTreeMap<u64, Option<u64>>>;
+
+/// Repository and waiting PR to the base it was decided at.
+type BaseWaits = BTreeMap<String, BTreeMap<u64, BaseWait>>;
+
+/// The base branch of a wait or skip a base push can change
+/// ([`poll::BaseObservation`]), and the branch's tip when it was decided:
+/// the one stage 0 read that pass, else the pull request's `baseRefOid`
+/// snapshot, which can only be older, so it wakes at most once too often
+/// and never too late. `oid` is `None` once the tip moved, and the waiter
+/// stays eligible until stage 2 decides it. A wake only asks for that
+/// decision; stage 2 reads everything it gates on again.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct BaseWait {
+    base: String,
+    oid: Option<String>,
+}
+
+/// Each repository and base the tracked base waits need the tip of: a
+/// woken wait's too, so that its next decision records the read tip.
+fn base_tips_wanted<'a>(
+    waits: &'a BaseWaits,
+    narrowed: impl Fn(&str) -> bool + 'a,
+) -> impl Iterator<Item = (String, String)> + 'a {
+    (waits.iter())
+        .filter(move |(repo, _)| narrowed(repo))
+        .flat_map(|(repo, waits)| waits.values().map(|wait| (repo.clone(), wait.base.clone())))
+}
+
+/// Whether `waits` is what [`walked`] could have written for `repositories`.
+fn sane_base_waits(waits: &BaseWaits, repositories: &BTreeSet<String>) -> bool {
+    waits.len() <= POLL_REPOSITORY_LIMIT
+        && waits.values().map(BTreeMap::len).sum::<usize>() <= BASE_WAIT_LIMIT
+        && base_tips_wanted(waits, |_| true)
+            .collect::<BTreeSet<_>>()
+            .len()
+            <= BASE_TIP_LIMIT
+        && waits.iter().all(|(repo, waits)| {
+            repositories.contains(repo)
+                && waits.iter().all(|(&number, wait)| {
+                    number > 0
+                        && crate::overlap::validate_branch(&wait.base).is_ok()
+                        && wait.oid.as_deref().is_none_or(crate::overlap::oid)
+                })
+        })
+}
 
 /// Trusted coverage, never restored from the changes store. Losing or
 /// invalidating it costs a full walk, not missed work.
@@ -49,6 +102,8 @@ pub struct Sweep {
     active: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     queue_waits: QueueWaits,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    base_waits: BaseWaits,
 }
 
 impl Sweep {
@@ -75,6 +130,7 @@ impl Sweep {
                         number > 0 && blocker.is_none_or(|b| b > 0 && b != number)
                     })
             })
+            && sane_base_waits(&previous.base_waits, repositories)
             && parse_time(&previous.started).is_ok_and(|start| {
                 parse_time(&previous.observed).is_ok_and(|last| start <= last && last <= now)
             })
@@ -90,6 +146,7 @@ impl Sweep {
                 covered: BTreeSet::new(),
                 active: true,
                 queue_waits: BTreeMap::new(),
+                base_waits: BTreeMap::new(),
             },
             false,
         )
@@ -112,7 +169,12 @@ pub(super) struct Read {
     coverage: Sweep,
     repositories: BTreeSet<String>,
     scope_read: bool,
+    /// The base tips stage 0 read, which new base waits record.
+    tips: BaseTips,
 }
+
+/// A repository and base branch to its tip; `None` where the branch is gone.
+type BaseTips = BTreeMap<(String, String), Option<String>>;
 
 pub(super) fn check(config: &Config) -> Result<()> {
     let hours = config.change_sweep_hours;
@@ -190,52 +252,60 @@ fn sweep_due(swept: Option<&str>, hours: u64, now: OffsetDateTime) -> bool {
 /// The item numbers `diffs` list for each repository whose watermark
 /// `state` had committed before the read; a repository read from its first
 /// window is walked whole, as nothing says what changed before it.
-fn changed(
-    diffs: &[Diff],
-    state: &diff::State,
-    queue_waits: &QueueWaits,
-) -> BTreeMap<String, BTreeSet<u64>> {
+fn changed(diffs: &[Diff], state: &diff::State, waits: &Sweep) -> BTreeMap<String, BTreeSet<u64>> {
     let mut changed = BTreeMap::new();
     for repository in diffs.iter().flat_map(|d| &d.repositories) {
         let key = repository.repository.to_ascii_lowercase();
-        if state
-            .repositories
-            .get(&key)
-            .is_none_or(|mark| mark.since.is_none())
-        {
+        if !narrowed(state, &key) {
             continue;
         }
+        let queue = (waits.queue_waits.get(&key).into_iter().flatten())
+            .filter_map(|(&number, blocker)| blocker.is_none().then_some(number));
+        let base = (waits.base_waits.get(&key).into_iter().flatten())
+            .filter_map(|(&number, wait)| wait.oid.is_none().then_some(number));
         let numbers = (repository.items.iter())
             .filter_map(|item| item.reference.rsplit_once('#')?.1.parse().ok())
-            .chain(
-                queue_waits
-                    .get(&key)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(&number, blocker)| blocker.is_none().then_some(number)),
-            )
+            .chain(queue)
+            .chain(base)
             .collect();
         changed.insert(key, numbers);
     }
     changed
 }
 
+/// Whether `state` had committed `repository`'s watermark before the read,
+/// so that stage 2 narrows its walk.
+fn narrowed(state: &diff::State, repository: &str) -> bool {
+    (state.repositories.get(repository)).is_some_and(|mark| mark.since.is_some())
+}
+
+/// The pull requests a repository's diff lists, by number.
+fn pulls(repository: &diff::RepositoryDiff) -> BTreeMap<u64, &diff::Item> {
+    (repository.items.iter())
+        .filter(|item| item.kind == diff::Kind::PullRequest)
+        .filter_map(|item| Some((item.reference.rsplit_once('#')?.1.parse().ok()?, item)))
+        .collect()
+}
+
+fn terminal(item: &diff::Item) -> bool {
+    matches!(item.state.as_str(), "closed" | "merged")
+}
+
 /// Wake only waits on a terminal PR in the same repository. Keep the wake
 /// in trusted state: the next pass may have a different diff if stage 2
-/// ran out of share or the store was lost.
-fn wake_queue_waits(diffs: &[Diff], waits: &mut QueueWaits) {
+/// ran out of share or the store was lost. A waiter the diff shows closed
+/// waits no more, on a blocker or a base.
+fn wake_queue_waits(diffs: &[Diff], waits: &mut QueueWaits, base_waits: &mut BaseWaits) {
     for repository in diffs.iter().flat_map(|d| &d.repositories) {
         let key = repository.repository.to_ascii_lowercase();
+        let pulls = pulls(repository);
+        let open = |number: &u64| !pulls.get(number).is_some_and(|item| terminal(item));
+        if let Some(waits) = base_waits.get_mut(&key) {
+            waits.retain(|number, _| open(number));
+        }
         let Some(waits) = waits.get_mut(&key) else {
             continue;
         };
-        let pulls: BTreeMap<u64, _> = repository
-            .items
-            .iter()
-            .filter(|item| item.kind == diff::Kind::PullRequest)
-            .filter_map(|item| Some((item.reference.rsplit_once('#')?.1.parse().ok()?, item)))
-            .collect();
-        let terminal = |item: &diff::Item| matches!(item.state.as_str(), "closed" | "merged");
         waits.retain(|number, blocker| {
             if blocker
                 .and_then(|b| pulls.get(&b))
@@ -243,9 +313,84 @@ fn wake_queue_waits(diffs: &[Diff], waits: &mut QueueWaits) {
             {
                 *blocker = None;
             }
-            !pulls.get(number).is_some_and(|item| terminal(item))
+            open(number)
         });
     }
+    base_waits.retain(|_, waits| !waits.is_empty());
+}
+
+/// Wake the base waits whose base's tip in `tips` is not the one they were
+/// decided at, or whose base is gone (`None`); returns the waiters, by
+/// repository, on a base of `wanted` that `tips` lacks, unread, which stage
+/// 2 visits as it does a woken one, so the rest of a narrowed repository
+/// stays narrowed. A wait whose base was not read keeps its tip for the
+/// next read.
+fn woken(
+    waits: &mut BaseWaits,
+    wanted: &BTreeSet<(String, String)>,
+    tips: &BaseTips,
+) -> BTreeMap<String, BTreeSet<u64>> {
+    let mut unread = BTreeMap::<String, BTreeSet<u64>>::new();
+    for (repo, waits) in waits.iter_mut() {
+        for (&number, wait) in waits.iter_mut() {
+            let key = (repo.clone(), wait.base.clone());
+            match tips.get(&key) {
+                Some(tip) if wait.oid.is_some() && *tip != wait.oid => wait.oid = None,
+                None if wanted.contains(&key) => {
+                    unread.entry(repo.clone()).or_default().insert(number);
+                }
+                _ => {}
+            }
+        }
+    }
+    unread
+}
+
+/// The tip of each of `wanted`'s repository and base branch, at most
+/// [`BASE_TIP_LIMIT`], in one request: `None` where the branch is gone. A
+/// repository GitHub did not return, or a tip that is no object id, is left
+/// out, as unread.
+fn base_tips(client: &impl Transport, wanted: &BTreeSet<(String, String)>) -> Result<BaseTips> {
+    let (query, variables) = base_tips_request(wanted)?;
+    let data = client.graphql(&query, variables)?;
+    let mut tips = BTreeMap::new();
+    for (k, key) in wanted.iter().enumerate() {
+        let tip = match data[format!("t{k}")].get("ref") {
+            None => continue,
+            Some(Value::Null) => None,
+            Some(found) => match found["target"]["oid"].as_str() {
+                Some(oid) if crate::overlap::oid(oid) => Some(oid.to_owned()),
+                _ => continue,
+            },
+        };
+        tips.insert(key.clone(), tip);
+    }
+    Ok(tips)
+}
+
+/// [`base_tips`]' query and its variables, each tip under its own alias.
+pub(super) fn base_tips_request(wanted: &BTreeSet<(String, String)>) -> Result<(String, Value)> {
+    ensure!(
+        wanted.len() <= BASE_TIP_LIMIT,
+        "{} base tips are more than {BASE_TIP_LIMIT}",
+        wanted.len()
+    );
+    let (mut parameters, mut fields) = (Vec::new(), Vec::new());
+    let mut variables = serde_json::Map::new();
+    for (k, (repo, base)) in wanted.iter().enumerate() {
+        let (owner, name) = repo
+            .split_once('/')
+            .with_context(|| format!("{repo} is not owner/repo"))?;
+        parameters.push(format!("$o{k}:String! $n{k}:String! $b{k}:String!"));
+        fields.push(format!(
+            "t{k}:repository(owner:$o{k},name:$n{k}){{ref(qualifiedName:$b{k}){{target{{oid}}}}}}"
+        ));
+        variables.insert(format!("o{k}"), owner.into());
+        variables.insert(format!("n{k}"), name.into());
+        variables.insert(format!("b{k}"), format!("refs/heads/{base}").into());
+    }
+    let query = format!("query({}){{{}}}", parameters.join(" "), fields.join(" "));
+    Ok((query, Value::Object(variables)))
 }
 
 impl<C: Rest + Transport> Scheduler<'_, C> {
@@ -285,11 +430,18 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             coverage.covered.clear();
             coverage.active = true;
         }
-        wake_queue_waits(&diffs, &mut coverage.queue_waits);
-        let changed = match sweep {
-            true => BTreeMap::new(),
-            false => self::changed(&diffs, &watermarks, &coverage.queue_waits),
-        };
+        wake_queue_waits(&diffs, &mut coverage.queue_waits, &mut coverage.base_waits);
+        let (mut changed, mut tips) = Default::default();
+        if !sweep {
+            let unread;
+            (tips, unread) = self.base_moves(&diffs, &watermarks, &mut coverage.base_waits);
+            changed = self::changed(&diffs, &watermarks, &coverage);
+            for (repo, numbers) in unread {
+                if let Some(changed) = changed.get_mut(&repo) {
+                    changed.extend(numbers);
+                }
+            }
+        }
         state.changes_swept = swept.clone();
         state.changes_sweep = Some(coverage.clone());
         let read = diffs.iter().map(|d| d.repositories.len()).sum::<usize>();
@@ -319,6 +471,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             coverage,
             repositories,
             scope_read,
+            tips,
         });
     }
 
@@ -400,6 +553,45 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         (diffs, state, seen, scope_read)
     }
 
+    /// Wakes the base waits of the repositories `diffs` narrow whose base
+    /// moved, from one read of their tips within the stage's share; returns
+    /// the waiters on the tips it could not read, which stage 2 visits.
+    /// Their waits keep the tip they were decided at.
+    fn base_moves(
+        &mut self,
+        diffs: &[Diff],
+        watermarks: &diff::State,
+        waits: &mut BaseWaits,
+    ) -> (BaseTips, BTreeMap<String, BTreeSet<u64>>) {
+        let read: BTreeSet<String> = (diffs.iter().flat_map(|d| &d.repositories))
+            .map(|r| r.repository.to_ascii_lowercase())
+            .filter(|repo| narrowed(watermarks, repo))
+            .collect();
+        let wanted: BTreeSet<_> = base_tips_wanted(waits, |repo| read.contains(repo)).collect();
+        if wanted.is_empty() {
+            return Default::default();
+        }
+        let read = base_tips(&self.client, &wanted);
+        let tips = read.as_ref().cloned().unwrap_or_default();
+        let unread = woken(waits, &wanted, &tips);
+        if !unread.is_empty() {
+            let names = unread.keys().cloned().collect::<Vec<_>>().join(", ");
+            let waiters: usize = unread.values().map(BTreeSet::len).sum();
+            self.line(match read {
+                Err(error) if budget_spent(&error) => format!(
+                    "changes: the stage's request share is spent at the base tips of {names}; their {waiters} base wait(s) are visited: {error:#}"
+                ),
+                Err(error) => format!(
+                    "changes: base tips of {names} unread, so their {waiters} base wait(s) are visited: {error:#}"
+                ),
+                Ok(_) => format!(
+                    "changes: base tips of {names} unread, so their {waiters} base wait(s) are visited"
+                ),
+            });
+        }
+        (tips, unread)
+    }
+
     /// The pull requests stage 2's walk may narrow to, by repository.
     pub(super) fn changed(&self) -> BTreeMap<String, BTreeSet<u64>> {
         self.changes
@@ -455,21 +647,55 @@ fn walked(
     }
     outcome.state.changes_swept = changes.swept.clone();
     if let Some(now) = applied {
-        let queue_waits = &mut changes.coverage.queue_waits;
-        queue_waits.retain(|repo, waits| {
-            // A completed full walk also forgets waiters that vanished from
-            // the listing without appearing in the diff.
+        // Stage 2 decided it again, or a completed full walk forgets waiters
+        // that vanished from the listing without appearing in the diff.
+        let decided = |repo: &String, number: u64| {
             let full =
                 visited.contains(repo) && !changes.changed.contains_key(repo) && consumed(repo);
+            let key = (repo.clone(), number);
+            !held_prs.contains(&key) && (full || outcome.decided.contains(&key))
+        };
+        let queue_waits = &mut changes.coverage.queue_waits;
+        queue_waits.retain(|repo, waits| {
             waits.retain(|&number, _| {
-                let key = (repo.clone(), number);
-                held_prs.contains(&key)
-                    || outcome.queue_observations.get(&key)
-                        == Some(&poll::QueueObservation::HeldMerge)
-                    || (!full && !outcome.decided.contains(&key))
+                outcome.queue_observations.get(&(repo.clone(), number))
+                    == Some(&poll::QueueObservation::HeldMerge)
+                    || !decided(repo, number)
             });
             !waits.is_empty()
         });
+        let base_waits = &mut changes.coverage.base_waits;
+        base_waits.retain(|repo, waits| {
+            waits.retain(|&number, _| !decided(repo, number));
+            !waits.is_empty()
+        });
+        let mut tracked = base_waits.values().map(BTreeMap::len).sum::<usize>();
+        let mut bases: BTreeSet<_> = base_tips_wanted(base_waits, |_| true).collect();
+        for ((repo, number), seen) in &outcome.base_observations {
+            let tip = (repo.clone(), seen.base.clone());
+            if tracked == BASE_WAIT_LIMIT {
+                break;
+            }
+            let oid = match changes.tips.get(&tip) {
+                Some(Some(read)) => read,
+                _ => &seen.oid,
+            };
+            // Past the tip limit, a wait waits for the full walk as before.
+            if changes.repositories.contains(repo)
+                && *number > 0
+                && crate::overlap::validate_branch(&seen.base).is_ok()
+                && crate::overlap::oid(oid)
+                && (bases.contains(&tip) || bases.len() < BASE_TIP_LIMIT)
+            {
+                bases.insert(tip);
+                let wait = BaseWait {
+                    base: seen.base.clone(),
+                    oid: Some(oid.clone()),
+                };
+                let waits = base_waits.entry(repo.clone()).or_default();
+                tracked += usize::from(waits.insert(*number, wait).is_none());
+            }
+        }
         let mut tracked = queue_waits.values().map(BTreeMap::len).sum::<usize>();
         for ((repo, number), observation) in &outcome.queue_observations {
             if tracked == QUEUE_WAIT_LIMIT {
@@ -605,12 +831,86 @@ mod tests {
                 covered: covered.into_iter().map(Into::into).collect(),
                 active: true,
                 queue_waits: BTreeMap::new(),
+                base_waits: BTreeMap::new(),
             });
             let (resumed, compatible) = Sweep::resume(previous, "scope".into(), &repos, now);
             assert_eq!(compatible, valid, "{name}");
             if !valid {
                 assert_eq!(resumed, fresh, "{name}");
             }
+        }
+        // Base waits no pass could have written reset to a full walk too.
+        let oid = |c: char| Some(c.to_string().repeat(40));
+        let many = |repos: usize, waits: u64, bases: usize| -> BaseWaits {
+            (0..repos)
+                .map(|r| {
+                    let waits = (1..=waits)
+                        .map(|n| {
+                            let base = format!("b{}", n as usize % bases);
+                            (
+                                n,
+                                BaseWait {
+                                    base,
+                                    oid: oid('a'),
+                                },
+                            )
+                        })
+                        .collect();
+                    (["o/a", "o/b"][r].to_owned(), waits)
+                })
+                .collect()
+        };
+        let one = |repo: &str, number: u64, base: &str, oid: Option<String>| -> BaseWaits {
+            let wait = BaseWait {
+                base: base.into(),
+                oid,
+            };
+            [(repo.to_owned(), [(number, wait)].into())].into()
+        };
+        for (name, waits, valid) in [
+            ("tracked", one("o/a", 6, "main", oid('a')), true),
+            ("woken", one("o/a", 6, "main", None), true),
+            ("tip limit", many(1, 25, 25), true),
+            ("past the tip limit", many(1, 26, 26), false),
+            // A woken wait's tip is read too, for its next decision.
+            (
+                "woken past the tip limit",
+                {
+                    let mut waits = many(1, 26, 26);
+                    waits.get_mut("o/a").unwrap().get_mut(&26).unwrap().oid = None;
+                    waits
+                },
+                false,
+            ),
+            ("wait limit", many(2, 500, 10), true),
+            ("past the wait limit", many(2, 501, 10), false),
+            ("out of scope", one("o/c", 6, "main", oid('a')), false),
+            ("number 0", one("o/a", 0, "main", oid('a')), false),
+            ("bad base", one("o/a", 6, "../main", oid('a')), false),
+            ("empty base", one("o/a", 6, "", oid('a')), false),
+            (
+                "short oid",
+                one("o/a", 6, "main", Some("abc".into())),
+                false,
+            ),
+            ("bad oid", one("o/a", 6, "main", oid('g')), false),
+        ] {
+            let previous = Sweep {
+                base_waits: waits,
+                ..fresh.clone()
+            };
+            let (resumed, compatible) =
+                Sweep::resume(Some(previous.clone()), "scope".into(), &repos, now);
+            assert_eq!(compatible, valid, "{name}");
+            assert_eq!(resumed == previous, valid, "{name}");
+            let json = poll::State {
+                interval_seconds: poll::MIN_INTERVAL_SECONDS,
+                changes_sweep: Some(previous.clone()),
+                ..Default::default()
+            }
+            .to_json();
+            let restored = poll::State::from_json(&json).unwrap().changes_sweep;
+            assert_eq!(restored, Some(previous), "{name}");
         }
         let mut json = poll::State {
             interval_seconds: poll::MIN_INTERVAL_SECONDS,
@@ -809,26 +1109,29 @@ mod tests {
             ..Default::default()
         };
         state.repositories.insert("o/b".into(), first);
+        let coverage = Sweep {
+            scope: "test".into(),
+            started: NOW.into(),
+            observed: NOW.into(),
+            covered: BTreeSet::new(),
+            active: true,
+            queue_waits: BTreeMap::new(),
+            base_waits: BTreeMap::new(),
+        };
         Read {
             changed: if sweep {
                 BTreeMap::new()
             } else {
-                changed(&diffs, &state, &BTreeMap::new())
+                changed(&diffs, &state, &coverage)
             },
             diffs,
             state,
             sweep,
             swept: Some("2027-01-15T06:00:00Z".into()),
-            coverage: Sweep {
-                scope: "test".into(),
-                started: NOW.into(),
-                observed: NOW.into(),
-                covered: BTreeSet::new(),
-                active: true,
-                queue_waits: BTreeMap::new(),
-            },
+            coverage,
             repositories: ["o/a".into(), "o/b".into()].into(),
             scope_read: true,
+            tips: BTreeMap::new(),
         }
     }
 
@@ -872,8 +1175,13 @@ mod tests {
             if closed_event {
                 item.changes.insert(diff::Change::Closed);
             }
-            wake_queue_waits(&next.diffs, &mut next.coverage.queue_waits);
-            next.changed = changed(&next.diffs, &next.state, &next.coverage.queue_waits);
+            let coverage = &mut next.coverage;
+            wake_queue_waits(
+                &next.diffs,
+                &mut coverage.queue_waits,
+                &mut coverage.base_waits,
+            );
+            next.changed = changed(&next.diffs, &next.state, &next.coverage);
             assert_eq!(
                 next.changed["o/a"],
                 if wakes { [5, 6, 7].into() } else { [5].into() },
@@ -889,11 +1197,318 @@ mod tests {
                 walked(&mut next, &mut partial, Some(at(NOW)), &visited);
                 next.diffs[0].repositories[0].items.clear();
                 assert_eq!(
-                    changed(&next.diffs, &next.state, &next.coverage.queue_waits)["o/a"],
+                    changed(&next.diffs, &next.state, &next.coverage)["o/a"],
                     [7].into()
                 );
             }
         }
+    }
+
+    /// Base waits recorded by a walk round-trip through trusted state, wake
+    /// on a moved or deleted tip of their own base only, keep their tip
+    /// where it was not read, drop a waiter the diff shows closed, and stay
+    /// woken until stage 2 decides the pull request again.
+    #[test]
+    fn change_sweep_revisits_base_waiters() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let tip = |base: &str, oid: Option<&String>| (("o/a".into(), base.into()), oid.cloned());
+        type Case<'a> = (
+            &'a str,
+            Vec<((String, String), Option<String>)>,
+            Option<&'a str>,
+            Vec<u64>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "unchanged",
+                vec![tip("main", Some(&a)), tip("rel", Some(&a))],
+                None,
+                vec![5],
+            ),
+            (
+                "base-only push",
+                vec![tip("main", Some(&b)), tip("rel", Some(&a))],
+                None,
+                vec![5, 6, 7],
+            ),
+            (
+                "other base pushed",
+                vec![tip("main", Some(&a)), tip("rel", Some(&b))],
+                None,
+                vec![5, 8],
+            ),
+            (
+                "base deleted",
+                vec![tip("main", None), tip("rel", Some(&a))],
+                None,
+                vec![5, 6, 7],
+            ),
+            ("tips unread", vec![], None, vec![5]),
+            (
+                "waiter merged",
+                vec![tip("main", Some(&b))],
+                Some("merged"),
+                vec![5, 7],
+            ),
+            (
+                "waiter closed",
+                vec![tip("main", Some(&a))],
+                Some("closed"),
+                vec![5],
+            ),
+        ];
+        for (name, tips, waiter, expected) in cases {
+            let mut first = read(true);
+            let visited = first.repositories.clone();
+            let mut sweep = poll::Outcome::default();
+            sweep.state.interval_seconds = poll::MIN_INTERVAL_SECONDS;
+            for (repo, number, base, oid) in [
+                ("o/a", 6, "main", a.as_str()),
+                ("o/a", 7, "main", &a),
+                ("o/a", 8, "rel", &a),
+                // Not kept: out of scope, malformed or no object id.
+                ("o/c", 9, "main", &a),
+                ("o/a", 10, "../main", &a),
+                ("o/a", 11, "main", ""),
+            ] {
+                let seen = poll::BaseObservation {
+                    base: base.into(),
+                    oid: oid.into(),
+                };
+                sweep.base_observations.insert((repo.into(), number), seen);
+            }
+            walked(&mut first, &mut sweep, Some(at(NOW)), &visited);
+            let saved = poll::State::from_json(&sweep.state.to_json()).unwrap();
+
+            let mut next = read(false);
+            next.coverage = saved.changes_sweep.unwrap();
+            assert_eq!(
+                next.coverage.base_waits["o/a"]
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [6, 7, 8],
+                "{name}"
+            );
+            // Only the tips the waits name are read, never an unrelated base.
+            assert_eq!(
+                base_tips_wanted(&next.coverage.base_waits, |_| true).collect::<BTreeSet<_>>(),
+                [("o/a".into(), "main".into()), ("o/a".into(), "rel".into())].into(),
+                "{name}"
+            );
+            if let Some(state) = waiter {
+                let item = diff::Item {
+                    reference: "o/a#6".into(),
+                    kind: diff::Kind::PullRequest,
+                    state: state.into(),
+                    ..Default::default()
+                };
+                next.diffs[0].repositories[0].items.push(item);
+            }
+            let coverage = &mut next.coverage;
+            wake_queue_waits(
+                &next.diffs,
+                &mut coverage.queue_waits,
+                &mut coverage.base_waits,
+            );
+            let wanted = base_tips_wanted(&coverage.base_waits, |_| true).collect();
+            let unread = woken(
+                &mut coverage.base_waits,
+                &wanted,
+                &tips.into_iter().collect(),
+            );
+            // Only the waiters on an unread tip are visited, never the
+            // repository whole.
+            let partly = match (name, waiter) {
+                ("tips unread", _) => vec![6, 7, 8],
+                (_, Some(_)) => vec![8],
+                _ => vec![],
+            };
+            assert_eq!(
+                unread,
+                (!partly.is_empty())
+                    .then(|| ("o/a".to_string(), partly.into_iter().collect()))
+                    .into_iter()
+                    .collect(),
+                "{name}"
+            );
+            let mut numbers: Vec<u64> = changed(&next.diffs, &next.state, coverage)["o/a"]
+                .iter()
+                .copied()
+                .filter(|&n| n != 6 || waiter.is_none())
+                .collect();
+            numbers.sort();
+            assert_eq!(numbers, expected, "{name}");
+            if waiter.is_some() {
+                assert!(!coverage.base_waits["o/a"].contains_key(&6), "{name}");
+            }
+        }
+
+        // One repository's tips read and another's not: only the unread
+        // one's waiter is visited, and the read one's moved base still wakes.
+        let one = |oid: &String| BaseWait {
+            base: "main".into(),
+            oid: Some(oid.clone()),
+        };
+        let mut waits: BaseWaits = [
+            ("o/a".into(), [(6, one(&a))].into()),
+            ("o/b".into(), [(9, one(&a))].into()),
+        ]
+        .into();
+        let wanted = base_tips_wanted(&waits, |_| true).collect();
+        let tips = [(("o/a".into(), "main".into()), Some(b.clone()))].into();
+        assert_eq!(
+            woken(&mut waits, &wanted, &tips),
+            [("o/b".into(), [9].into())].into()
+        );
+        assert_eq!(
+            (waits["o/a"][&6].oid.clone(), waits["o/b"][&9].oid.clone()),
+            (None, Some(a.clone()))
+        );
+
+        // Stage 2 decided #6, and the request share cut it before #7: #7
+        // stays woken without another push. #6 records the tip stage 0 read,
+        // not its `baseRefOid` snapshot from an older head push, so an
+        // unmoved base does not wake it again.
+        let c = "c".repeat(40);
+        let mut next = read(false);
+        next.tips = [(("o/a".into(), "main".into()), Some(c.clone()))].into();
+        let waits: BTreeMap<u64, BaseWait> = [6, 7]
+            .map(|n| {
+                let wait = BaseWait {
+                    base: "main".into(),
+                    oid: None,
+                };
+                (n, wait)
+            })
+            .into();
+        next.coverage.base_waits = [("o/a".into(), waits)].into();
+        let visited = next.repositories.clone();
+        let mut partial = poll::Outcome::default();
+        partial.decided.insert(("o/a".into(), 6));
+        partial.undecided.insert("o/a".into());
+        let seen = poll::BaseObservation {
+            base: "main".into(),
+            oid: b.clone(),
+        };
+        partial.base_observations.insert(("o/a".into(), 6), seen);
+        walked(&mut next, &mut partial, Some(at(NOW)), &visited);
+        next.diffs[0].repositories[0].items.clear();
+        assert_eq!(
+            changed(&next.diffs, &next.state, &next.coverage)["o/a"],
+            [7].into()
+        );
+        assert_eq!(next.coverage.base_waits["o/a"][&6].oid, Some(c.clone()));
+        let wanted = base_tips_wanted(&next.coverage.base_waits, |_| true).collect();
+        let tips = [(("o/a".into(), "main".into()), Some(c.clone()))].into();
+        woken(&mut next.coverage.base_waits, &wanted, &tips);
+        assert_eq!(next.coverage.base_waits["o/a"][&6].oid, Some(c.clone()));
+
+        // A full walk that decided #7 as no longer waiting forgets it.
+        let mut full = read(true);
+        full.coverage = next.coverage.clone();
+        let mut outcome = poll::Outcome::default();
+        outcome.decided.insert(("o/a".into(), 7));
+        walked(&mut full, &mut outcome, Some(at(NOW)), &visited);
+        assert!(full.coverage.base_waits.is_empty());
+    }
+
+    /// A walk records base waits only up to what [`Sweep::resume`] accepts:
+    /// the first [`BASE_TIP_LIMIT`] bases and [`BASE_WAIT_LIMIT`] waits in
+    /// key order, so that the next pass keeps its coverage.
+    #[test]
+    fn walks_bound_base_waits() {
+        let oid = "a".repeat(40);
+        for (name, bases, waits) in [("tips", 30, 60), ("waits", 2, 1100)] {
+            let mut changes = read(true);
+            let visited = changes.repositories.clone();
+            let mut outcome = poll::Outcome::default();
+            for number in 1..=waits {
+                let seen = poll::BaseObservation {
+                    base: format!("b{:02}", number % bases),
+                    oid: oid.clone(),
+                };
+                outcome
+                    .base_observations
+                    .insert(("o/a".into(), number), seen);
+            }
+            walked(&mut changes, &mut outcome, Some(at(NOW)), &visited);
+            let kept = &changes.coverage.base_waits["o/a"];
+            let bases: BTreeSet<_> = kept.values().map(|w| w.base.clone()).collect();
+            if name == "tips" {
+                assert_eq!(bases.len(), BASE_TIP_LIMIT, "{name}");
+                assert_eq!(kept.len(), 2 * BASE_TIP_LIMIT, "{name}");
+                assert!(
+                    kept.keys().all(|n| *n <= 25 || (31..=55).contains(n)),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(kept.len(), BASE_WAIT_LIMIT, "{name}");
+                assert_eq!(
+                    kept.keys().last(),
+                    Some(&(BASE_WAIT_LIMIT as u64)),
+                    "{name}"
+                );
+            }
+            let (_, compatible) = Sweep::resume(
+                Some(changes.coverage.clone()),
+                "test".into(),
+                &visited,
+                at(NOW),
+            );
+            assert!(compatible, "{name}");
+        }
+    }
+
+    /// One request reads every tip: a moved or unchanged tip, a deleted
+    /// branch (`null`), and, as unread, a repository GitHub did not return,
+    /// a missing `ref` or a tip that is no object id.
+    #[test]
+    fn base_tips_read() {
+        struct Answer(Value, Cell<usize>);
+        impl Transport for Answer {
+            fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+                self.1.set(self.1.get() + 1);
+                assert!(query.starts_with("query($o0:String! $n0:String! $b0:String!"));
+                assert_eq!(variables["b1"], "refs/heads/main");
+                Ok(self.0.clone())
+            }
+        }
+        let wanted: BTreeSet<(String, String)> = [
+            ("o/a", "gone"),
+            ("o/a", "main"),
+            ("o/b", "main"),
+            ("o/c", "main"),
+            ("o/d", "main"),
+        ]
+        .map(|(r, b)| (r.into(), b.into()))
+        .into();
+        let oid = "c".repeat(40);
+        let client = Answer(
+            json!({
+                "t0": {"ref": null},
+                "t1": {"ref": {"target": {"oid": oid}}},
+                "t2": null,
+                "t3": {},
+                "t4": {"ref": {"target": {"oid": "short"}}},
+            }),
+            Cell::new(0),
+        );
+        let tips = base_tips(&client, &wanted).unwrap();
+        assert_eq!(client.1.get(), 1);
+        assert_eq!(
+            tips,
+            [
+                (("o/a".into(), "gone".into()), None),
+                (("o/a".into(), "main".into()), Some(oid))
+            ]
+            .into()
+        );
+        let past: BTreeSet<(String, String)> = (0..=BASE_TIP_LIMIT)
+            .map(|n| ("o/a".into(), format!("b{n}")))
+            .collect();
+        assert!(base_tips(&client, &past).is_err());
+        assert_eq!(client.1.get(), 1);
     }
 
     /// The watermarks move where the walk ended and held no step, and a

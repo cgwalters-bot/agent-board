@@ -16,6 +16,12 @@ Since the workspace started at 0.1.0 it has gained:
   on base: CHECK (BASE RUN)`, instead of taking a fix round or a stop
   (agent-board#1312).
 
+- With `changeSweepHours`, a narrowed walk also revisits a pull request
+  waiting behind a merge-queue entry, or with `pr.actionFirst` an auto-merge
+  skip, when its base branch's tip has moved, from one bounded read of the
+  tracked tips per pass. Before, such a pull request waited for the next full
+  walk (agent-board#1075).
+
 - A fix round the poll started whose run failed or pushed no new head is
   counted toward `fixRounds` and the next fix round starts, instead of
   stopping for the operator. A spent budget, the diagnostic round, a cancelled
