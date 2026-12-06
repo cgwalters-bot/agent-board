@@ -1311,6 +1311,36 @@ shows, a draft, a repository the pass does not write in and a stop without a
 readable time stay held. A priority review turn does not take a PR under a
 review hold, so its lapse waits for the ordinary walk.
 
+`stopRetries` (pass: `pr.stopRetries`, 0 to 5, default 0 for off,
+agent-board#1356) retries such a stop on the current head when its reason is
+mechanical, which `stopLapses` never releases. The stop's reason must start
+as the pass writes one for a fix round whose run failed or pushed no new
+head. A cancelled fix round, an operator's answer round, `stopRepeatedEmpty`'s
+second empty round and the diagnostic round are not mechanical. Neither is a
+spent budget, nor a review job's run that ended with no review: that stop
+follows from the head's runs alone, so a retry would stop again at once. A
+draft's stops, its continuation rounds' included, are labelled, not review
+requests, so they are not retried either. The round the stop ended must
+also have been the poll's own fix round on that head, as the bot's newest
+marker before the stop says: one an operator's answer or comments started, a
+stale stop's round, a continuation or a rebase is left to a person, as is a
+stop whose round marker is gone. The stop must also be at least 12
+hours old, doubled for each fix round it counts (24 hours after one, 48 after
+two), and those rounds must be short of `fixRounds`. The rest is as for a
+lapse: the same operator, request, label and cap checks apply, and the same
+release logs a line. The pass first writes a marker that keeps the stop's
+rounds but not the stopped round's run, then removes the request, two write
+steps that `--max-writes` holds together. It decides the PR on with that
+marker, whose next fix round counts itself, so a PR that keeps stopping
+waits longer each time and stops for good at its budget. Rebase rounds, the
+cap pool's raise and a recovery reservation start afresh, as after any
+release, since a stop's marker does not keep them. It
+logs `OWNER/REPO#N stop retry: mechanical stop for head SHA after Hh removed
+OPERATOR's review request, fix rounds at N of M`. A pass that dies between
+the marker and the removal leaves the PR held, not reset. A stop still within
+its backoff is not a held step, so a change-driven walk takes it up again on
+its next full walk.
+
 `holdRecurringBlockers` (pass: `pr.holdRecurringBlockers`, off by default)
 pauses automatic fixes on a public bot-fork PR in our own space when the
 last fix round's head and the current head received consecutive trusted

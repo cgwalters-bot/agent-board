@@ -439,7 +439,7 @@ pub(super) fn next_round(
         return Decision {
             fix_limit: true,
             reason: format!(
-                "{}; fix round {}'s run https://github.com/{}/actions/runs/{before} pushed nothing for it either, so no more rounds on this head",
+                "{}; fix round {}'s run https://github.com/{}/actions/runs/{before} pushed nothing for it either{NO_MORE_ROUNDS}",
                 decision.reason,
                 marker.rounds.saturating_sub(1),
                 config.dispatch_repo
@@ -457,6 +457,47 @@ pub(super) fn next_round(
             ),
         )
     }
+}
+
+/// Why an operator's answer round, waited for, stops ([`started`]).
+const ANSWER_PENDING: &str = "operator answer pending";
+
+/// How `stopRepeatedEmpty`'s stop ends ([`next_round`]).
+const NO_MORE_ROUNDS: &str = ", so no more rounds on this head";
+
+/// Whether a stop's comment `body`, as [`Pass::stop`] wrote it, gives a
+/// mechanical reason that `stopRetries` retries (agent-board#1356): a fix
+/// round whose run failed or pushed no new head, which the retry's next fix
+/// round, counted against `fixRounds`, takes up. A review job's run that
+/// ended with no review is not one: its stop follows from the head's runs
+/// alone, so a retry would stop again at once. A draft's stops, its
+/// continuation rounds' included, are labelled, not requests ([`Pass::stop`]).
+/// Only the start of the reason, which the pass writes, admits one; the rest
+/// quotes check names and run text, so it can only rule a retry out: a
+/// cancelled fix round, as cancelling is how a person stops one, an
+/// operator's answer, and `stopRepeatedEmpty`'s end of a head's rounds.
+pub(super) fn mechanical_stop(body: &str) -> bool {
+    let Some(reason) = (body.split_once('\n'))
+        .and_then(|(_, text)| text.strip_prefix(STOPPED))
+        .filter(|r| !r.contains(ANSWER_PENDING) && !r.contains(NO_MORE_ROUNDS))
+    else {
+        return false;
+    };
+    // What follows `fix round N`.
+    fn round(text: &str) -> Option<&str> {
+        text.strip_prefix("fix round ")
+            .map(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
+    }
+    if let Some(rest) = round(reason) {
+        return (rest.strip_prefix(" is blocked: its run "))
+            .and_then(|run| run.split_once(" ended ("))
+            .is_some_and(|(_, conclusion)| !conclusion.starts_with("cancelled)"));
+    }
+    (reason.strip_prefix("the run of "))
+        .and_then(round)
+        .and_then(|rest| rest.strip_prefix(" for "))
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(_, rest)| rest.starts_with("ended without changing the head ("))
 }
 
 /// The one step for a pull request, as poll.cjs's `decide`, except that the
@@ -555,7 +596,7 @@ pub(super) fn decide_followup(
         let why = if marker.comments.is_empty() {
             "the stale stop's round pending"
         } else {
-            "operator answer pending"
+            ANSWER_PENDING
         };
         return started(config, marker, (fix_run, outages), head, why, now);
     }

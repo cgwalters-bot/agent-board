@@ -11,6 +11,12 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `pr.stopRetries` and `assignHolds`, a pass stop on the current head
+  for a mechanical reason, a failed or empty fix round the poll started
+  itself, is retried once it is
+  12 hours old, doubling with each fix round, with its rounds counted on
+  towards `fixRounds`, logging `stop retry: …` (agent-board#1356).
+
 - With `pr.stopLapses` and `assignHolds`, a pass stop whose review request
   still holds a pull request after its head moved lapses: the pass removes its
   own request, unless someone else renewed it or the operator commented or

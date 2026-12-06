@@ -1908,6 +1908,316 @@ fn stop_lapses_release_a_stop_on_an_older_head() {
     }
 }
 
+/// With `stopRetries`, the pass's own stop on the current head for a
+/// mechanical reason is released after its backoff, its rounds counted on,
+/// unless the operator took part since (agent-board#1356).
+#[test]
+fn stop_retries_retry_a_mechanical_stop_on_the_current_head() {
+    let requested = json!({"nodes": [{"requestedReviewer": {"login": "cgwalters"}}], "pageInfo": {"hasNextPage": false}});
+    // 26 hours before `now`, as the bot's review request event is.
+    let stopped_at = "2026-10-11T00:00:00Z";
+    let release = "cgwalters's review is requested; submit a review or remove the request.";
+    let blocked = |round: &str, conclusion: &str, why: &str| {
+        format!(
+            "The poll stopped following this pull request: {round} is blocked: its run https://github.com/o/dispatch/actions/runs/7 ended ({conclusion}) and pushed no new head for 488f45e ({why}). {release}"
+        )
+    };
+    let failed = blocked("fix round 1", "failure", "failing check `ci`");
+    let review_run = format!(
+        "The poll stopped following this pull request: the review job's run https://github.com/{REPO}/actions/runs/9 ended (failure) again after a rerun, with no review of 488f45e; re-run or review it. {release}"
+    );
+    let retried = |rounds: u64, fix_rounds: u64, body: &str| {
+        // The stopped round's marker, then the stop's.
+        let round = json!({"rounds": rounds, "sha": HEAD, "run": 7});
+        let state = json!({"rounds": rounds, "stopped": true, "sha": HEAD});
+        let comments = json!([
+            {"id": 4, "node_id": "IC_4", "user": {"login": BOT}, "body": marker_body(&round, "Fix round."), "created_at": "2026-10-10T00:00:00Z"},
+            {"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "body": marker_body(&state, body), "created_at": stopped_at},
+        ]);
+        let policy = PollPolicy {
+            assign_holds: true,
+            stop_retries: 1,
+            fix_rounds: Some(fix_rounds),
+            ..PollPolicy::default()
+        };
+        (comments, policy)
+    };
+    // The round the next marker records, or none where the stop holds.
+    for (case, rounds, fix_rounds, body, retries, operator_comment, round) in [
+        ("failed fix round", 1, 3, failed.clone(), 1, None, Some(2)),
+        (
+            "empty fix round, timed out",
+            0,
+            3,
+            format!(
+                "The poll stopped following this pull request: the run of fix round 1 for 488f45e ended without changing the head (failing check `ci`). {release}"
+            ),
+            1,
+            None,
+            Some(1),
+        ),
+        // Its stop follows from the head's runs, which a retry leaves as they are.
+        ("review run", 1, 3, review_run.clone(), 1, None, None),
+        ("off by default", 1, 3, failed.clone(), 0, None, None),
+        ("within the backoff", 2, 3, failed.clone(), 1, None, None),
+        ("rounds spent", 1, 1, failed.clone(), 1, None, None),
+        (
+            "cancelled fix round",
+            1,
+            3,
+            blocked("fix round 1", "cancelled", "failing check `ci`"),
+            1,
+            None,
+            None,
+        ),
+        (
+            "operator's answer",
+            1,
+            3,
+            blocked("fix round 1", "failure", "operator answer pending"),
+            1,
+            None,
+            None,
+        ),
+        (
+            "second empty round on the head",
+            1,
+            3,
+            blocked(
+                "fix round 1",
+                "failure",
+                "failing check `ci`); fix round 0's run https://github.com/o/dispatch/actions/runs/6 pushed nothing for it either, so no more rounds on this head",
+            ),
+            1,
+            None,
+            None,
+        ),
+        (
+            "diagnostic round",
+            1,
+            3,
+            blocked("the diagnostic round", "failure", "failing check `ci`"),
+            1,
+            None,
+            None,
+        ),
+        (
+            "not mechanical",
+            1,
+            3,
+            format!(
+                "The poll stopped following this pull request: 1 fix rounds used and 488f45e still fails (failing check `fix round 1 is blocked: its run x ended (failure)`). {release}"
+            ),
+            1,
+            None,
+            None,
+        ),
+        (
+            "operator commented since",
+            1,
+            3,
+            failed.clone(),
+            1,
+            Some("2026-10-11T12:00:00Z"),
+            None,
+        ),
+    ] {
+        let (comments, mut policy) = retried(rounds, fix_rounds, &body);
+        policy.stop_retries = retries;
+        let mut comments = comments.as_array().unwrap().clone();
+        if let Some(at) = operator_comment {
+            comments.push(json!({"id": 6, "node_id": "IC_6", "user": {"login": "cgwalters"}, "body": "Looking.", "created_at": at}));
+        }
+        // The retry's marker, as the claim reads the comments back.
+        let charged = round.map_or(0, |round| round - 1);
+        let fake = Fake {
+            late_review_requests: round
+                .is_some()
+                .then(|| json!({"nodes": [], "pageInfo": {"hasNextPage": false}})),
+            late: round.map_or_else(Vec::new, |_| {
+                vec![json!({"id": 99, "user": {"login": BOT}, "body": marker_body(&json!({"rounds": charged}), "Followed again.")})]
+            }),
+            ..github()
+        };
+        let change =
+            json!({"contexts": {"ci": {"conclusion": "FAILURE"}}, "reviewRequests": requested});
+        let (outcome, fake, dispatcher) =
+            applied_comments(fake, policy, change, Value::Array(comments), None);
+        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        let writes = fake.writes.borrow();
+        let last = outcome.lines.last().unwrap();
+        let Some(round) = round else {
+            assert!(
+                last.contains(" skip: operator review pending"),
+                "{case}: {:?}",
+                outcome.lines
+            );
+            assert!(writes.is_empty(), "{case}: {writes:?}");
+            assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+            continue;
+        };
+        let hours = 12 << rounds;
+        let line = format!(
+            "{REPO}#470 stop retry: mechanical stop for head {} after {hours}h removed cgwalters's review request, fix rounds at {charged} of {fix_rounds}",
+            short(HEAD)
+        );
+        assert!(outcome.lines.contains(&line), "{case}: {:?}", outcome.lines);
+        // The marker that carries the rounds on, then the request's removal.
+        let comments_url = format!("POST {API_ROOT}repos/{REPO}/issues/470/comments");
+        assert_eq!(writes[0].0, comments_url, "{case}");
+        let marker = parse_marker(MARKER, text(&writes[0].1, "/body")).unwrap();
+        assert_eq!(marker["rounds"], charged, "{case}: {marker}");
+        assert!(
+            marker.get("stopped").is_none()
+                && marker.get("sha").is_none()
+                && marker.get("run").is_none(),
+            "{case}: {marker}"
+        );
+        assert_eq!(
+            writes[1].0,
+            format!("DELETE {API_ROOT}repos/{REPO}/pulls/470/requested_reviewers"),
+            "{case}"
+        );
+        assert!(last.contains(" fix:"), "{case}: {:?}", outcome.lines);
+        assert_eq!(
+            dispatcher.writes.borrow().len(),
+            1,
+            "{case}: {:?} {writes:?}",
+            outcome.lines
+        );
+        let next = parse_marker(MARKER, text(&writes.last().unwrap().1, "/body")).unwrap();
+        assert_eq!(next["rounds"], round, "{case}: {next}");
+    }
+    // A preview writes nothing; a retry a cap holds back is a held step,
+    // `--max-writes` included where its marker fits but not its removal.
+    for (apply, retried_before, writes, expected) in [
+        (false, 0, None, "would remove cgwalters's review request"),
+        (true, 1, None, "stop retry: held by stopRetries"),
+        (true, 0, Some(1), "stop retry: held by --max-writes"),
+    ] {
+        let caps = caps::Caps::new(caps::Limits {
+            writes,
+            ..caps::Limits::default()
+        });
+        caps.stop_retries.set(retried_before);
+        let (comments, policy) = retried(1, 3, &failed);
+        let change =
+            json!({"contexts": {"ci": {"conclusion": "FAILURE"}}, "reviewRequests": requested});
+        let (outcome, fake, dispatcher) = capped_comments(
+            github(),
+            policy,
+            change,
+            comments,
+            (None, apply),
+            Some(&caps),
+        );
+        assert!(
+            outcome.lines.iter().any(|l| l.contains(expected)),
+            "apply {apply}: {:?}",
+            outcome.lines
+        );
+        assert_eq!(outcome.lapses_held.is_empty(), !apply, "apply {apply}");
+        assert!(fake.writes.borrow().is_empty(), "apply {apply}");
+        assert!(dispatcher.writes.borrow().is_empty(), "apply {apply}");
+    }
+}
+
+/// A stop as [`Pass::stop`] writes it for a fix round whose run never came,
+/// retried by a later pass only where that round was the poll's own, as the
+/// marker before the stop says (agent-board#1356).
+#[test]
+fn stop_retries_retry_only_the_polls_own_round() {
+    let stopped_at = "2026-10-11T00:00:00Z";
+    let none = json!({"nodes": [], "pageInfo": {"hasNextPage": false}});
+    let policy = |stop_retries| PollPolicy {
+        assign_holds: true,
+        stop_retries,
+        fix_rounds: Some(3),
+        ..PollPolicy::default()
+    };
+    let own = json!({"rounds": 1, "sha": HEAD, "at": "2026-10-10T00:00:00Z"});
+    let mut operator_comments = own.clone();
+    operator_comments["comments"] = json!(["issuecomment-1"]);
+    let mut other_head = own.clone();
+    other_head["sha"] = "older".into();
+    let round_comment = |state: &Value| json!({"id": 4, "node_id": "IC_4", "user": {"login": BOT}, "body": marker_body(state, "Fix round."), "created_at": "2026-10-10T00:00:00Z"});
+    // The round the first pass stops, and the marker the second reads
+    // before the stop, where it does not read that round's.
+    for (case, stopped, read, retried) in [
+        ("poll's own round", &own, None, true),
+        ("operator's comments", &operator_comments, None, false),
+        (
+            "round for another head",
+            &own,
+            Some(Some(&other_head)),
+            false,
+        ),
+        ("round marker lost", &own, Some(None), false),
+    ] {
+        let change = json!({"contexts": {"ci": {"conclusion": "FAILURE"}}, "reviewRequests": none});
+        let (outcome, fake, _) = applied_comments(
+            github(),
+            policy(0),
+            change,
+            json!([round_comment(stopped)]),
+            None,
+        );
+        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        let writes = fake.writes.borrow();
+        let comments_url = format!("POST {API_ROOT}repos/{REPO}/issues/470/comments");
+        let body = (writes.iter().find(|(url, _)| *url == comments_url))
+            .map(|(_, write)| text(write, "/body").to_owned())
+            .unwrap_or_else(|| panic!("{case}: no stop in {writes:?}"));
+        let reason = format!(
+            "the run of fix round 1 for {} ended without changing the head",
+            short(HEAD)
+        );
+        assert!(body.contains(&reason), "{case}: {body}");
+        assert_eq!(
+            parse_marker(MARKER, &body).unwrap()["stopped"],
+            true,
+            "{case}"
+        );
+        let stop = json!({"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "body": body, "created_at": stopped_at});
+        let comments = match read.unwrap_or(Some(stopped)) {
+            Some(round) => json!([round_comment(round), stop]),
+            None => json!([stop]),
+        };
+        let requested = json!({"nodes": [{"requestedReviewer": {"login": "cgwalters"}}], "pageInfo": {"hasNextPage": false}});
+        let fake = Fake {
+            late_review_requests: retried.then(|| none.clone()),
+            late: if retried {
+                vec![
+                    json!({"id": 99, "user": {"login": BOT}, "body": marker_body(&json!({"rounds": 1}), "Followed again.")}),
+                ]
+            } else {
+                Vec::new()
+            },
+            ..github()
+        };
+        let change =
+            json!({"contexts": {"ci": {"conclusion": "FAILURE"}}, "reviewRequests": requested});
+        let (outcome, _, dispatcher) = applied_comments(fake, policy(1), change, comments, None);
+        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        let line = format!(
+            "{REPO}#470 stop retry: mechanical stop for head {} after 24h removed cgwalters's review request, fix rounds at 1 of 3",
+            short(HEAD)
+        );
+        assert_eq!(
+            outcome.lines.contains(&line),
+            retried,
+            "{case}: {:?}",
+            outcome.lines
+        );
+        assert_eq!(
+            dispatcher.writes.borrow().len(),
+            usize::from(retried),
+            "{case}: {:?}",
+            outcome.lines
+        );
+    }
+}
+
 pub(super) fn assign_holds_request_and_release(policy: PollPolicy) {
     let state = json!({"rounds": FIX_ROUNDS, "sha": "older"});
     let failed = json!({"contexts": {"ci": {"conclusion": "FAILURE"}}});
