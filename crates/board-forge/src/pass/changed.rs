@@ -638,6 +638,7 @@ fn walked(
     let held_prs: BTreeSet<_> = (outcome.steps.iter())
         .filter(|s| !s.ran && !waits(s))
         .map(|s| (s.repository.to_ascii_lowercase(), s.number))
+        .chain(outcome.lapses_held.iter().cloned())
         .collect();
     let held: BTreeSet<_> = held_prs.iter().map(|(repo, _)| repo.as_str()).collect();
     let undecided = &outcome.undecided;
@@ -1686,5 +1687,15 @@ mod tests {
                 .collect();
             assert_eq!(outcome.undecided, partial, "{name}");
         }
+        // A stop lapse a cap held back holds the repository, though the
+        // PR's own step waits on the operator.
+        let mut changes = read(false);
+        let mut outcome = poll::Outcome::default();
+        outcome.steps = vec![step("wait")];
+        outcome.lapses_held = [("o/a".to_owned(), 5)].into();
+        let visited = changes.repositories.clone();
+        let state = walked(&mut changes, &mut outcome, Some(at(NOW)), &visited);
+        assert_eq!(since(&state, "o/a"), Some("2027-01-15T08:00:00Z".into()));
+        assert_eq!(since(&state, "o/b"), now);
     }
 }

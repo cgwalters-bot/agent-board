@@ -1266,6 +1266,10 @@ pub struct Outcome {
     /// The step this pass decided for each followed pull request of the
     /// bot it decided one for.
     pub steps: Vec<Stepped>,
+    /// The pull requests, repository lower case, whose stop lapse
+    /// `--max-writes` or `stopLapses` held back: a held step, though their
+    /// own step waits on the operator ([`Pass::stop_lapse`]).
+    pub(crate) lapses_held: BTreeSet<(String, u64)>,
     /// Merge-queue decisions for the pass, including non-bot merge authors.
     pub(crate) queue_observations: BTreeMap<(String, u64), QueueObservation>,
     /// The base of each wait or skip a base push can change.
@@ -1418,6 +1422,10 @@ pub(super) struct PullObservations {
     pub(super) stalled_head: Option<Value>,
     pub(super) queue: Option<QueueObservation>,
     pub(super) base: Option<BaseObservation>,
+    /// The line of a stop [`Pass::stop_lapse`] released, before the PR's own.
+    pub(super) stop_lapse: Option<String>,
+    /// Whether a cap held that lapse back ([`Outcome::lapses_held`]).
+    pub(super) stop_lapse_held: bool,
 }
 
 /// How a [`Stepped`] pull request goes on, as one that waits on it sees it.

@@ -1000,6 +1000,7 @@ fn a_step_outside_the_envelope_is_refused_before_anything_is_read() {
         apply: None,
         dispatched: 0,
         stalled_heads_reported: 0,
+        stop_lapses: 0,
         merged: 0,
         preview_merges: 0,
         queues: BTreeMap::new(),

@@ -1286,6 +1286,31 @@ than that timeout, a stopped marker, a legacy marker without a time and one on
 the current head are not read. It spends no round and writes nothing; bringing
 a branch up to date and stops are not held by it.
 
+`stopLapses` (pass: `pr.stopLapses`, 0 to 20, default 0 for off,
+agent-board#1329) lets a stop lapse once the PR's head has moved. With
+`assignHolds`, a stop requests the operator's review, and that request held
+the PR on every later pass even after a new head was pushed and approved. When
+the bot's newest marker is a stop that requested the
+operator's review for a head other than the current one, the operator's review
+is still requested, and the operator has neither commented on the PR nor
+reviewed it since the stop, and the newest of the PR's last 20 review request
+events for the operator is the bot's request, made no later than the stop was
+posted, the pass removes the request and decides the PR as
+if the operator had removed it: merge if approved and green, otherwise review
+or fix with fresh rounds. It logs `OWNER/REPO#N stop lapse: pass stop for older
+head SHA removed OPERATOR's review request` for each one. It removes at most
+`stopLapses` requests a pass, each one `--max-writes` step in a preview as in
+apply; a preview says `would remove` and writes nothing. One either holds back
+logs `stop lapse: held by …` and is a held step, so a
+[change-driven walk](pass/change-walk.md#change-driven-pull-request-walk)
+visits the PR again. A request someone
+renewed after the stop, one the bot made after it (a later stop whose marker
+was not written), or one whose event is not among those read, stays. A
+PR with a person's `hold` or `needs-human` label, or more labels than one read
+shows, a draft, a repository the pass does not write in and a stop without a
+readable time stay held. A priority review turn does not take a PR under a
+review hold, so its lapse waits for the ordinary walk.
+
 `holdRecurringBlockers` (pass: `pr.holdRecurringBlockers`, off by default)
 pauses automatic fixes on a public bot-fork PR in our own space when the
 last fix round's head and the current head received consecutive trusted

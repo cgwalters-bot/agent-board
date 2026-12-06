@@ -11,6 +11,13 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `pr.stopLapses` and `assignHolds`, a pass stop whose review request
+  still holds a pull request after its head moved lapses: the pass removes its
+  own request, unless someone else renewed it or the operator commented or
+  reviewed since, and follows
+  the pull request again with fresh rounds, logging `stop lapse: …`
+  (agent-board#1329).
+
 - With `pr.landableFirst` and `openPrCap`, only an older bot pull request
   that is approved or at most one fix round in holds overlapping younger
   work: the wait names it, why, and the older ones it passed over. Registry
