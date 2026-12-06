@@ -329,6 +329,7 @@
     "pr.fixRounds": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "pr.stalledHeadReports": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "pr.stalledHeadDiagnoses": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
+    "pr.narrowText": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "pr.mergeQueue.tries": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "pr.staleDays": {"verdict": "refused", "reason": "PR follow-up (stage 2)"}
   }

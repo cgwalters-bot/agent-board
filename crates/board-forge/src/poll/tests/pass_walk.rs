@@ -460,18 +460,33 @@ fn a_pass_starts_at_most_its_dispatch_limit_of_fix_runs() {
 
 #[test]
 fn stalled_head_report_cap_validation() {
-    for (value, valid) in [
-        (json!(0), true),
-        (json!(1), true),
-        (json!(3), true),
-        (json!(4), false),
-        (json!(true), false),
-        (json!(-1), false),
+    // Key, value, whether `reviewPools` is set, and whether it is valid.
+    for (key, value, pools, valid) in [
+        ("stalledHeadReports", json!(0), false, true),
+        ("stalledHeadReports", json!(1), false, true),
+        ("stalledHeadReports", json!(3), false, true),
+        ("stalledHeadReports", json!(4), false, false),
+        ("stalledHeadReports", json!(true), false, false),
+        ("stalledHeadReports", json!(-1), false, false),
+        ("narrowText", json!(0), false, true),
+        ("narrowText", json!(1), false, false),
+        ("narrowText", json!(5), true, true),
+        ("narrowText", json!(6), true, false),
+        ("narrowText", json!(true), true, false),
     ] {
-        let options = PollPolicy::from_json(&json!({"stalledHeadReports": value}));
-        assert_eq!(options.is_ok(), valid, "{value}");
+        let mut config = json!({key: value});
+        if pools {
+            config["reviewWorkflow"] = json!("review.yml");
+            config["reviewPools"] = json!(["claude"]);
+        }
+        let options = PollPolicy::from_json(&config);
+        assert_eq!(options.is_ok(), valid, "{key}: {value}");
         if let Ok(options) = options {
-            assert_eq!(options.stalled_head_reports as u64, value.as_u64().unwrap());
+            let got = match key {
+                "narrowText" => options.narrow_text,
+                _ => options.stalled_head_reports,
+            };
+            assert_eq!(got as u64, value.as_u64().unwrap(), "{key}");
         }
     }
 }
@@ -1479,6 +1494,7 @@ fn step_kind_table() {
         ("refund", Some(Write)),
         ("needs-human", Some(Write)),
         ("retitle", Some(Write)),
+        (narrow::NARROW_TEXT, Some(Write)),
         ("some-new-step", Some(Write)),
     ] {
         assert_eq!(step_kind(action), kind, "{action}");

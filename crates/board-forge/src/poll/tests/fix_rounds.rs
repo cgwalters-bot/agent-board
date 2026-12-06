@@ -1471,6 +1471,304 @@ fn supervisor_holds_keep_checked_empty_fix_reasons_as_evidence_only() {
     }
 }
 
+/// `narrowText` with the `reviewPools` it needs.
+fn narrow_policy(narrow_text: usize) -> PollPolicy {
+    PollPolicy::from_json(&json!({"narrowText": narrow_text,
+        "reviewWorkflow": "review.yml", "reviewPools": ["claude"]}))
+    .unwrap()
+}
+
+/// `narrowText` (agent-board#1318): the stop of a successful fix run that
+/// pushed nothing on a change request becomes the edit its checked `noop`
+/// recommends, while the text is the one it read, then a fresh review of
+/// the head keyed to the edited text; otherwise the stop stands and says
+/// why.
+#[test]
+fn narrow_text_replaces_the_stop_of_an_empty_fix() {
+    use std::io::{Cursor, Write as _};
+
+    const TITLE: &str = "Do a and b";
+    const BODY: &str = "Does a and b.\n\nCloses #5\n\n<!-- agentic-job-applied: 1/0/abc -->";
+    const NARROWED: &str = "Does a.\n\nPart of #5\n\n<!-- agentic-job-applied: 1/0/abc -->";
+    let caller = "cgwalters-forge/tracker";
+    let run = 79;
+    let listing = format!(
+        "repos/{caller}/actions/runs/{run}/artifacts?name={FIX_CHECKED_OUTPUTS}&per_page=2"
+    );
+    let recommendation = json!({"schema": "agent-board/recommendation/v1", "action": "narrow_text",
+        "repository": REPO, "pr": 470, "head": HEAD, "read_sha256": narrow::text_sha256(TITLE, BODY),
+        "title": "Do a", "body": "Does a.\n\nPart of #5"});
+    let message =
+        format!("Only the text is wrong.\n\n```agent-board-recommendation\n{recommendation}\n```");
+    let patch = (
+        format!("PATCH {API_ROOT}repos/{REPO}/pulls/470"),
+        json!({"title": "Do a", "body": NARROWED}),
+    );
+    // The review key of the edited text ([`narrow`]'s `edited`).
+    let digest = narrow::text_sha256("Do a", NARROWED);
+    let edited_key = format!("{HEAD}/{}", u64::from_str_radix(&digest[..15], 16).unwrap());
+    for (case, narrow_text, (title, body), expected) in [
+        ("narrowed", 1, (TITLE, BODY), narrow::NARROW_TEXT),
+        ("default off", 0, (TITLE, BODY), "needs-human"),
+        ("edited since the run", 1, ("Do a, b", BODY), "needs-human"),
+        (
+            "edited before the write",
+            1,
+            (TITLE, BODY),
+            narrow::NARROW_TEXT,
+        ),
+        (
+            "labelled before the write",
+            1,
+            (TITLE, BODY),
+            narrow::NARROW_TEXT,
+        ),
+        ("cap used", 1, (TITLE, BODY), "wait"),
+        ("operator approval", 1, (TITLE, BODY), "needs-human"),
+        ("partial work", 1, (TITLE, BODY), "needs-human"),
+        ("applied, review starts", 1, ("Do a", NARROWED), REVIEW),
+        ("applied, older review run", 1, ("Do a", NARROWED), REVIEW),
+        ("applied, old text's verdict", 1, ("Do a", NARROWED), REVIEW),
+        ("applied, old text's claim", 1, ("Do a", NARROWED), REVIEW),
+        ("applied, review running", 1, ("Do a", NARROWED), "wait"),
+        ("applied, review reserved", 1, ("Do a", NARROWED), "wait"),
+        (
+            "applied and reviewed again",
+            1,
+            ("Do a", NARROWED),
+            "needs-human",
+        ),
+        ("failing check", 1, (TITLE, BODY), "needs-human"),
+        ("private caller", 1, (TITLE, BODY), "needs-human"),
+        ("patch handed back", 1, (TITLE, BODY), "needs-human"),
+        ("preview", 1, (TITLE, BODY), narrow::NARROW_TEXT),
+    ] {
+        let mut fake = github();
+        if case == "edited before the write" {
+            fake.late_pull_fields = Some(json!({"body": "Edited by a person"}));
+        }
+        if case == "labelled before the write" {
+            fake.late_pull_fields = Some(json!({"labels": {
+                "nodes": [{"name": OPERATOR_APPROVAL_LABEL}], "pageInfo": {"hasNextPage": false}}}));
+        }
+        let updated = "2026-10-12T01:20:00Z";
+        // The review job's dispatched runs: one from before the edit
+        // reviewed the old text.
+        let created = match case {
+            "applied, older review run" => Some(("2026-10-12T01:00:00Z", "completed")),
+            "applied, review running" => Some(("2026-10-12T01:40:00Z", "in_progress")),
+            _ => None,
+        };
+        let reviews = created.map(|(at, status)| {
+            json!({"id": 77, "path": ".github/workflows/review.yml",
+            "event": DISPATCH_EVENT, "head_sha": "a".repeat(40), "head_branch": "main",
+            "display_title": format!("review {REPO}#470 {HEAD} (claude)"), "status": status,
+            "conclusion": "success", "run_attempt": 1, "created_at": at, "updated_at": at,
+            "repository": {"full_name": REPO}})
+        });
+        fake.page(
+            &format!("repos/{REPO}/actions/workflows/review.yml/runs?event={DISPATCH_EVENT}&created=%3E%3D2026-10-11&per_page={REVIEW_DISPATCH_READS}"),
+            None,
+            None,
+            json!({"workflow_runs": reviews.into_iter().collect::<Vec<_>>()}),
+        );
+        fake.page(
+            &format!("repos/{caller}/actions/runs/{run}"),
+            None,
+            None,
+            json!({"id": run, "repository": {"full_name": caller, "private": case == "private caller"},
+                "event": DISPATCH_EVENT, "head_branch": DISPATCH_REF,
+                "path": ".github/workflows/dispatch.yml", "status": "completed",
+                "conclusion": "success", "created_at": "2026-10-11T17:56:00Z",
+                "updated_at": updated, "run_attempt": 1}),
+        );
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("report.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let item = json!({"type": "noop", "message": message});
+        let handed = match case {
+            "patch handed back" => json!({"files": 1}),
+            _ => Value::Null,
+        };
+        write!(
+            zip,
+            "{}",
+            json!({"ok": true, "errors": [], "items": [item], "patch": handed})
+        )
+        .unwrap();
+        let archive = zip.finish().unwrap().into_inner();
+        fake.page(
+            &listing,
+            None,
+            None,
+            json!({"total_count": 1, "artifacts": [{
+            "id": 80, "name": FIX_CHECKED_OUTPUTS, "workflow_run": {"id": run},
+            "expired": false, "size_in_bytes": archive.len()}]}),
+        );
+        fake.downloads.insert(
+            format!("{API_ROOT}repos/{caller}/actions/artifacts/80/zip"),
+            archive,
+        );
+        let mut verdict = review(
+            "CHANGES_REQUESTED",
+            user("cgwalters"),
+            HEAD,
+            "Say Part of #5.",
+        );
+        // Submitted after the fix run ended, on the old text or the new.
+        if matches!(
+            case,
+            "applied and reviewed again" | "applied, old text's verdict"
+        ) {
+            verdict = later(verdict);
+        }
+        let mut change = json!({"title": title, "body": body, "reviews": {"nodes": [verdict]}});
+        match case {
+            "failing check" => change["contexts"] = json!({"ci": {"conclusion": "FAILURE"}}),
+            "operator approval" => {
+                change["closingIssuesReferences"] = json!({"nodes": [{"number": 5,
+                    "repository": {"nameWithOwner": REPO},
+                    "labels": {"nodes": [{"name": OPERATOR_APPROVAL_LABEL}],
+                        "pageInfo": {"hasNextPage": false}}}],
+                    "pageInfo": {"hasNextPage": false}})
+            }
+            "partial work" => change["title"] = format!("{PARTIAL_TITLE_PREFIX} {TITLE}").into(),
+            _ => {}
+        }
+        fake.pulls.insert(470, pull("pull-470", change));
+        fake.answers.borrow_mut().insert(
+            format!("{API_ROOT}repos/{REPO}/labels"),
+            vec![(422, json!({}))],
+        );
+        // The last of the fix rounds, as an empty one counts toward them.
+        let mut state = json!({"rounds": 2, "sha": HEAD, "at": "2026-10-12T00:55:00Z", "run": run});
+        // A start of the edited text's review, before or after its verdict.
+        match case {
+            "applied and reviewed again" => {
+                state["review_head"] = edited_key.clone().into();
+                state["review_at"] = "2026-10-12T01:25:00Z".into();
+            }
+            "applied, review reserved" => {
+                state["review_head"] = edited_key.clone().into();
+                state["review_at"] = "2026-10-12T01:55:00Z".into();
+            }
+            _ => {}
+        }
+        let mut comments = vec![
+            json!({"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "body": marker_body(&state, "Fix round.")}),
+        ];
+        if case == "applied, old text's claim" {
+            let claim = json!({"from": format!("{REVIEW}:{HEAD}")});
+            comments.push(json!({"id": 6, "node_id": "IC_6", "user": {"login": BOT},
+                "created_at": "2026-10-12T01:55:00Z",
+                "body": format!("<!-- {CLAIM}: {claim} -->\nclaimed.")}));
+        }
+        let url = format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100");
+        fake.rest.get_mut(&url).unwrap().3 = json!(comments);
+        let dispatcher = Fake::default();
+        let mut cfg = config();
+        cfg.policy = narrow_policy(narrow_text);
+        let caps = caps::Caps::new(caps::Limits::default());
+        if case == "cap used" {
+            caps.narrowed_texts.set(1);
+        }
+        // A preview plans the edit, uncapped, and writes nothing.
+        let preview = case == "preview";
+        if preview {
+            cfg.policy.fix_caller_workflow = Some("dispatch.yml".into());
+        }
+        let outcome = run_capped(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            (&[], &[REPO.into()]),
+            applying(&dispatcher).filter(|_| !preview),
+            (!preview).then_some(&caps),
+            now(),
+        )
+        .unwrap();
+        if preview {
+            assert!(fake.writes.borrow().is_empty(), "{:?}", fake.writes);
+        }
+        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        assert_eq!(
+            outcome.steps[0].action, expected,
+            "{case}: {:?}",
+            outcome.lines
+        );
+        let patched = fake.writes.borrow().contains(&patch);
+        assert_eq!(patched, case == "narrowed", "{case}: {:?}", fake.writes);
+        let line = &outcome.lines.join("\n");
+        let said = match case {
+            "edited since the run" => {
+                "not applied: the title or body changed since the run read it"
+            }
+            "edited before the write" => "not taken: its head or text changed",
+            "cap used" => "narrowText's 1 PR text edits this pass are used",
+            "operator approval" => "an issue it closes is or may be labelled",
+            "labelled before the write" => "not taken: it or an issue it closes",
+            "partial work" => "marked as partial, unverified or placeholder work",
+            "applied, review starts"
+            | "applied, older review run"
+            | "applied, old text's verdict"
+            | "applied, old text's claim" => {
+                "no run of the review job for the head, so it starts -> started on claude"
+            }
+            "applied, review running" => "actions/runs/77 reviews the head",
+            "applied, review reserved" => REVIEW_RESERVED,
+            "applied and reviewed again" => "the review of the edited text asks for changes",
+            "narrowed" => "narrowed its title and description",
+            "preview" => "recommends a narrower title and description",
+            _ => "pushed no new head",
+        };
+        assert!(line.contains(said), "{case}: {line}");
+        if expected != "needs-human" {
+            assert!(
+                !written(&fake.writes).iter().any(|w| w.contains("labels")),
+                "{case}: {:?}",
+                fake.writes
+            );
+        }
+        // The edited text's review is claimed and reserved under its own key.
+        if expected == REVIEW {
+            assert!(
+                (fake.writes.borrow().iter()).any(|(_, w)| w.to_string().contains(&edited_key)),
+                "{case}: {:?}",
+                fake.writes
+            );
+        }
+    }
+}
+
+/// Only with `narrowText` is a fix round on a change request told how to
+/// recommend PR text, with the digest of the text it starts on.
+#[test]
+fn narrow_text_tells_a_review_fix_how_to_recommend() {
+    for narrow_text in [0, 1] {
+        let verdict = review(
+            "CHANGES_REQUESTED",
+            user("cgwalters"),
+            HEAD,
+            "Say Part of #5.",
+        );
+        let (outcome, _, dispatcher) = applied_policy_on(
+            github(),
+            narrow_policy(narrow_text),
+            json!({"reviews": {"nodes": [verdict]}}),
+            json!({}),
+            None,
+        );
+        assert_eq!(outcome.steps[0].action, "fix", "{:?}", outcome.lines);
+        let brief = dispatcher.writes.borrow()[0].1.to_string();
+        assert_eq!(
+            brief.contains("agent-board-recommendation"),
+            narrow_text > 0,
+            "{brief}"
+        );
+    }
+}
+
 #[test]
 fn assign_holds_keeps_a_supported_hold_on_exhausted_drafts() {
     let fake = github();

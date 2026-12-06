@@ -90,7 +90,8 @@ pub(super) fn step_kind(action: &str) -> Option<Kind> {
         "fix" | "continue" | "rebase" | "answer" | "triage" | RUN_RERUN | REVIEW => {
             Some(Kind::Dispatch)
         }
-        // merge, update, refund, needs-human, retitle and a review rerun.
+        // merge, update, refund, needs-human, retitle, narrow-text and a
+        // review rerun.
         _ => Some(Kind::Write),
     }
 }

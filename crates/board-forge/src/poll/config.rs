@@ -136,6 +136,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "holdRecurringBlockers",
     "waitPriorFix",
     "stopRepeatedEmpty",
+    "narrowText",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -333,6 +334,10 @@ pub struct PollPolicy {
     /// rounds are not spent repeating a run with nothing to do. Off by
     /// default.
     pub stop_repeated_empty: bool,
+    /// `narrowText` (agent-board#1318): at most this many pull requests a
+    /// pass get the title and body a fix run that pushed nothing recommends
+    /// ([`narrow`]), in place of its stop. Zero (the default) is off.
+    pub narrow_text: usize,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -842,6 +847,8 @@ pub struct PrOptions {
     pub wait_prior_fix: bool,
     #[serde(default)]
     pub stop_repeated_empty: bool,
+    #[serde(default)]
+    pub narrow_text: usize,
 }
 
 // holds/v1 hashes the pass config's Debug representation. Preserve the
@@ -893,6 +900,9 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.stop_repeated_empty {
             options.field("stop_repeated_empty", &true);
+        }
+        if self.narrow_text > 0 {
+            options.field("narrow_text", &self.narrow_text);
         }
         options.finish()
     }
@@ -1058,6 +1068,16 @@ impl PrOptions {
             self.stalled_head_reports <= STALLED_HEAD_REPORT_LIMIT,
             "{at}stalledHeadReports is not 0 to {STALLED_HEAD_REPORT_LIMIT}"
         );
+        ensure!(
+            self.narrow_text <= narrow::NARROW_TEXT_LIMIT,
+            "{at}narrowText is not 0 to {}",
+            narrow::NARROW_TEXT_LIMIT
+        );
+        // A rerun of the review run would replay its old event's PR text.
+        ensure!(
+            self.narrow_text == 0 || !self.review_pools.is_empty(),
+            "{at}narrowText needs {at}reviewPools, which starts the review of the edited text"
+        );
         Ok(())
     }
 
@@ -1099,6 +1119,7 @@ impl PrOptions {
             hold_recurring_blockers,
             wait_prior_fix,
             stop_repeated_empty,
+            narrow_text,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1138,6 +1159,7 @@ impl PrOptions {
         policy.hold_recurring_blockers = hold_recurring_blockers;
         policy.wait_prior_fix = wait_prior_fix;
         policy.stop_repeated_empty = stop_repeated_empty;
+        policy.narrow_text = narrow_text;
     }
 }
 
@@ -1309,6 +1331,7 @@ impl PollPolicy {
             hold_recurring_blockers: false,
             wait_prior_fix: false,
             stop_repeated_empty: false,
+            narrow_text: 0,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,

@@ -296,7 +296,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     Some((Review::ChangesRequested, body)) => Some(body),
                     _ => None,
                 };
-                fix_task(repo, pull, checks, review, (round, fix_rounds))
+                let mut task = fix_task(repo, pull, checks, review, (round, fix_rounds));
+                if self.config.policy.narrow_text > 0 && review.is_some() {
+                    task = format!("{task}\n\n{}", narrow::task(pull));
+                }
+                task
             }
         };
         let task = midstream_task(&self.config.policy, repo, task);
@@ -577,6 +581,38 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     0,
                 )?;
                 Ok(Some("retitled from its head commit".into()))
+            }
+            // GitHub's update takes no precondition: read the text again just
+            // before it, so only an edit in between is lost to this one.
+            narrow::NARROW_TEXT => {
+                let (title, body) = self
+                    .narrowing
+                    .take()
+                    .context("no narrowed text was decided")?;
+                let (owner, name) = repo
+                    .split_once('/')
+                    .context("repository is not OWNER/REPO")?;
+                let fresh = self.read_pull(owner, name, number)?;
+                if ["/headRefOid", "/title", "/body"]
+                    .iter()
+                    .any(|field| fresh.pointer(field) != pull.pointer(field))
+                {
+                    return Ok(Some(
+                        "not taken: its head or text changed since it was read".into(),
+                    ));
+                }
+                if let Some(why) = narrow::gated(&fresh) {
+                    return Ok(Some(format!("not taken: {why}")));
+                }
+                let rest = self.rest;
+                self.send(
+                    rest,
+                    "PATCH",
+                    &format!("repos/{repo}/pulls/{number}"),
+                    json!({"title": title, "body": body}),
+                    0,
+                )?;
+                Ok(Some("narrowed its title and description".into()))
             }
             action @ ("fix" | "continue" | "rebase") => {
                 let round = decision.round.context("a run without a round")?;

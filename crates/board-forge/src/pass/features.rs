@@ -239,16 +239,18 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         off.legacy.classify(source, name, activation);
     }
     if !forgejo {
-        for name in [
-            "holds.memoEpicActivity",
-            "operatorIntakeFirst",
-            "pr.baseFailures",
-            "pr.recoverAutoMergeQueue",
-            "pr.stopRepeatedEmpty",
-            "promote.retryTransport",
-            "replanIndependentPr",
+        for (name, activation) in [
+            ("holds.memoEpicActivity", Bool),
+            ("operatorIntakeFirst", Bool),
+            ("pr.baseFailures", Bool),
+            ("pr.recoverAutoMergeQueue", Bool),
+            ("pr.stopRepeatedEmpty", Bool),
+            ("promote.retryTransport", Bool),
+            ("replanIndependentPr", Bool),
+            ("pr.narrowText", Positive),
         ] {
-            off.display_only.classify(source, name.to_owned(), Bool);
+            off.display_only
+                .classify(source, name.to_owned(), activation);
         }
     }
     Ok(off)

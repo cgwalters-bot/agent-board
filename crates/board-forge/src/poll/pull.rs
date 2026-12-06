@@ -271,7 +271,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             self.head_checks(&pull, base_required, *queued)
         };
-        let head = text(&pull, "/headRefOid");
+        // Owned: `narrowText` may key the pull request to its review below.
+        let head = &text(&pull, "/headRefOid").to_owned()[..];
         // Keep the head's CI evidence separate from later synthetic failures
         // (such as merge-group failures), which are not in the head rollup.
         let head_failures = if !promoted
@@ -850,6 +851,43 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             decision = step("wait", reason);
         }
+        // Only the round this pass's marker records, on the head it left, and
+        // only where the text can be all that blocks it.
+        if self.config.policy.narrow_text > 0
+            && decision.action == "needs-human"
+            && decision.empty_run
+            && answer.is_empty()
+            && retarget.is_none()
+            && !missing_data
+            && !merge_only
+            && !marker.stopped
+            && !marker.answering
+            && !marker.rebasing
+            && marker.sha.as_deref() == Some(head)
+            // The one head whose review job verdict counts.
+            && from_fork(&pull, &self.config.bot)
+            && review_at_head(&pull, self.config, review_run.as_ref())
+                == Some(Review::ChangesRequested)
+            && checks.failed.is_empty()
+            && pull["mergeable"] == "MERGEABLE"
+            && let Some(run) = fix_run
+                .as_ref()
+                .filter(|r| r["status"] == "completed" && r["conclusion"] == "success")
+        {
+            let queue = decision.queue.take();
+            let ((step, run), requested) = self.narrow_text(
+                repo,
+                (&pull, &comments),
+                (&marker, run),
+                review_run.as_ref(),
+                decision,
+            );
+            review_rerun = run;
+            decision = Decision { queue, ..step };
+            if let Some(requested) = requested {
+                pull = requested;
+            }
+        }
         if decision.action == "update"
             && self
                 .updated
@@ -1345,6 +1383,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             self.observe_overlap(repo, number, observation);
         }
         self.empty_fix_message = None;
+        self.narrowing = None;
         let mut done = done.map(|d| format!(" -> {d}")).unwrap_or_default();
         if let Some(error) = evidence_error.filter(|_| ran) {
             done.push_str(&format!("; run reason not added: {error:#}"));

@@ -523,6 +523,20 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// Only a public caller's report is quoted: its artifacts are already
     /// readable by anyone who can read the pull request.
     pub(super) fn empty_fix_reason(&mut self, id: u64, run: &Value) -> Result<Option<String>> {
+        let item = self.empty_fix_item(id, run)?;
+        Ok(item
+            .as_ref()
+            .and_then(|item| match item["type"].as_str() {
+                Some("noop") => item["message"].as_str(),
+                Some("missing_data") if self.config.policy.stop_reasons => item["reason"].as_str(),
+                _ => None,
+            })
+            .map(str::to_owned))
+    }
+
+    /// The one item of the checked report of `run`, a completed first
+    /// attempt of the caller's that pushed nothing ([`Self::empty_fix_reason`]).
+    pub(super) fn empty_fix_item(&mut self, id: u64, run: &Value) -> Result<Option<Value>> {
         let repo = self.config.dispatch_repo.clone();
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
@@ -594,12 +608,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             return Ok(None);
         }
-        Ok(match item["type"].as_str() {
-            Some("noop") => item["message"].as_str(),
-            Some("missing_data") if self.config.policy.stop_reasons => item["reason"].as_str(),
-            _ => None,
-        }
-        .map(str::to_owned))
+        Ok(Some(item.clone()))
     }
 
     /// [`Self::empty_fix_reason`] of the marker's run `id`, then that of the

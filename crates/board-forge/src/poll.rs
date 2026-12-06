@@ -34,6 +34,7 @@ mod dependencies;
 pub mod direction;
 pub mod drafts;
 pub mod lock;
+mod narrow;
 pub mod notify;
 mod operator_keys;
 mod overlap_recovery;

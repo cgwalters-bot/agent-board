@@ -12,6 +12,12 @@ pub(super) struct Pass<'a, R, G> {
     /// read before its first write so that [`Pass::stop`] posts it with the
     /// stop: the supervisor alone edits a posted stop, to record its bug.
     pub(super) empty_fix_message: Option<String>,
+    /// The title and body a [`narrow::NARROW_TEXT`] step writes, decided
+    /// from the pull request read this pass.
+    pub(super) narrowing: Option<(String, String)>,
+    /// The edits `narrowText` planned this pass, where no [`Caps`] are
+    /// shared with the pass's other walks.
+    pub(super) narrowed_texts: usize,
     pub(super) rest: &'a R,
     pub(super) graphql: &'a G,
     pub(super) config: &'a Config,
@@ -305,6 +311,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         Pass {
             authored: BTreeSet::new(),
             empty_fix_message: None,
+            narrowing: None,
+            narrowed_texts: 0,
             rest,
             graphql,
             config,
