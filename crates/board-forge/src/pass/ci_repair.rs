@@ -17,7 +17,9 @@
 //! holds exactly as long as that pull request is open, whatever its body
 //! says later. A start of another issue's repair while it holds waits on it;
 //! a start or rerun of the same issue retakes it unless its pull request is
-//! open. Off by default.
+//! open. Off by default. With `ciRepairRoute`, a bot's start held on another
+//! issue's open repair pull request asks one triage run to route its cause
+//! into that pull request as a `fix` plan ([`Scheduler::ci_repair_route`]).
 //!
 //! Keep the commit message readable by older releases, which reject unknown
 //! fields. A named run lives in the filename of the commit's sole tree entry.
@@ -79,9 +81,11 @@ pub enum Admission {
     /// Free, or the start's own issue's with no open pull request.
     Free,
     /// Another repair holds it, or the issue's own pull request is open:
-    /// why, and where the claim's pull request was just found, the claim
-    /// bound to it.
-    Held(String, Option<Claim>),
+    /// why; where the claim's pull request was just found, the claim bound
+    /// to it; and where that open pull request is another issue's repair,
+    /// its number, which a later cause may be routed into
+    /// ([`Config::ci_repair_route`]).
+    Held(String, Option<Claim>, Option<u64>),
 }
 
 /// The claim ref of `repo`, under `refs/`.
@@ -249,7 +253,7 @@ pub fn check(
                         "the CI repair of {holder}, claimed {}, has no pull request yet; its claim lapses {}",
                         claim.taken_at, claim.expires_at
                     );
-                    return Ok(Admission::Held(why, None));
+                    return Ok(Admission::Held(why, None, None));
                 }
             }
         }
@@ -260,6 +264,7 @@ pub fn check(
         Some(pull) => Admission::Held(
             format!("CI repair {repo}#{pull} of {holder} is open; later causes belong there"),
             bound,
+            (claim.item != item.number).then_some(pull),
         ),
     })
 }
@@ -288,7 +293,7 @@ pub(super) fn claim(
     now: OffsetDateTime,
 ) -> Result<std::result::Result<Taken, String>> {
     let found = read(client, config, &item.repository)?;
-    if let Admission::Held(why, bound) = check(client, config, item, &found, now)? {
+    if let Admission::Held(why, bound, _) = check(client, config, item, &found, now)? {
         // The start waits either way; binding is the next reader's to retry.
         let failed = bound.and_then(|bound| bind(client, config, &found, &bound).err());
         return Ok(Err(match failed {
@@ -353,22 +358,25 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
     /// says it waits ([`check`]), read before its recheck so that a preview
     /// holds it too; the dispatch's send takes the claim. An applying pass
     /// binds a claim whose pull request it finds, as one write step, and
-    /// the hold says so.
+    /// the hold says so. With the hold, another issue's open repair pull
+    /// request that holds the claim, which a start may route its cause into
+    /// ([`Self::ci_repair_route`]).
     pub(super) fn ci_repair_hold(
         &self,
         dest: &ItemRef,
         plan: &plan::JobPlan,
-    ) -> Result<Option<Hold>> {
+    ) -> Result<Option<(Hold, Option<u64>)>> {
         if !(self.config.ci_repair && plan.ci_repair) {
             return Ok(None);
         }
         let found = read(&self.client, self.config, &dest.repository)?;
-        let Admission::Held(why, bound) = check(&self.client, self.config, dest, &found, self.now)?
+        let Admission::Held(why, bound, open) =
+            check(&self.client, self.config, dest, &found, self.now)?
         else {
             return Ok(None);
         };
         let Some(bound) = bound else {
-            return Ok(Some(Hold::new(HoldKind::WaitingOn, why)));
+            return Ok(Some((Hold::new(HoldKind::WaitingOn, why), open)));
         };
         let said = match self.caps.check(Kind::Write) {
             Some(held) => format!("{held}: its claim is not bound"),
@@ -385,10 +393,8 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                 }
             }
         };
-        Ok(Some(Hold::new(
-            HoldKind::WaitingOn,
-            format!("{why}; {said}"),
-        )))
+        let held = Hold::new(HoldKind::WaitingOn, format!("{why}; {said}"));
+        Ok(Some((held, open)))
     }
 }
 

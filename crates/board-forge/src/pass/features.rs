@@ -240,6 +240,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
     }
     if !forgejo {
         for name in [
+            "ciRepairRoute",
             "holds.memoEpicActivity",
             "operatorIntakeFirst",
             "pr.baseFailures",

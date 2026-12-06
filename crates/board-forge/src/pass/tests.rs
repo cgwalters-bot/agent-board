@@ -20237,8 +20237,6 @@ fn capped_forge(
 /// reads but never writes; off, or with the claim free, it starts.
 #[test]
 fn ci_repair_start_waits_on_its_repositorys_claim() {
-    use crate::pass::ci_repair::{CLAIM_SECONDS, Claim, ref_name};
-    let repo = "cgwalters-forge/tracker";
     let name = "hold cgwalters-forge/tracker#446: ";
     // Whether ciRepair is on, the claim's issue, pull request and run (none:
     // no claim), the open pull requests' authors, and the hold it gives.
@@ -20262,65 +20260,7 @@ fn ci_repair_start_waits_on_its_repositorys_claim() {
         let case = format!("{enabled}/{claim:?}/{authors:?}");
         let mut forge = Forge::new(None, false);
         ci_repair_plan(&mut forge.replay);
-        let replay = &mut forge.replay;
-        let git = format!("{API_ROOT}repos/{repo}/git");
-        let mut get = |url: String, status: u16, body: Value| {
-            let answer = json!({"status": status, "link": null, "body": body});
-            replay
-                .requests
-                .push(json!({"request": {"get": url}, "answer": answer}));
-        };
-        let at = format!("{git}/ref/{}", ref_name(repo));
-        match claim {
-            None => get(at, 404, json!({"message": "Not Found"})),
-            Some((item, pull, run)) => {
-                let taken = forge.replay.now - time::Duration::seconds(60);
-                let claim = Claim {
-                    repo: repo.into(),
-                    item,
-                    pull,
-                    taken_at: taken.format(&Rfc3339).unwrap(),
-                    expires_at: (taken + time::Duration::seconds(CLAIM_SECONDS))
-                        .format(&Rfc3339)
-                        .unwrap(),
-                };
-                let message = serde_json::to_string(&claim).unwrap();
-                let mut get = |url: String, body: Value| {
-                    let answer = json!({"status": 200, "link": null, "body": body});
-                    forge
-                        .replay
-                        .requests
-                        .push(json!({"request": {"get": url}, "answer": answer}));
-                };
-                get(at, json!({"object": {"sha": "c0"}}));
-                get(
-                    format!("{git}/commits/c0"),
-                    json!({"message": message, "tree": {"sha": run.map(|_| "t0")}}),
-                );
-                if let Some(run) = run {
-                    get(
-                        format!("{git}/trees/t0"),
-                        json!({"truncated": false, "tree": [
-                            {"path": format!("{}{run}", ci_repair::RUN_MARKER), "type": "blob", "mode": "100644"}
-                        ]}),
-                    );
-                }
-                let pulls: Vec<Value> = (authors.iter())
-                    .map(|login| {
-                        json!({"number": 999, "user": {"login": login},
-                        "head": {"ref": "dispatch/445"}, "body": "Closes #445"})
-                    })
-                    .collect();
-                get(
-                    format!("{API_ROOT}repos/{repo}/pulls?state=open&per_page=100"),
-                    pulls.into(),
-                );
-                get(
-                    format!("{API_ROOT}repos/{repo}/pulls/999"),
-                    json!({"state": "open"}),
-                );
-            }
-        }
+        ci_repair_claim(&mut forge.replay, claim, authors);
         let config = config(json!({"wip": 3, "ciRepair": enabled}));
         let report = preview(&config, &forge.replay);
         assert_eq!(report.failures, 0, "{case}: {:#?}", report.lines);
@@ -20337,6 +20277,158 @@ fn ci_repair_start_waits_on_its_repositorys_claim() {
             );
         }
     }
+}
+
+/// The reads of tracker's CI repair claim: its issue, pull request and run
+/// (none: no claim), and the authors of the open pull requests, each #999
+/// for #445, whose state reads open.
+fn ci_repair_claim(
+    replay: &mut Replay,
+    claim: Option<(u64, Option<u64>, Option<u64>)>,
+    authors: &[&str],
+) {
+    use crate::pass::ci_repair::{CLAIM_SECONDS, Claim, ref_name};
+    let repo = "cgwalters-forge/tracker";
+    let git = format!("{API_ROOT}repos/{repo}/git");
+    let at = format!("{git}/ref/{}", ref_name(repo));
+    let now = replay.now;
+    let mut get = |url: String, status: u16, body: Value| {
+        let answer = json!({"status": status, "link": null, "body": body});
+        replay
+            .requests
+            .push(json!({"request": {"get": url}, "answer": answer}));
+    };
+    let Some((item, pull, run)) = claim else {
+        return get(at, 404, json!({"message": "Not Found"}));
+    };
+    let taken = now - time::Duration::seconds(60);
+    let claim = Claim {
+        repo: repo.into(),
+        item,
+        pull,
+        taken_at: taken.format(&Rfc3339).unwrap(),
+        expires_at: (taken + time::Duration::seconds(CLAIM_SECONDS))
+            .format(&Rfc3339)
+            .unwrap(),
+    };
+    let message = serde_json::to_string(&claim).unwrap();
+    get(at, 200, json!({"object": {"sha": "c0"}}));
+    get(
+        format!("{git}/commits/c0"),
+        200,
+        json!({"message": message, "tree": {"sha": run.map(|_| "t0")}}),
+    );
+    if let Some(run) = run {
+        get(
+            format!("{git}/trees/t0"),
+            200,
+            json!({"truncated": false, "tree": [
+                {"path": format!("{}{run}", ci_repair::RUN_MARKER), "type": "blob", "mode": "100644"}
+            ]}),
+        );
+    }
+    let pulls: Vec<Value> = (authors.iter())
+        .map(|login| {
+            json!({"number": 999, "user": {"login": login},
+            "head": {"ref": "dispatch/445"}, "body": "Closes #445"})
+        })
+        .collect();
+    get(
+        format!("{API_ROOT}repos/{repo}/pulls?state=open&per_page=100"),
+        200,
+        pulls.into(),
+    );
+    get(
+        format!("{API_ROOT}repos/{repo}/pulls/999"),
+        200,
+        json!({"state": "open"}),
+    );
+}
+
+/// `ciRepairRoute` (agent-board#1173): the bot's CI repair plan held on
+/// another issue's open repair pull request asks one triage run to route
+/// its cause into that pull request as a fix plan. Off, the operator's
+/// plan, the issue's own repair, a claim with no pull request yet, or a
+/// request already made keep the claim's hold.
+#[test]
+fn ci_repair_route_asks_one_triage_for_another_issues_open_repair() {
+    let bot = "cgwalters-bot";
+    let name = "hold cgwalters-forge/tracker#446: ";
+    let open = "CI repair cgwalters-forge/tracker#999 of cgwalters-forge/tracker#445 is open; later causes belong there";
+    let start = "start triage cgwalters-forge/tracker#446 pool=";
+    let marker = format!("<!-- {CI_REPAIR_ROUTE_MARKER}: cgwalters-forge/tracker#999 -->");
+    // Name, whether the option is on, the plan's author, the claim's issue
+    // and pull request, whether a request was made, and the line it gives.
+    type Case<'a> = (&'a str, bool, &'a str, (u64, Option<u64>), bool, String);
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        ("off", false, bot, (445, Some(999)), false, format!("{name}{open}")),
+        ("bot", true, bot, (445, Some(999)), false, start.into()),
+        ("operator", true, "cgwalters", (445, Some(999)), false, format!("{name}{open}")),
+        ("own", true, bot, (446, Some(999)), false, format!("{name}CI repair cgwalters-forge/tracker#999 of cgwalters-forge/tracker#446 is open")),
+        ("pending", true, bot, (445, None), false, format!("{name}the CI repair of cgwalters-forge/tracker#445, claimed")),
+        // Its triage re-posted the plan, which waits on the claim again.
+        ("asked", true, bot, (445, Some(999)), true, format!("{name}{open}")),
+    ];
+    for (case, route, author, (item, pull), asked, expected) in cases {
+        let mut forge = Forge::new(None, false);
+        ci_repair_plan(&mut forge.replay);
+        let nodes = answer(&mut forge.replay, r#""name":"tracker","number":446"#)["data"]
+            ["repository"]["issue"]["comments"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        let plan = nodes.last_mut().unwrap();
+        plan["author"]["login"] = author.into();
+        if asked {
+            nodes.insert(
+                0,
+                json!({"url": "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-8",
+                "body": format!("{CI_REPAIR_ROUTE}: earlier.\n\n{marker}"),
+                "createdAt": "2026-10-22T00:00:00Z", "lastEditedAt": null,
+                "author": {"login": bot}, "editor": null}),
+            );
+        }
+        ci_repair_claim(&mut forge.replay, Some((item, pull, None)), &[]);
+        let settings = outside_harness(config(json!({"wip": 3, "ciRepair": true,
+            "ciRepairRoute": route, "fixPlans": true, "triage": true})));
+        let report = apply(&forge, &settings);
+        assert_eq!(report.failures, 0, "{case}: {:#?}", report.lines);
+        let line = (report.lines.iter())
+            .find(|l| l.contains("tracker#446"))
+            .map_or("", String::as_str);
+        assert!(line.starts_with(&expected), "{case}: {:#?}", report.lines);
+        let started = expected == start;
+        assert_eq!(forge.dispatches().len(), usize::from(started), "{case}");
+        let comments = forge.comments_on("cgwalters-forge/tracker", 446);
+        if !started {
+            assert!(comments.is_empty(), "{case}: {comments:?}");
+            continue;
+        }
+        // The request, then its dispatch record.
+        let [request, _] = comments.as_slice() else {
+            panic!("{case}: {comments:?}");
+        };
+        assert!(request.starts_with(CI_REPAIR_ROUTE), "{case}: {request}");
+        assert!(request.lines().any(|l| l == marker), "{case}: {request}");
+        let job = plan::JobPlan::from_comment(request).unwrap().unwrap();
+        assert_eq!((job.kind.as_str(), job.item), ("triage", 446), "{case}");
+        for said in [
+            "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-9 repairs CI of cgwalters-forge/tracker, whose open repair pull request https://github.com/cgwalters-forge/tracker/pull/999 holds its claim.",
+            "post one fix job plan on this issue whose repo and item are that pull request's",
+            "a line in the pull request's description that closes this issue",
+            "post the CI repair plan again unchanged, so that it waits for that pull request",
+            NO_UPSTREAM_COMMENT,
+        ] {
+            assert!(job.brief.contains(said), "{case}: {}", job.brief);
+        }
+    }
+    let text = config_text(json!({"ciRepair": true, "ciRepairRoute": true, "triage": true}));
+    let error = Config::parse(&text).unwrap_err();
+    assert!(
+        error.to_string().contains("ciRepairRoute needs"),
+        "{error:#}"
+    );
+    assert!(!config(json!({})).ci_repair_route);
 }
 
 fn ci_repair_plan(replay: &mut Replay) {
