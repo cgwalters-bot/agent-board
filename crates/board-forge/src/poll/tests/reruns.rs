@@ -28,14 +28,30 @@ fn stacked_pull_request_deferred_review_rechecks_base_history() {
                 "pageInfo": {"hasPreviousPage": false}}}),
             "base force-push history changed after the decision",
         ),
+        // The base moved under the same name before any timeline event.
+        (
+            LOWER,
+            json!({"baseRefOid": "2".repeat(40)}),
+            "stack base commit changed after the decision",
+        ),
+        (
+            LOWER,
+            json!({"baseRefOid": null}),
+            "stack base commit is unread",
+        ),
     ] {
         for (action, apply) in [REVIEW, REVIEW_RERUN]
             .into_iter()
             .flat_map(|action| [(action, false), (action, true)])
         {
             let mut fake = github();
-            fake.pulls
-                .insert(470, pull("pull-470", json!({"baseRefName": base})));
+            fake.pulls.insert(
+                470,
+                pull(
+                    "pull-470",
+                    json!({"baseRefName": base, "baseRefOid": "1".repeat(40)}),
+                ),
+            );
             fake.late_pull_fields = Some(fields.clone());
             let mut cfg = config();
             cfg.policy.stack_recovery = true;

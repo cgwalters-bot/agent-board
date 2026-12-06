@@ -1392,11 +1392,16 @@ merge queue entry is active, the operator's wait asks them to cancel it on
 GitHub first; the poll does not cancel it. The option is off by default and
 grants no new permission.
 
-When the poll rechecks a decision on a current stack, the base commit must
-still match. A move under the same branch name can change the diff before a
-timeline event is visible. A changed or unread base commit discards the
-decision; the next pass decides again. This check cannot tell a force-push
-from a fast-forward or prove which commits the upper PR inherited.
+With the option on, the fresh read before any write of a pull request
+decision, a draft's readiness or reconciliation, a deferred review start or
+rerun, a dependency release or update, or a triage start also requires a
+current stack's base commit (a `dispatch/` base other than the default) to
+match the decision's read. A changed or unread base commit discards the
+decision; the next pass decides again. This catches only a move between those
+two reads, before its timeline event is visible; a move before the decision's
+read is acted on as that read shows it, until a force-push event appears (a
+fast-forward never adds one). It cannot tell a force-push from a fast-forward or
+prove which commits the upper PR inherited.
 
 ### Outage refunds
 

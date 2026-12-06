@@ -950,7 +950,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
 
     /// Recheck stack evidence on the same fresh read as other admission
     /// checks. A rewrite or a trip away and back can leave the base name
-    /// unchanged, and the timeline can lag behind a change to the base tip.
+    /// unchanged, and the base tip can move between the decision's read and
+    /// this one before the timeline shows it.
     pub(super) fn stack_admission(&self, decided: &Value, current: &Value) -> Option<String> {
         self.stack_hold(current).or_else(|| {
             if !self.config.policy.stack_recovery
