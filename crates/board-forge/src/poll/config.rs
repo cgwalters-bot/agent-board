@@ -137,6 +137,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "waitPriorFix",
     "stopRepeatedEmpty",
     "landableFirst",
+    "stopLapses",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -339,6 +340,11 @@ pub struct PollPolicy {
     /// files ([`crate::pass::pressure::REGISTRY_PATHS`]) are no overlap.
     /// Off by default.
     pub landable_first: bool,
+    /// `stopLapses` (agent-board#1329): with `assignHolds`, the most review
+    /// requests of the pass's own stops on an older head one pass removes,
+    /// so that the PR is followed again ([`Pass::stop_lapse`]). 0 (the
+    /// default) keeps every such stop.
+    pub stop_lapses: usize,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -850,6 +856,8 @@ pub struct PrOptions {
     pub stop_repeated_empty: bool,
     #[serde(default)]
     pub landable_first: bool,
+    #[serde(default)]
+    pub stop_lapses: usize,
 }
 
 // holds/v1 hashes the pass config's Debug representation. Preserve the
@@ -904,6 +912,9 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.landable_first {
             options.field("landable_first", &true);
+        }
+        if self.stop_lapses > 0 {
+            options.field("stop_lapses", &self.stop_lapses);
         }
         options.finish()
     }
@@ -1069,6 +1080,10 @@ impl PrOptions {
             self.stalled_head_reports <= STALLED_HEAD_REPORT_LIMIT,
             "{at}stalledHeadReports is not 0 to {STALLED_HEAD_REPORT_LIMIT}"
         );
+        ensure!(
+            self.stop_lapses <= STOP_LAPSE_LIMIT,
+            "{at}stopLapses is not 0 to {STOP_LAPSE_LIMIT}"
+        );
         Ok(())
     }
 
@@ -1111,6 +1126,7 @@ impl PrOptions {
             wait_prior_fix,
             stop_repeated_empty,
             landable_first,
+            stop_lapses,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1151,6 +1167,7 @@ impl PrOptions {
         policy.wait_prior_fix = wait_prior_fix;
         policy.stop_repeated_empty = stop_repeated_empty;
         policy.landable_first = landable_first;
+        policy.stop_lapses = stop_lapses;
     }
 }
 
@@ -1323,6 +1340,7 @@ impl PollPolicy {
             wait_prior_fix: false,
             stop_repeated_empty: false,
             landable_first: false,
+            stop_lapses: 0,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,

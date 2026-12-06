@@ -191,6 +191,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 self.review_intake.pulls += 1;
             }
         }
+        // Before a priority turn's hold too: one held there counts as decided.
+        // A review turn's candidate check turned away a PR under a review
+        // hold already, so its lapse is left to the ordinary walk.
+        if !merge_only && !review_only {
+            self.stop_lapse(repo, number, &mut pull, (&marker, &comments), observations)?;
+        }
         if text(&pull, "/author/login") == self.config.bot
             && let Some(hold) = review_hold(self.config, &pull)
         {
@@ -2011,6 +2017,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             };
             // A round's claim made its reads under way ([`Self::claim`]).
             self.rest.under_way(false);
+            // Written whatever the PR then came to.
+            outcome.lines.extend(observations.stop_lapse.take());
+            if observations.stop_lapse_held {
+                outcome
+                    .lapses_held
+                    .insert((repo.to_ascii_lowercase(), number));
+            }
             match read {
                 Ok((line, _, _, ref stepped))
                     if priority.is_some_and(|(turn, _)| turn == PriorityTurn::Review)

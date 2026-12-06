@@ -3452,6 +3452,10 @@ struct Fake {
     /// on, if one does.
     hold_after: Option<usize>,
     late_review_requests: Option<Value>,
+    /// The events `STOP_REQUEST_QUERY` gives; none gives the bot's request
+    /// of the operator's review, made as `stop_lapses_release_a_stop_on_an_older_head`'s
+    /// stop was posted.
+    review_request_events: Option<Value>,
     /// Fields that change on a second read of the fixture PR at #470.
     late_pull_fields: Option<Value>,
     /// A pull request's number, how many times `PULL_QUERY` was read
@@ -3655,6 +3659,15 @@ impl Transport for Fake {
                 .borrow_mut()
                 .push(variables["branch"].clone());
             return Ok(json!({"repository": {"ref": self.base_ref}}));
+        }
+        if query == STOP_REQUEST_QUERY {
+            let events = self.review_request_events.clone().unwrap_or_else(|| {
+                json!([{"__typename": "ReviewRequestedEvent", "actor": {"login": BOT},
+                    "createdAt": "2026-10-11T00:00:00Z", "requestedReviewer": {"login": "cgwalters"}}])
+            });
+            return Ok(
+                json!({"repository": {"pullRequest": {"timelineItems": {"nodes": events}}}}),
+            );
         }
         if query == LOWER_QUERY {
             self.lower_reads

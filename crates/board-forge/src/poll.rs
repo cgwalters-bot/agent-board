@@ -102,6 +102,10 @@ const LEGACY_FIX_ROUNDS: u64 = 2;
 pub const FIX_ROUNDS_LIMIT: u64 = 5;
 
 const STALLED_HEAD_REPORT_LIMIT: usize = 3;
+/// The most `stopLapses` may ask for: review requests one pass removes.
+const STOP_LAPSE_LIMIT: usize = 20;
+/// After the operator's login, what a stop that requested their review says.
+const REQUESTED_STOP: &str = "'s review is requested";
 pub const STALLED_HEAD_SUFFIX: &str = "; stalled-head: ";
 /// The ref fix runs are started at, as poll.cjs starts dispatch.yml.
 const DISPATCH_REF: &str = "main";
@@ -573,6 +577,26 @@ const LOWER_QUERY: &str = r#"query($owner: String!, $name: String!, $branch: Str
 
 /// Pull requests read from one branch; the bot opens one per branch.
 const LOWER_READS: u64 = 10;
+
+/// A pull request's newest review request events, which show who made the
+/// request a stop lapse would remove ([`Pass::stop_lapse`]).
+const STOP_REQUEST_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!, $events: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(last: $events, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) {
+        nodes {
+          __typename
+          ... on ReviewRequestedEvent { createdAt actor { login } requestedReviewer { ... on User { login } } }
+          ... on ReviewRequestRemovedEvent { actor { login } requestedReviewer { ... on User { login } } }
+        }
+      }
+    }
+  }
+}"#;
+
+/// Review request events read back for a stop lapse; one whose request is
+/// not among them does not lapse.
+const STOP_REQUEST_EVENTS: u64 = 20;
 
 /// The entries of a base branch's merge queue, in its order, and their files:
 /// what an approved pull request that changes the same files waits behind.
