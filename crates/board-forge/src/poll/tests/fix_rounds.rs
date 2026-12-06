@@ -1496,6 +1496,300 @@ fn supervisor_holds_keep_checked_empty_fix_reasons_as_evidence_only() {
     }
 }
 
+/// `runReports` (agent-board#1301), after cgwalters-forge/bootc-dev-actions#9:
+/// a fix round whose run reported that the failing check never ran was
+/// followed twelve hours later by another round on the same head.
+#[test]
+fn run_reports_stop_a_head_its_run_had_nothing_to_fix() {
+    use std::io::{Cursor, Write as _};
+
+    let caller = "cgwalters-forge/tracker";
+    let run = 79;
+    let listing = format!(
+        "repos/{caller}/actions/runs/{run}/artifacts?name={FIX_CHECKED_OUTPUTS}&per_page=2"
+    );
+    let never_ran = "Nothing to fix: the failing check never ran, as no runner has its labels.";
+    let noop = json!({"type":"noop","message":never_ran});
+    let missing = json!({"type":"missing_data","reason":"Needs a runner with these labels"});
+    // Whether the round is held with the run's reason quoted, and whether
+    // the report is read at all.
+    for (case, report, held, read) in [
+        ("a noop", noop.clone(), true, true),
+        // A stop, not triage: the run already said what it could not fix.
+        ("a noop with agentRecovery", noop.clone(), true, true),
+        // Left to the operator as the round would have been, not labelled.
+        ("a noop outside the fix bounds", noop.clone(), false, true),
+        ("off by default", noop.clone(), false, false),
+        ("a failed run", noop.clone(), false, false),
+        ("a private caller", noop.clone(), false, false),
+        ("a rerun", noop.clone(), false, false),
+        // Started after the run was read: the artifact may be the rerun's.
+        ("a rerun since the read", noop.clone(), false, true),
+        // Its empty result is the operator's: a plain stop, no round.
+        ("an operator's round", noop.clone(), false, false),
+        ("no report", Value::Null, false, true),
+        ("an unreadable archive", noop.clone(), false, true),
+        (
+            "not a noop",
+            json!({"type":"create_issue","body":never_ran}),
+            false,
+            true,
+        ),
+        ("missing data", missing.clone(), false, true),
+        ("missing data with stopReasons", missing.clone(), true, true),
+    ] {
+        let mut fake = github();
+        let run_data = json!({
+            "id":run,"repository":{"full_name":caller,"private":case == "a private caller"},
+            "event":DISPATCH_EVENT,"head_branch":DISPATCH_REF,
+            "path":".github/workflows/dispatch.yml","status":"completed",
+            "conclusion":if case == "a failed run" {"failure"} else {"success"},
+            "created_at":"2026-10-01T00:30:00Z",
+            "updated_at":"2026-10-01T01:00:00Z","run_attempt":if case == "a rerun" {2} else {1},
+        });
+        if case == "a rerun since the read" {
+            let mut rerun = run_data.clone();
+            rerun["status"] = "in_progress".into();
+            rerun["run_attempt"] = 2.into();
+            fake.read_answers.borrow_mut().insert(
+                format!("{API_ROOT}repos/{caller}/actions/runs/{run}"),
+                vec![run_data.clone(), rerun],
+            );
+        }
+        fake.page(
+            &format!("repos/{caller}/actions/runs/{run}"),
+            None,
+            None,
+            run_data,
+        );
+        if report.is_null() {
+            fake.page(
+                &listing,
+                None,
+                None,
+                json!({"total_count":0,"artifacts":[]}),
+            );
+        } else {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file("report.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            write!(
+                zip,
+                "{}",
+                json!({"ok":true,"errors":[],"items":[report],"patch":null})
+            )
+            .unwrap();
+            let archive = zip.finish().unwrap().into_inner();
+            fake.page(&listing, None, None, json!({"total_count":1,"artifacts":[{
+                "id":80,"name":FIX_CHECKED_OUTPUTS,"workflow_run":{"id":run},"expired":false,"size_in_bytes":archive.len()
+            }]}));
+            if case != "an unreadable archive" {
+                fake.downloads.insert(
+                    format!("{API_ROOT}repos/{caller}/actions/artifacts/80/zip"),
+                    archive,
+                );
+            }
+        }
+        let operator = case == "an operator's round";
+        let outside = case.ends_with("outside the fix bounds");
+        let fix_bounds = if outside {
+            FixBoundsSet::new(vec![
+                FixBounds::parse(
+                    "repos = [\"other/repo\"]\n[outputs]\npush_to_pull_request_branch = { branches = [\"dispatch/**\"] }\n",
+                )
+                .unwrap(),
+            ])
+        } else {
+            FixBoundsSet::default()
+        };
+        let (outcome, fake, dispatcher) = applied_policy_on(
+            fake,
+            PollPolicy {
+                run_reports: case != "off by default",
+                stop_reasons: case.ends_with("with stopReasons"),
+                agent_recovery: case.ends_with("with agentRecovery"),
+                fix_bounds,
+                ..PollPolicy::default()
+            },
+            json!({"contexts":{"ci":{"conclusion":"FAILURE"}}}),
+            // An earlier round's empty run counts toward the next.
+            json!({"rounds":1,"sha":HEAD,"at":"2026-10-01T00:00:00Z","run":run,"answering":operator}),
+            None,
+        );
+        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        assert_eq!(
+            fake.sent
+                .borrow()
+                .iter()
+                .any(|(url, _)| url.ends_with(&listing)),
+            read,
+            "{case}"
+        );
+        assert_eq!(
+            written(&dispatcher.writes),
+            if held || operator || outside {
+                vec![]
+            } else {
+                vec![format!(
+                    "POST repos/{caller}/actions/workflows/dispatch.yml/dispatches"
+                )]
+            },
+            "{case}: {:?}",
+            outcome.lines
+        );
+        assert_eq!(
+            outcome
+                .lines
+                .iter()
+                .any(|l| l.contains(&format!("skip: {LEFT_TO_OPERATOR}"))),
+            outside,
+            "{case}: {:?}",
+            outcome.lines
+        );
+        assert_eq!(
+            outcome
+                .lines
+                .iter()
+                .any(|l| l.contains("run report not read, so the round counts")),
+            case == "an unreadable archive",
+            "{case}: {:?}",
+            outcome.lines
+        );
+        let writes = fake.writes.borrow();
+        let stop = writes
+            .iter()
+            .filter_map(|(_, v)| v["body"].as_str())
+            .find(|body| body.contains("stopped following"));
+        assert_eq!(stop.is_some(), held || operator, "{case}: {writes:?}");
+        if let Some(body) = stop {
+            assert_eq!(
+                body.contains("reported nothing it could fix"),
+                held,
+                "{case}: {body}"
+            );
+            // The stop holds the head after its label comes off too.
+            assert_eq!(
+                find_marker(
+                    &[json!({"id": 6, "user": {"login": BOT}, "body": body})],
+                    BOT
+                )
+                .reported_run,
+                held.then_some(run),
+                "{case}: {body}"
+            );
+            assert_eq!(
+                body.contains("Removing the label alone leaves this head waiting"),
+                held,
+                "{case}: {body}"
+            );
+            assert_eq!(
+                body.contains("run reported (unverified): Nothing to fix")
+                    || body.contains("run reported (unverified): Needs a runner"),
+                held,
+                "{case}: {body}"
+            );
+        }
+    }
+}
+
+/// `runReports` (agent-board#1301): on cgwalters-forge/bootc-dev-actions#9
+/// the label came off a stop that quoted its run's report, and the poll
+/// started fix round 1 again on the same head, which found the same.
+#[test]
+fn run_reports_hold_a_released_head_its_run_reported_on() {
+    let operator = json!({"__typename": "User", "login": "cgwalters"});
+    // Whether a round is dispatched; a held head writes nothing.
+    for (case, dispatched) in [
+        ("released", false),
+        ("off", true),
+        ("an old marker", true),
+        ("a new head", true),
+        ("the operator's review", true),
+        ("a review before the stop", false),
+        ("a bot's review", false),
+        ("still labelled", false),
+        // `assignHolds`: the review request was removed instead.
+        ("a removed review request", false),
+    ] {
+        let mut fake = github();
+        let mut stop = json!({"rounds": 1, "sha": HEAD, "stopped": true, "reported_run": 79});
+        match case {
+            "an old marker" => stop["reported_run"] = Value::Null,
+            "a new head" => stop["sha"] = json!("old"),
+            _ => {}
+        }
+        let reviews = match case {
+            "the operator's review" => vec![later(review(
+                "COMMENTED",
+                operator.clone(),
+                HEAD,
+                "Looked.",
+            ))],
+            "a review before the stop" => {
+                vec![review("COMMENTED", operator.clone(), HEAD, "Looked.")]
+            }
+            "a bot's review" => vec![later(review(
+                "COMMENTED",
+                bot("cgwalters", 1),
+                HEAD,
+                "Looked.",
+            ))],
+            _ => vec![],
+        };
+        let mut change =
+            json!({"contexts": {"ci": {"conclusion": "FAILURE"}}, "reviews": {"nodes": reviews}});
+        if case == "still labelled" {
+            change["labels"] = json!({"nodes": [{"name": LABEL}]});
+        }
+        fake.pulls.insert(470, pull("pull-470", change));
+        // Between `review` and `later`.
+        fake.page(&format!("repos/{REPO}/issues/470/comments?per_page=100"), None, None,
+            json!([{"id": 5, "user": {"login": BOT}, "body": marker_body(&stop, "Stopped."), "created_at": "2026-10-12T01:15:00Z"}]));
+        let dispatcher = Fake::default();
+        dispatcher.answers.borrow_mut().insert(
+            DISPATCHES.into(),
+            vec![(200, json!({"workflow_run_id": 1234}))],
+        );
+        let mut cfg = config();
+        cfg.policy = PollPolicy {
+            run_reports: case != "off",
+            assign_holds: case == "a removed review request",
+            ..PollPolicy::default()
+        };
+        let outcome = run(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        assert_eq!(
+            !dispatcher.writes.borrow().is_empty(),
+            dispatched,
+            "{case}: {:?}",
+            outcome.lines
+        );
+        let waits = outcome
+            .lines
+            .iter()
+            .any(|l| l.contains("runs/79 reported nothing it could fix"));
+        assert_eq!(
+            waits,
+            !dispatched && case != "still labelled",
+            "{case}: {:?}",
+            outcome.lines
+        );
+        if !dispatched {
+            assert!(fake.writes.borrow().is_empty(), "{case}: {:?}", fake.writes);
+        }
+    }
+}
+
 #[test]
 fn assign_holds_keeps_a_supported_hold_on_exhausted_drafts() {
     let fake = github();

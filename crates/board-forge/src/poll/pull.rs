@@ -491,6 +491,31 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }
             _ => decision,
         };
+        // A run that said why it had nothing to fix is not followed by
+        // another round on the head it left (agent-board#1301).
+        // Best effort, as the stop's own evidence read: a report that cannot
+        // be read, such as a broken archive, keeps the round it would withhold.
+        let (mut reported, mut report_error) = (None, None);
+        if decision.action == "fix" {
+            match self.reported_empty_round(&marker, fix_run.as_ref(), head, &decision) {
+                Ok(Some((stop, message))) => {
+                    decision = Decision {
+                        queue: decision.queue.take(),
+                        ..stop
+                    };
+                    reported = Some(message);
+                }
+                Ok(None) => {}
+                Err(error) => report_error = Some(error),
+            }
+        }
+        // Nor is a round started again on that head when its stop comes off.
+        if let Some(why) = self.reported_head(&pull, (&marker, &comments), &decision) {
+            decision = Decision {
+                queue: decision.queue.take(),
+                ..step("wait", why)
+            };
+        }
         if decision.action == "ready" {
             // Without the option this draft goes to the operator, so what
             // readiness cannot read or confirm goes there too.
@@ -790,8 +815,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // Recovery can replace an exhausted fix with a fresh decision. Keep
         // its origin until the pass has planned and scoped that next step.
         let fix_exhausted = decision.fix_exhausted;
+        // A reported stop is a hold, as a missing-data one: triage would
+        // spend another run on what the run already said it could not fix.
         if self.config.policy.agent_recovery
             && !missing_data
+            && reported.is_none()
             && !queue_stop
             && is_harness(&pull, self.config)
             && !labelled(&pull)
@@ -831,10 +859,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // independently checks each dispatched kind against its own bounds.
         // A fork PR's hand-over asks the same of its upstream PR
         // ([`publication`]), and a push here is what it must come before.
-        let round = matches!(
-            decision.action,
-            "fix" | "continue" | "rebase" | "answer" | "triage" | "triage-grant" | RUN_RERUN
-        );
+        // A reported stop replaced a fix round, and is admitted as that round
+        // would have been: a head outside the bounds is left, not labelled.
+        let round = reported.is_some()
+            || matches!(
+                decision.action,
+                "fix" | "continue" | "rebase" | "answer" | "triage" | "triage-grant" | RUN_RERUN
+            );
         let scope = round.then(|| self.round_scope(repo, (owner, name, number), &pull));
         let scope_unread = matches!(scope, Some(RoundScope::Unread(_)));
         let mut left = scope.and_then(RoundScope::refusal);
@@ -955,7 +986,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // left the head unchanged quotes that run's reason, whoever directed
         // the round: an operator's too, which has no infrastructure cause.
         // A stop for another cause, such as a broken stack, keeps its own.
-        let quoted_stop = self.config.policy.stop_reasons
+        // With `runReports`, the stop it made quotes the reason it read.
+        let quoted_stop = (self.config.policy.stop_reasons || reported.is_some())
             && self.config.held_in(repo).is_none()
             && answer.is_empty()
             && retarget.is_none()
@@ -981,7 +1013,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && marker.sha.as_deref() == Some(head)
             && let (Some(id), Some(run)) = (marker.run, &fix_run)
         {
-            match self.empty_fix_reasons(&marker, id, run) {
+            let read = match reported {
+                Some(message) => Ok(Some(message)),
+                None => self.empty_fix_reasons(&marker, id, run),
+            };
+            match read {
                 Ok(message) => self.empty_fix_message = message,
                 Err(error) => evidence_error = Some(error),
             }
@@ -1367,6 +1403,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let mut done = done.map(|d| format!(" -> {d}")).unwrap_or_default();
         if let Some(error) = evidence_error.filter(|_| ran) {
             done.push_str(&format!("; run reason not added: {error:#}"));
+        }
+        if let Some(error) = report_error {
+            done.push_str(&format!(
+                "; run report not read, so the round counts: {error:#}"
+            ));
         }
         // Give a log consumer an exact head and run to investigate without
         // parsing stop prose. This neither reads evidence nor reserves work.

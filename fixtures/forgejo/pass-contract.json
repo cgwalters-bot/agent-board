@@ -308,6 +308,7 @@
     "pr.stopReasons": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub Actions runs and artifacts"},
     "pr.stopRepeatedEmpty": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub Actions fix runs"},
     "pr.landableFirst": {"verdict": "refused", "reason": "PR backpressure (stage 2) needs openPrCap, which supports GitHub only"},
+    "pr.runReports": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub Actions runs and artifacts"},
     "pr.reviewFailureReruns": {"verdict": "refused", "reason": "PR follow-up (stage 2) reruns GitHub Actions review runs"},
     "pr.baseFailures": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub's check rollup of the base branch"},
     "pr.stopLapses": {"verdict": "refused", "reason": "PR follow-up (stage 2) removes GitHub review requests"},

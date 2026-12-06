@@ -759,16 +759,6 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }),
             ..Marker::default()
         };
-        let release = if request_review {
-            format!(
-                "{}{REQUESTED_STOP}; submit a review or remove the request to have the poll start again on it, with fresh fix rounds.",
-                self.config.operator
-            )
-        } else {
-            format!(
-                "It is labelled `{LABEL}`; remove the label to have the poll start again on it, with fresh fix rounds."
-            )
-        };
         // Set only for the stop on the head a run left ([`Pass::empty_fix_reason`]).
         // A supervisor's excerpt fits on its single reason line after
         // `reason`, within the same bound as the executor's reader; a plain
@@ -782,6 +772,31 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             };
             fix_reason_excerpt(&message, bytes)
         });
+        // A supervisor's stop is released by the supervisor, as before.
+        if self.config.policy.run_reports && cause.is_none() && run_reason.is_some() {
+            stop.reported_run = marker.run;
+        }
+        let release = match (request_review, stop.reported_run.is_some()) {
+            (true, false) => format!(
+                "{}{REQUESTED_STOP}; submit a review or remove the request to have the poll start again on it, with fresh fix rounds.",
+                self.config.operator
+            ),
+            (false, false) => format!(
+                "It is labelled `{LABEL}`; remove the label to have the poll start again on it, with fresh fix rounds."
+            ),
+            (true, true) => format!(
+                "{}{REQUESTED_STOP}; submit a review on this head or push a new one to have the poll start again on it, with fresh fix rounds. Removing the request alone leaves this head waiting.",
+                self.config.operator
+            ),
+            (false, true) => format!(
+                "It is labelled `{LABEL}`. {}Submit a review on this head or push a new one, then remove the label, to have the poll start again on it, with fresh fix rounds. Removing the label alone leaves this head waiting.",
+                if self.config.policy.operator_answers {
+                    "Answer here, or: "
+                } else {
+                    ""
+                }
+            ),
+        };
         let mut text = match (cause, run_reason) {
             (Some(cause), Some(run_reason)) => supervisor_text(
                 cause,

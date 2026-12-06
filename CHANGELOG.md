@@ -29,6 +29,12 @@ Since the workspace started at 0.1.0 it has gained:
   of spending the rest of `fixRounds` there. The marker records the earlier
   run as `empty_before` (agent-board#1169).
 
+- With `pr.runReports`, a head that the poll's own fix round left unchanged,
+  whose run succeeded with a checked reason for pushing nothing, stops with that reason
+  quoted instead of taking the next counted fix round, and a stop quoting its
+  run's reason is not started again on that head when its label comes off
+  (agent-board#1301).
+
 - With `pr.baseFailures`, a pull request whose failed checks all fail as the
   same checks at the tip of its base branch waits, logging `pre-existing failure
   on base: CHECK (BASE RUN)`, instead of taking a fix round or a stop

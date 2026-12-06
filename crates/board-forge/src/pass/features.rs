@@ -198,6 +198,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
                     | "landableFirst"
                     | "fixRecommendations"
                     | "waitRunnerTimeouts"
+                    | "runReports"
             )
         {
             catalog.insert(format!("pr.{name}"), Bool);
@@ -254,6 +255,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "pr.fixRecommendations",
             "pr.landableFirst",
             "pr.recoverAutoMergeQueue",
+            "pr.runReports",
             "pr.stopRepeatedEmpty",
             "pr.waitRunnerTimeouts",
             "promote.retryTransport",
