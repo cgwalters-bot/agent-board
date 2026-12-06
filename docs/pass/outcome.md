@@ -26,6 +26,13 @@ command exits non-zero either way. A pass with no failed operation writes
 nothing, as its request and time bounds can cut it short at many points
 without failing it, so `success` is not yet something the pass can claim.
 
+With [`stopOnAuthenticationLoss`](credentials.md#stop-after-authentication-loss),
+a record gains `"degraded": "credential-authentication-lost"` when GitHub
+rejects a credential. This is a single reason for the pass, not one per
+request or client. The field is otherwise absent. `result` and `starts`
+keep their meanings: a pass with a report is `partial` and includes its
+confirmed starts; a pass that failed during setup is `failure`.
+
 It writes nothing to the forge, so it takes no request, write or dispatch
 budget. Publishing the file is for the caller. FILE must not exist when the
 pass starts, or the pass refuses to run, so a file left by an earlier pass is

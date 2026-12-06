@@ -631,6 +631,9 @@ pub struct Config {
     resolved_midstreams: Option<Vec<String>>,
     pub operator: String,
     pub bot: String,
+    /// Stop making authenticated GitHub requests with a rejected credential.
+    #[serde(default)]
+    pub stop_on_authentication_loss: bool,
     pub dispatch_repo: String,
     pub dispatch_workflow: String,
     /// None: the caller repository's default branch.
@@ -3597,26 +3600,7 @@ impl Bounds {
             ));
             return;
         }
-        let mut receipts = std::mem::take(&mut report.stalled_heads);
-        let (mut original, mut kept) = (0, 0);
-        report.lines.retain(|line| {
-            let receipt = receipts.remove(&original);
-            original += 1;
-            if line.contains(NOT_SENT) {
-                return false;
-            }
-            if let Some(receipt) = receipt {
-                report.stalled_heads.insert(kept, receipt);
-            }
-            kept += 1;
-            true
-        });
-        let before = report.failed_operations.len();
-        report
-            .failed_operations
-            .retain(|line| !line.contains(NOT_SENT));
-        let dropped = before - report.failed_operations.len();
-        report.failures = report.failures.saturating_sub(dropped);
+        report.remove_operation_failures(NOT_SENT);
         if self.rate_limit_deferred.get() {
             return; // Status already logs the refusal and what waits.
         }
@@ -4185,11 +4169,16 @@ fn is_mutation(query: &str) -> bool {
 }
 
 impl<C: Rest> Rest for Budget<'_, C> {
+    fn check_request_admission(&self) -> Result<()> {
+        self.inner.check_request_admission()
+    }
+
     fn token_expiration(&self) -> Option<OffsetDateTime> {
         self.inner.token_expiration()
     }
 
     fn get_fresh(&self, url: &str) -> Result<RestResponse> {
+        self.check_request_admission()?;
         let class = endpoint_class(url);
         self.spend(false, &class)?;
         self.root_read(&class, url, false, false);
@@ -4218,6 +4207,7 @@ impl<C: Rest> Rest for Budget<'_, C> {
     }
 
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
+        self.check_request_admission()?;
         let class = endpoint_class(url);
         if validator.is_none()
             && let Some(KeptRead::Rest(response)) = self.publication_read(url)
@@ -4355,6 +4345,7 @@ impl<C: Rest> Rest for Budget<'_, C> {
     }
 
     fn get_live(&self, url: &str) -> Result<RestResponse> {
+        self.check_request_admission()?;
         let class = endpoint_class(url);
         self.spend(false, &class)?;
         self.root_read(&class, url, false, false);
@@ -4376,6 +4367,7 @@ impl<C: Rest> Rest for Budget<'_, C> {
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.check_request_admission()?;
         let class = endpoint_class(url);
         self.spend(method != "GET", &class)?;
         if method == "GET" {
@@ -4396,14 +4388,18 @@ impl<C: Rest> Rest for Budget<'_, C> {
             .as_ref()
             .map(|w| (w.method, w.url.as_str(), &w.body))
             .unwrap_or((method, url, body));
+        let response = self.observe(self.inner.send(method, url, body));
         if method == "POST"
             && url.ends_with("/dispatches")
             && let Some(pool) = body["inputs"]["pool"].as_str()
+            && !response
+                .as_ref()
+                .is_err_and(|error| error.is::<Degradation>())
         {
             // Count attempts too: a lost response may still have started a run.
             self.preview_pool_start(pool);
         }
-        let mut response = self.observe(self.inner.send(method, url, body))?;
+        let mut response = response?;
         if let Some(write) = &prepared
             && let Some(store) = self.bounds.living.borrow_mut().as_mut()
         {
@@ -4465,6 +4461,7 @@ impl<C: Rest> Rest for Budget<'_, C> {
     }
 
     fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        self.check_request_admission()?;
         self.spend(false, DOWNLOAD_CLASS)?;
         self.observe(self.inner.download(url, limit))
     }
@@ -4612,6 +4609,7 @@ impl<C: Rest + Transport> Budget<'_, C> {
         repo: &str,
         number: u64,
     ) -> Result<(Value, bool)> {
+        self.check_request_admission()?;
         let (owner, name) = repo.split_once('/').context("repository has no owner")?;
         let vars = json!({"owner": owner, "name": name, "number": number});
         let Some(at) = cache::item_path(repo, number).filter(|_| self.can_reuse_items()) else {
@@ -4650,6 +4648,7 @@ impl<C: Rest + Transport> Budget<'_, C> {
         operation: &str,
         aliases: usize,
     ) -> Result<Value> {
+        self.check_request_admission()?;
         let mutation = is_mutation(query);
         let key = graphql_key(query, &variables).to_string();
         if !mutation && let Some(KeptRead::GraphQl(data)) = self.publication_read(&key) {
@@ -4680,8 +4679,9 @@ impl<C: Rest + Transport> Budget<'_, C> {
 }
 
 /// The whole-board read of stage 5, the pass's one async read.
-impl<C: crate::github::GraphQl> crate::github::GraphQl for Budget<'_, C> {
+impl<C: Rest + crate::github::GraphQl> crate::github::GraphQl for Budget<'_, C> {
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        self.check_request_admission()?;
         let mutation = is_mutation(query);
         let operation = graphql_operation(query);
         self.spend_graphql(mutation, query, &operation)?;
@@ -4865,6 +4865,7 @@ pub struct Report {
     /// 4 walked its candidates; none keeps the last pass's.
     pub carried_holds: Option<BTreeMap<String, lean::Carried>>,
     pub failures: usize,
+    pub degradation: Option<Degradation>,
     /// Each counted operation failure, including its reason.
     pub failed_operations: Vec<String>,
     /// The transports' sends during the pass, retries included
@@ -4884,6 +4885,31 @@ pub struct Report {
 }
 
 impl Report {
+    /// Collapse repeated transport diagnostics without losing other decisions
+    /// or the receipt indices attached to them.
+    fn remove_operation_failures(&mut self, message: &str) {
+        let mut receipts = std::mem::take(&mut self.stalled_heads);
+        let (mut original, mut kept) = (0, 0);
+        self.lines.retain(|line| {
+            let receipt = receipts.remove(&original);
+            original += 1;
+            if line.contains(message) {
+                return false;
+            }
+            if let Some(receipt) = receipt {
+                self.stalled_heads.insert(kept, receipt);
+            }
+            kept += 1;
+            true
+        });
+        let before = self.failed_operations.len();
+        self.failed_operations
+            .retain(|line| !line.contains(message));
+        self.failures = self
+            .failures
+            .saturating_sub(before - self.failed_operations.len());
+    }
+
     fn prepend_lines(&mut self, mut prefix: Vec<String>) {
         let offset = prefix.len();
         if offset != 0 {
@@ -5129,14 +5155,50 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if config.pool_headroom {
         *bounds.routing.borrow_mut() = Some(routing::Routing::default());
     }
-    run_within(
-        client,
-        dispatcher,
+    // The pass has at most two GitHub credentials. Different transport
+    // instances configured with the same token share the stop, too.
+    let (primary_lost, dispatch_lost) = (Cell::new(false), Cell::new(false));
+    let same_client = std::ptr::eq(client, dispatcher);
+    let enabled = config.stop_on_authentication_loss;
+    let same_credential = same_client
+        || enabled
+            && client
+                .cache_context()
+                .is_some_and(|id| dispatcher.cache_context() == Some(id));
+    let client = authentication::Guarded {
+        inner: client,
+        lost: enabled.then_some(&primary_lost),
+    };
+    let dispatcher = authentication::Guarded {
+        inner: dispatcher,
+        lost: enabled.then_some(if same_credential {
+            &primary_lost
+        } else {
+            &dispatch_lost
+        }),
+    };
+    let ran = run_within(
+        &client,
+        if same_client { &client } else { &dispatcher },
         config,
         (state, mode, limits, now),
         &bounds,
     )
-    .await
+    .await;
+    if !primary_lost.get() && !dispatch_lost.get() {
+        return ran;
+    }
+    let cause = Degradation::CredentialAuthenticationLost;
+    match ran {
+        Ok(mut report) => {
+            report.remove_operation_failures(Degradation::MESSAGE);
+            report.degradation = Some(cause);
+            report.failure(cause.to_string());
+            Ok(report)
+        }
+        Err(error) if !error.is::<Degradation>() => Err(error.context(cause)),
+        Err(error) => Err(error),
+    }
 }
 
 /// The scope of held decisions, which may change even when remote facts do not.
@@ -5150,7 +5212,7 @@ fn hold_scope(config: &Config, response_scope: &str) -> String {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             macro_rules! legacy_fields {
                 ($($field:ident),+ $(,)?) => {{
-                    let Config { $($field,)+ operator_intake_first } = self.0;
+                    let Config { $($field,)+ operator_intake_first, stop_on_authentication_loss: _ } = self.0;
                     let mut fields = f.debug_struct("Config");
                     $(fields.field(stringify!($field), $field);)+
                     if *operator_intake_first {
@@ -9174,6 +9236,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         rule: impl Fn(&Facts, &BTreeMap<String, String>, &[&str]) -> Option<Hold>,
     ) -> Result<Option<Step>> {
         // From here on its reads are the start's, and may spend the reserve.
+        self.dispatcher.check_request_admission()?;
         self.client.bounds.starting.set(true);
         let (listed, mut busy) = self.runs(target)?;
         let mut current = slots.clone();
@@ -10010,8 +10073,16 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             ..self.lease_dispatch(dest, &pool)
         };
         self.dispatcher.start_kind("run rerun");
-        self.client.preview_pool_start(&pool);
-        let step = match dispatcher.send("POST", &path, &json!({})) {
+        let answer = dispatcher.send("POST", &path, &json!({}));
+        // Match dispatch accounting: a lost answer may have started work,
+        // but a stopped or rejected credential did not start anything.
+        if !answer
+            .as_ref()
+            .is_err_and(|error| error.is::<Degradation>())
+        {
+            self.client.preview_pool_start(&pool);
+        }
+        let step = match answer {
             Ok((status, _)) if (200..300).contains(&status) => Step::Started(line, holds),
             // Refused, so nothing runs: the issue waits as it would have.
             Ok((status, body)) => {
@@ -10019,7 +10090,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 let why = format!("{ended}; its rerun was refused: HTTP {status}: {message}");
                 Step::Hold(Hold::new(HoldKind::Other, why))
             }
-            Err(error) if error.is::<plan::Refused>() => {
+            Err(error) if error.is::<plan::Refused>() || error.is::<Degradation>() => {
                 Step::Hold(Hold::new(HoldKind::Other, error.to_string()))
             }
             Err(error) => Step::failed(&line, holds, error),
@@ -12292,7 +12363,9 @@ impl crate::github::GraphQl for Replay {
 }
 
 mod active;
+mod authentication;
 pub mod authored;
+pub use authentication::Degradation;
 mod blockers;
 pub(crate) mod changed;
 pub mod ci_repair;

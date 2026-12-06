@@ -152,6 +152,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         let apply = self.apply.as_ref().context("not applying")?;
         let (dispatcher, workflow) = (apply.dispatcher, apply.workflow.clone());
+        dispatcher.check_request_admission()?;
         let raising = raise.is_some() && checkpoint.as_ref().is_some_and(|at| at.reason == "cap");
         let raised = carried.raised || raising;
         let number = pull["number"]

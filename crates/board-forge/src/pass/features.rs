@@ -242,6 +242,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         for name in [
             "holds.memoEpicActivity",
             "operatorIntakeFirst",
+            "stopOnAuthenticationLoss",
             "pr.baseFailures",
             "pr.recoverAutoMergeQueue",
             "promote.retryTransport",

@@ -691,7 +691,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                             mode,
                             run_attempt(),
                             (now, time::OffsetDateTime::now_utc()),
-                            ran.as_ref().ok(),
+                            ran.as_ref(),
                         )?;
                         Some((out, document))
                     });
