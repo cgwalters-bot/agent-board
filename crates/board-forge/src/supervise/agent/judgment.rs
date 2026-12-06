@@ -739,10 +739,11 @@ impl Checked {
             }
             return Ok(());
         }
-        let this = &*self;
-        if let Self::Dispatch(r) = this {
-            return super::preflight(api, p, r);
+        if let Self::Dispatch(r) = self {
+            r.labels = super::preflight(api, p, r)?;
+            return Ok(());
         }
+        let this = &*self;
         if let Some((repo, item)) = this.issue() {
             let issue = api.get(&format!("/repos/{repo}/issues/{item}"))?;
             ensure!(issue["labels"].is_array(), "Missing target labels");

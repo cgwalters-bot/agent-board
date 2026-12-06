@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod handback;
 pub(super) mod judgment;
+mod pass_rules;
 
 use handback::{HandBack, Ledger};
 
@@ -315,14 +316,23 @@ pub struct Request {
     pub kind: String,
     pub pool: String,
     pub reason: String,
+    /// The issue's labels, as preflight read them.
+    pub labels: Vec<String>,
+    /// With `agent.dispatchPassRules`, why it runs on its pool: `requested`,
+    /// or `mix` where the pass's mix sampled it.
+    pub chosen: Option<&'static str>,
 }
 
 impl Request {
     /// The log line names the request by its checked fields only.
     fn describe(&self) -> String {
+        let pool = match self.chosen {
+            Some(why) => format!("{} ({why})", self.pool),
+            None => self.pool.clone(),
+        };
         format!(
-            "`dispatch` {} #{} ({}, {}, {})",
-            self.repository, self.item, self.kind, self.pool, self.reason
+            "`dispatch` {} #{} ({}, {pool}, {})",
+            self.repository, self.item, self.kind, self.reason
         )
     }
 
@@ -444,6 +454,8 @@ pub fn validate_batch(source: &str, policy: &Policy) -> Result<Vec<Request>> {
                 kind: kind.into(),
                 pool: pool.into(),
                 reason: reason.into(),
+                labels: vec![],
+                chosen: None,
             })
         })
         .collect()
@@ -668,8 +680,8 @@ fn conversation(api: &dyn Api, repo: &str, number: u64, writers: bool) -> Result
 
 /// Reads only. The schema says what a request names; this says it is an
 /// issue the scheduler would act on, holding no supervisor note, with no run
-/// on it in flight.
-fn preflight(api: &dyn Api, policy: &Policy, r: &Request) -> Result<()> {
+/// on it in flight. Returns the issue's labels.
+fn preflight(api: &dyn Api, policy: &Policy, r: &Request) -> Result<Vec<String>> {
     let issue = api.get(&format!("/repos/{}/issues/{}", r.repository, r.item))?;
     ensure!(issue["labels"].is_array(), "Missing issue labels");
     ensure!(
@@ -724,7 +736,10 @@ fn preflight(api: &dyn Api, policy: &Policy, r: &Request) -> Result<()> {
         !in_flight(api, policy, &r.repository, r.item)?,
         "The issue has a run in flight"
     );
-    Ok(())
+    let labels = issue["labels"].as_array().into_iter().flatten();
+    Ok(labels
+        .filter_map(|l| l["name"].as_str().map(str::to_owned))
+        .collect())
 }
 
 const RECOVERY_CLAIM: &str = "<!-- agent-board-pass-recovery-requested -->";
@@ -927,6 +942,9 @@ fn prepare(
     for r in &mut requests {
         r.preflight(api, policy, ctx.now)?;
     }
+    if policy.agent.dispatch_pass_rules {
+        pass_rules(api, policy, ctx.now, &mut requests, dropped);
+    }
     if let Some(until) = ledger.as_ref().and_then(|l| l.blocked_until) {
         bail!(
             "A supervisor run since the ledger's left none, so writes wait until {}",
@@ -973,6 +991,41 @@ fn prepare(
         .filter(|id| *id > 0)
         .context("The dispatches could not be recorded")?;
     Ok((requests, Some(id)))
+}
+
+/// Drops each dispatch the pass's rules refuse, naming why, as the daily cap
+/// drops those past it; picks the others' pools.
+fn pass_rules(
+    api: &dyn Api,
+    policy: &Policy,
+    now: i64,
+    requests: &mut Vec<judgment::Checked>,
+    dropped: &mut Vec<String>,
+) {
+    if !requests
+        .iter()
+        .any(|r| matches!(r, judgment::Checked::Dispatch(_)))
+    {
+        return;
+    }
+    let rules = pass_rules::read(api, policy, now).map_err(|error| {
+        // The config's error may name its path: it stays out of the log.
+        eprintln!("supervise: the pass's config could not be read: {error:#}");
+        pass_rules::UNVERIFIED.to_owned()
+    });
+    requests.retain_mut(|r| {
+        let judgment::Checked::Dispatch(d) = r else {
+            return true;
+        };
+        let admitted = rules.as_ref().map_err(Clone::clone);
+        match admitted.and_then(|rules| rules.admit(d, policy)) {
+            Ok(()) => true,
+            Err(why) => {
+                dropped.push(format!("- dropped {}: {why}", d.describe()));
+                false
+            }
+        }
+    });
 }
 
 /// One pass of the executor. Writes nothing unless the whole batch and

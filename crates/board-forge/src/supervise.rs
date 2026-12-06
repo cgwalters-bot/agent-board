@@ -319,6 +319,10 @@ pub struct AgentSettings {
     /// `budget.harnessRepositories` a status update's spend split reads
     /// ([`crate::budget::split`]); absent, the update has no split.
     pub pass_config: Option<String>,
+    /// `dispatchPassRules`: whether the executor holds its dispatches to the
+    /// pass's pool rules and the holds it publishes, as the pass holds its
+    /// own (docs/supervisor-requests.md); needs `passConfig`.
+    pub dispatch_pass_rules: bool,
     /// `releaseList`: the items whose `needs-human` hold `release_listed`
     /// may take off, each with its reason ([`agent::judgment::Release`]).
     pub release_list: Vec<agent::judgment::Release>,
@@ -354,6 +358,7 @@ pub const AGENT_OPTIONS: &[&str] = &[
     "profile",
     "skipUnchangedFailures",
     "passConfig",
+    "dispatchPassRules",
     "bugEpic",
     "passFailureRepository",
     "releaseList",
@@ -595,6 +600,10 @@ impl Settings {
             })
             .transpose()?;
         let agent = agent_settings(known(SUPERVISOR_OPTIONS, supervisor, "agent")?)?;
+        ensure!(
+            (agent.as_ref()).is_none_or(|a| !a.dispatch_pass_rules || a.pass_config.is_some()),
+            "{what}: agent.dispatchPassRules needs agent.passConfig"
+        );
         let restart_pass = restart::RestartPass::from_json(known(
             SUPERVISOR_OPTIONS,
             supervisor,
@@ -767,6 +776,10 @@ fn agent_settings(value: Option<&Value>) -> Result<Option<AgentSettings>> {
                     .context("supervisor agent.passConfig: a file path")
             })
             .transpose()?,
+        dispatch_pass_rules: get("dispatchPassRules")?
+            .map(|v| v.as_bool().context("supervisor agent.dispatchPassRules"))
+            .transpose()?
+            .unwrap_or(false),
         release_list: agent::judgment::release_list(get("releaseList")?)?,
     }))
 }
@@ -1270,6 +1283,7 @@ pub(crate) mod tests {
                 "tracker",
                 "project",
                 "passConfig",
+                "dispatchPassRules",
                 "bugEpic",
                 "passFailureRepository",
                 "releaseList",
@@ -1355,6 +1369,9 @@ pub(crate) mod tests {
             ("skipUnchangedFailures", json!("true")),
             ("passConfig", json!("")),
             ("passConfig", json!(1)),
+            ("dispatchPassRules", json!("true")),
+            // Without passConfig.
+            ("dispatchPassRules", json!(true)),
         ] {
             let mut cfg = supervisor();
             cfg["agent"][key] = value.clone();

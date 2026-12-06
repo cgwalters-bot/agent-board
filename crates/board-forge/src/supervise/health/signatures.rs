@@ -3,6 +3,23 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 const DAY: i64 = 24 * HOUR_MS;
+
+/// The pass's holds snapshot that starts in `first`, among the bot's comment
+/// `bodies` it may be compressed across (agent-board#774): complete, and
+/// published in the day before `now`.
+pub(crate) fn verified_holds(first: &str, bodies: &[&str], now: i64) -> Result<Value> {
+    use crate::pass::holds::{HOLDS_SCHEMA, published_among};
+    let snap = published_among(first, bodies).context("holds JSON")?;
+    let at = millis(&snap["at"]).context("holds time")?;
+    ensure!(
+        snap["schema"] == HOLDS_SCHEMA
+            && snap["truncated"].as_u64() == Some(0)
+            && at <= now
+            && at >= now - DAY,
+        "incomplete or stale holds"
+    );
+    Ok(snap)
+}
 const TEXT_LIMIT: usize = 240;
 const EXAMPLES: usize = 3;
 const REPORT_BYTES: usize = 4 * 1024;
@@ -309,7 +326,7 @@ impl Collector<'_> {
     }
 
     fn holds_snapshot(&self) -> Result<(Value, String)> {
-        use crate::pass::holds::{HOLDS_MARKER, HOLDS_SCHEMA, published_among};
+        use crate::pass::holds::HOLDS_MARKER;
         let usage = self.s.usage.as_ref().context("no holds location")?;
         let comments = self.comments(&usage.issue.repository, usage.issue.issue)?;
         let own = own_comments(&comments, &usage.bot);
@@ -324,15 +341,7 @@ impl Collector<'_> {
         // A long snapshot is compressed across the bot's comments (agent-board#774).
         let bodies: Vec<&str> = own.iter().filter_map(|c| c["body"].as_str()).collect();
         let first = comment["body"].as_str().context("holds body")?;
-        let snap = published_among(first, &bodies).context("holds JSON")?;
-        let at = millis(&snap["at"]).context("holds time")?;
-        ensure!(
-            snap["schema"] == HOLDS_SCHEMA
-                && snap["truncated"].as_u64() == Some(0)
-                && at <= self.now
-                && at >= self.now - DAY,
-            "incomplete or stale holds"
-        );
+        let snap = verified_holds(first, &bodies, self.now)?;
         Ok((
             snap,
             comment["url"].as_str().context("holds URL")?.to_owned(),

@@ -87,6 +87,33 @@ pub(super) fn planning(
     )
 }
 
+/// The pool of a dispatch the supervisor's executor admitted on a pool
+/// other than a mix variant, and whether the mix sampled it, by the pass's
+/// rules (agent-board#1170). A pool the pass paces takes no run without
+/// room under its pace. The draw is the pass's, from the item's labels and
+/// Priority.
+pub(crate) fn supervised(
+    config: &Config,
+    snapshot: Option<&Value>,
+    (priority, labels): (Option<&str>, &[String]),
+    requested: &str,
+    now: OffsetDateTime,
+) -> std::result::Result<(String, bool), String> {
+    if let Some(settings) = config.pool(requested) {
+        room(snapshot, requested, settings, now).map_err(|why| format!("held: pace: {why}"))?;
+    }
+    let pool = select_with(
+        config,
+        snapshot,
+        (priority, Some(labels), false),
+        requested.to_owned(),
+        now,
+        crate::pool_choice::index,
+    );
+    let sampled = pool != requested;
+    Ok((pool, sampled))
+}
+
 // One draw over disjoint intervals: an unavailable variant's share falls
 // back, rather than increasing another variant's share. No retry loop.
 fn select_with(
