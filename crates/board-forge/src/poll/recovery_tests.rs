@@ -455,8 +455,72 @@ fn open_pr_cap_skips_parked_older_work() {
         let mut pass = Pass::new(&fake, &fake, &cfg, now());
         let mut p = pull("pull-470", json!({"files":{"nodes":[{"path":"src/a.rs"}],"pageInfo":{"hasNextPage":false}}}));
         p["number"] = 471.into();
-        assert_eq!(pass.pressure_ahead(REPO, &p).unwrap(), held.then_some(470), "{name}");
+        let ahead = pass.pressure_ahead(REPO, &p).unwrap();
+        assert_eq!(ahead.map(|(older, _)| older), held.then_some(470), "{name}");
         assert_eq!(fake.sent.borrow().len(), reads, "{name}: {:?}", fake.sent.borrow());
+    }
+}
+
+#[test]
+fn landable_first_table() {
+    let operator = config().operator;
+    let rounds = |n: u64| Some(json!({"rounds": n}));
+    let stopped = Some(json!({"rounds": 1, "stopped": true}));
+    let approved = |p: &Value| json!({"nodes": [review("APPROVED", user(&operator), text(p, "/headRefOid"), "")], "pageInfo": {"hasPreviousPage": false}});
+    let changes = |p: &Value| json!({"nodes": [review("CHANGES_REQUESTED", job(), text(p, "/headRefOid"), "")], "pageInfo": {"hasPreviousPage": false}});
+    let none = |_: &Value| json!({"nodes": [], "pageInfo": {"hasPreviousPage": false}});
+    let vetoed = |p: &Value| json!({"nodes": [review("CHANGES_REQUESTED", user(&operator), text(p, "/headRefOid"), ""), later(review("APPROVED", job(), text(p, "/headRefOid"), ""))], "pageInfo": {"hasPreviousPage": false}});
+    let shared = &["src/a.rs"][..];
+    let registry = &["CHANGELOG.md", "docs/pass/configuration.md"][..];
+    let own = &["src/a.rs", "CHANGELOG.md", "docs/pass/configuration.md"][..];
+    type Older<'a> = (u64, &'a [&'a str], Value, Option<Value>, &'a dyn Fn(&Value) -> Value);
+    #[allow(clippy::type_complexity)]
+    let cases: [(&str, bool, Vec<Older>, Option<(u64, &str)>); 12] = [
+        ("off: a PR in fix rounds holds", false, vec![(470, shared, json!({}), rounds(3), &none)], Some((470, "open-pr-cap: land cgwalters-forge/agentic-job#470 first; overlapping paths"))),
+        ("off: registry files overlap", false, vec![(470, registry, json!({}), None, &none)], Some((470, "open-pr-cap: land cgwalters-forge/agentic-job#470 first; overlapping paths"))),
+        ("approved", true, vec![(470, shared, json!({}), rounds(5), &approved)], Some((470, "open-pr-cap: land cgwalters-forge/agentic-job#470 first (approved); overlapping paths"))),
+        ("no round yet", true, vec![(470, shared, json!({}), None, &none)], Some((470, "open-pr-cap: land cgwalters-forge/agentic-job#470 first (at most one fix round in); overlapping paths"))),
+        ("one round", true, vec![(470, shared, json!({}), rounds(1), &changes)], Some((470, "open-pr-cap: land cgwalters-forge/agentic-job#470 first (at most one fix round in); overlapping paths"))),
+        ("fix rounds", true, vec![(470, shared, json!({}), rounds(2), &changes)], None),
+        ("the operator's changes outweigh the job's approval", true, vec![(470, shared, json!({}), rounds(2), &vetoed)], None),
+        ("conflicting", true, vec![(470, shared, json!({"mergeable": "CONFLICTING"}), None, &approved)], None),
+        ("draft", true, vec![(470, shared, json!({"isDraft": true}), None, &approved)], None),
+        ("stopped", true, vec![(470, shared, json!({}), stopped, &none)], None),
+        ("registry files only", true, vec![(470, registry, json!({}), None, &approved)], None),
+        ("cluster prefers the approved one", true, vec![
+            (466, shared, json!({}), rounds(7), &changes),
+            (467, &["src/b.rs"], json!({}), None, &approved),
+            (468, shared, json!({}), None, &none),
+            (469, shared, json!({"mergeable": "CONFLICTING"}), None, &approved),
+            (470, shared, json!({}), rounds(4), &approved),
+        ], Some((470, "open-pr-cap: land cgwalters-forge/agentic-job#470 first (approved); overlapping paths; passed over #466 (7 fix rounds), #469 (conflicts with its base)"))),
+    ];
+    for (name, landable_first, olders, expected) in cases {
+        let mut fake = github();
+        let mut listing: Vec<Value> = olders.iter().map(|(n, ..)| json!({"number": n, "user": {"login": BOT}})).collect();
+        listing.push(json!({"number": 471, "user": {"login": BOT}}));
+        fake.page(&format!("repos/{REPO}/pulls?state=open&per_page=100"), None, None, json!(listing));
+        for (number, files, change, marker, reviews) in &olders {
+            let files: Vec<Value> = files.iter().map(|f| json!({"filename": f})).collect();
+            fake.page(&format!("repos/{REPO}/pulls/{number}/files?per_page=100"), None, None, json!(files));
+            let mut p = pull("pull-470", change.clone());
+            p["number"] = (*number).into();
+            p["reviews"] = reviews(&p);
+            // Its comments come from the REST list, where a marker is.
+            p["comments"] = json!({"nodes": [], "pageInfo": {"hasPreviousPage": true}});
+            fake.pulls.insert(*number, p);
+            let comments = marker.as_ref().map_or(json!([]), |m| json!([{"id": number, "user": {"login": BOT}, "body": marker_body(m, "Fix round")}]));
+            fake.page(&format!("repos/{REPO}/issues/{number}/comments?per_page=100"), None, None, comments);
+        }
+        let mut cfg = config();
+        cfg.policy.open_pr_cap = Some(2);
+        cfg.policy.landable_first = landable_first;
+        let mut pass = Pass::new(&fake, &fake, &cfg, now());
+        let paths: Vec<Value> = own.iter().map(|path| json!({"path": path})).collect();
+        let mut p = pull("pull-470", json!({"files": {"nodes": paths, "pageInfo": {"hasNextPage": false}}}));
+        p["number"] = 471.into();
+        let ahead = pass.pressure_ahead(REPO, &p).unwrap();
+        assert_eq!(ahead.as_ref().map(|(n, why)| (*n, why.as_str())), expected, "{name}");
     }
 }
 

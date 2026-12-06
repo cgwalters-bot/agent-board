@@ -1164,6 +1164,30 @@ pub(super) struct Pressure {
     pub(super) open: BTreeMap<String, Vec<Value>>,
     pub(super) files: BTreeMap<(String, u64), Option<BTreeSet<String>>>,
     pub(super) stopped: BTreeMap<(String, u64), bool>,
+    pub(super) landing: BTreeMap<(String, u64), Landing>,
+}
+
+/// With `pr.landableFirst`, how close an older bot PR is to landing.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Landing {
+    Approved,
+    /// Not approved, after at most one fix round: the next can approve it.
+    OneRound,
+    /// Its read failed: it still holds, as it would without the option.
+    Unread,
+    /// It cannot land soon, and why.
+    Not(String),
+}
+
+impl Landing {
+    pub(super) fn why(&self) -> &str {
+        match self {
+            Self::Approved => "approved",
+            Self::OneRound => "at most one fix round in",
+            Self::Unread => "unread",
+            Self::Not(why) => why,
+        }
+    }
 }
 
 /// A pull request's head branch: its lowercased repository and ref.
