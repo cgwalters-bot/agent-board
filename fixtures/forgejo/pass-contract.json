@@ -304,6 +304,7 @@
     "pr.directionFirst": {"verdict": "refused", "reason": "PR follow-up (stage 2) orders GitHub's operator-direction search"},
     "pr.operatorReviewFixes": {"verdict": "refused", "reason": "PR follow-up (stage 2) routes GitHub operator reviews to fix rounds"},
     "pr.stopReasons": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub Actions runs and artifacts"},
+    "pr.stopRepeatedEmpty": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub Actions fix runs"},
     "pr.reviewFailureReruns": {"verdict": "refused", "reason": "PR follow-up (stage 2) reruns GitHub Actions review runs"},
     "pr.baseFailures": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub's check rollup of the base branch"},
     "pr.supervisorHolds": {"verdict": "refused", "reason": "PR infrastructure holds (stage 2) use the GitHub supervisor executor"},

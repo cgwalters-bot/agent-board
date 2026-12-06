@@ -135,6 +135,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stalledHeadReports",
     "holdRecurringBlockers",
     "waitPriorFix",
+    "stopRepeatedEmpty",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -326,6 +327,12 @@ pub struct PollPolicy {
     /// be running, so a second round's run does not push the same branch.
     /// Off by default.
     pub wait_prior_fix: bool,
+    /// `stopRepeatedEmpty` (agent-board#1169): a second fix round the poll
+    /// started on the same head that also pushed nothing ends the rounds
+    /// there, as a spent budget does, instead of starting another, so
+    /// rounds are not spent repeating a run with nothing to do. Off by
+    /// default.
+    pub stop_repeated_empty: bool,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -833,6 +840,8 @@ pub struct PrOptions {
     pub hold_recurring_blockers: bool,
     #[serde(default)]
     pub wait_prior_fix: bool,
+    #[serde(default)]
+    pub stop_repeated_empty: bool,
 }
 
 // holds/v1 hashes the pass config's Debug representation. Preserve the
@@ -881,6 +890,9 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.base_failures {
             options.field("base_failures", &true);
+        }
+        if self.stop_repeated_empty {
+            options.field("stop_repeated_empty", &true);
         }
         options.finish()
     }
@@ -1086,6 +1098,7 @@ impl PrOptions {
             stalled_head_reports,
             hold_recurring_blockers,
             wait_prior_fix,
+            stop_repeated_empty,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1124,6 +1137,7 @@ impl PrOptions {
         policy.stalled_head_reports = stalled_head_reports;
         policy.hold_recurring_blockers = hold_recurring_blockers;
         policy.wait_prior_fix = wait_prior_fix;
+        policy.stop_repeated_empty = stop_repeated_empty;
     }
 }
 
@@ -1294,6 +1308,7 @@ impl PollPolicy {
             stalled_head_reports: 0,
             hold_recurring_blockers: false,
             wait_prior_fix: false,
+            stop_repeated_empty: false,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,

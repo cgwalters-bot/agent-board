@@ -20,7 +20,8 @@ pub struct Decision {
     /// whose reason [`PollPolicy::stop_reasons`] quotes. A step that replaces
     /// the stop, such as a broken stack's, does not carry it.
     pub empty_run: bool,
-    /// This decision came from exhausting the ordinary fix-round budget.
+    /// This decision came from exhausting the ordinary fix-round budget, or
+    /// from [`PollPolicy::stop_repeated_empty`] ending it early.
     pub fix_limit: bool,
     /// Exhaustion of a review fix, not of a rebase, continuation or queue retry.
     pub(super) fix_exhausted: bool,
@@ -427,6 +428,24 @@ pub(super) fn next_round(
         || round > rounds
     {
         return decision;
+    }
+    // With `stopRepeatedEmpty`, a second empty round on one head ends the
+    // rounds as a spent budget does, so that the stalled-head receipt and
+    // recovery triage take it (agent-board#1169).
+    if let Some(before) = marker
+        .empty_before
+        .filter(|_| config.policy.stop_repeated_empty)
+    {
+        return Decision {
+            fix_limit: true,
+            reason: format!(
+                "{}; fix round {}'s run https://github.com/{}/actions/runs/{before} pushed nothing for it either, so no more rounds on this head",
+                decision.reason,
+                marker.rounds.saturating_sub(1),
+                config.dispatch_repo
+            ),
+            ..decision
+        };
     }
     Decision {
         round: Some(round),

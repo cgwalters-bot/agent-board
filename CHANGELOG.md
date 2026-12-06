@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `pr.stopRepeatedEmpty`, the poll stops a pull request, as at the fix
+  limit, when its second fix round on the same head pushes nothing, instead
+  of spending the rest of `fixRounds` there. The marker records the earlier
+  run as `empty_before` (agent-board#1169).
+
 - With `pr.baseFailures`, a pull request whose failed checks all fail as the
   same checks at the tip of its base branch waits, logging `pre-existing failure
   on base: CHECK (BASE RUN)`, instead of taking a fix round or a stop

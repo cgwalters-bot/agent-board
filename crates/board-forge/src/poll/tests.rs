@@ -3134,6 +3134,33 @@ fn a_blocked_fix_run_is_named_in_the_reason() {
             got.reason
         );
     }
+    // With `stopRepeatedEmpty`, a failed run is empty too: the second on
+    // the head stops with a round left and is classified as the fix limit,
+    // so that the stalled-head receipt and recovery triage take it.
+    let mut cfg = config();
+    cfg.policy.stop_repeated_empty = true;
+    cfg.policy.fix_rounds = Some(3);
+    let got = decide(
+        &cfg,
+        &p,
+        &classify_checks(&p, &required()),
+        &marker(json!({"rounds": 2, "sha": HEAD, "run": 7, "empty_before": 6})),
+        (Some(&run), review_run(&p).as_ref()),
+        &Outages::Off,
+        now(),
+    );
+    assert_eq!(
+        (got.action, got.empty_run, got.fix_limit),
+        ("needs-human", true, true),
+        "{}",
+        got.reason
+    );
+    assert!(
+        got.reason
+            .ends_with("runs/6 pushed nothing for it either, so no more rounds on this head"),
+        "{}",
+        got.reason
+    );
 }
 
 #[test]

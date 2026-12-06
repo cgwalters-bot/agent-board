@@ -3294,3 +3294,134 @@ fn a_stale_stop_gets_a_fix_round_or_is_closed() {
     assert!(line.ends_with("so it gets a fix round"), "{line}");
     assert!(fake.writes.borrow().is_empty());
 }
+
+/// With `stopRepeatedEmpty` (agent-board#1169), the poll's first fix round
+/// that pushed nothing starts the next and records its run; a second on
+/// the same head ends the rounds with a budget left, quoting both runs'
+/// reasons. Without the setting the next round starts and records nothing.
+#[test]
+fn stop_repeated_empty_ends_the_rounds_on_a_head() {
+    use std::io::{Cursor, Write as _};
+
+    let caller = "cgwalters-forge/tracker";
+    let at = "2026-10-01T00:00:00Z";
+    let first = json!({"rounds": 1, "sha": HEAD, "at": at, "run": 79});
+    let second = json!({"rounds": 2, "sha": HEAD, "at": at, "run": 79, "empty_before": 78});
+    let after_answer = json!({"rounds": 1, "sha": HEAD, "at": at, "run": 79, "answering": true});
+    let moved = json!({"rounds": 1, "sha": "older", "at": at, "run": 79});
+    // Name, the setting, the marker, and the next marker's `empty_before`
+    // where a round starts, else none for a stop.
+    for (case, enabled, state, recorded) in [
+        ("a first empty round", true, &first, Some(Some(79))),
+        ("a second empty round", true, &second, None),
+        // The earlier reason is best effort; the current one is still quoted.
+        ("an unreadable earlier run", true, &second, None),
+        ("the setting off", false, &second, Some(None)),
+        // The last round pushed a new head, so nothing repeats.
+        ("a round on a new head", true, &moved, Some(None)),
+        // An operator's empty round stops as before, with no second round.
+        ("an operator's round", true, &after_answer, None),
+    ] {
+        let mut fake = github();
+        let unreadable = case == "an unreadable earlier run";
+        for (run, message) in [
+            (78, "Nothing in the review to change."),
+            (79, "The review's point is already addressed."),
+        ] {
+            if unreadable && run == 78 {
+                continue;
+            }
+            fake.page(
+                &format!("repos/{caller}/actions/runs/{run}"),
+                None,
+                None,
+                json!({"id": run, "repository": {"full_name": caller, "private": false},
+                    "event": DISPATCH_EVENT, "head_branch": DISPATCH_REF,
+                    "path": ".github/workflows/dispatch.yml", "status": "completed",
+                    "conclusion": "success", "created_at": at,
+                    "updated_at": at, "run_attempt": 1}),
+            );
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file("report.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            let report = json!({"type": "noop", "message": message});
+            write!(
+                zip,
+                "{}",
+                json!({"ok": true, "errors": [], "items": [report], "patch": null})
+            )
+            .unwrap();
+            let archive = zip.finish().unwrap().into_inner();
+            let artifact = run + 100;
+            fake.page(
+                &format!("repos/{caller}/actions/runs/{run}/artifacts?name={FIX_CHECKED_OUTPUTS}&per_page=2"),
+                None,
+                None,
+                json!({"total_count": 1, "artifacts": [{"id": artifact, "name": FIX_CHECKED_OUTPUTS,
+                    "workflow_run": {"id": run}, "expired": false, "size_in_bytes": archive.len()}]}),
+            );
+            fake.downloads.insert(
+                format!("{API_ROOT}repos/{caller}/actions/artifacts/{artifact}/zip"),
+                archive,
+            );
+        }
+        let (outcome, fake, dispatcher) = applied_policy_on(
+            fake,
+            PollPolicy {
+                stop_repeated_empty: enabled,
+                stop_reasons: true,
+                fix_rounds: Some(3),
+                ..PollPolicy::default()
+            },
+            json!({"contexts": {"review": {"state": "FAILURE"}}}),
+            state.clone(),
+            None,
+        );
+        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        let line = outcome.lines.last().unwrap();
+        let writes = fake.writes.borrow();
+        let Some(recorded) = recorded else {
+            assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+            assert!(line.contains("needs-human: "), "{case}: {line}");
+            let body = writes
+                .iter()
+                .rev()
+                .find_map(|(_, v)| v["body"].as_str())
+                .unwrap();
+            let repeated = case == "a second empty round" || unreadable;
+            assert_eq!(
+                line.contains(
+                    "fix round 1's run https://github.com/cgwalters-forge/tracker/actions/runs/78 pushed nothing for it either, so no more rounds on this head"
+                ),
+                repeated,
+                "{case}: {line}"
+            );
+            // Both reasons, each named by its round, else the one as before.
+            let reasons = if unreadable {
+                "(unverified): (fix round 2) The review's point is already addressed&#46;\n"
+            } else if repeated {
+                "(unverified): (fix round 2) The review's point is already addressed&#46; (fix round 1) Nothing in the review to change&#46;"
+            } else {
+                "(unverified): The review's point is already addressed&#46;"
+            };
+            assert!(body.contains(reasons), "{case}: {body}");
+            continue;
+        };
+        assert_eq!(dispatcher.writes.borrow().len(), 1, "{case}: {line}");
+        let body = writes
+            .iter()
+            .rev()
+            .find_map(|(_, v)| v["body"].as_str().filter(|b| b.contains(MARKER)))
+            .unwrap();
+        let marker = find_marker(
+            &[json!({"id": 99, "user": {"login": BOT}, "body": body})],
+            BOT,
+        );
+        assert_eq!(marker.empty_before, recorded, "{case}: {body}");
+        assert_eq!(
+            marker.rounds,
+            state["rounds"].as_u64().unwrap() + 1,
+            "{case}"
+        );
+    }
+}

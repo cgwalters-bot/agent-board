@@ -16,6 +16,9 @@ pub struct Marker {
     pub diagnosed: bool,
     pub sha: Option<String>,
     pub run: Option<u64>,
+    /// With [`PollPolicy::stop_repeated_empty`], the run of the poll's fix
+    /// round before this one, which pushed nothing for the same `sha`.
+    pub empty_before: Option<u64>,
     pub at: Option<String>,
     /// Written next to the label; with the label gone, someone took it off.
     pub stopped: bool,
@@ -190,6 +193,9 @@ impl Marker {
         if let Some(run) = self.run {
             state["run"] = run.into();
         }
+        if let Some(run) = self.empty_before {
+            state["empty_before"] = run.into();
+        }
         if self.stopped {
             state["stopped"] = true.into();
         }
@@ -259,6 +265,7 @@ impl Marker {
             id: None,
             sha: None,
             run: None,
+            empty_before: None,
             at: None,
             continuing: false,
             rebasing: false,
@@ -390,6 +397,7 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
                 .unwrap_or(rounds > LEGACY_FIX_ROUNDS),
             sha: state["sha"].as_str().map(str::to_owned),
             run: state["run"].as_u64().filter(|r| *r > 0),
+            empty_before: state["empty_before"].as_u64().filter(|r| *r > 0),
             at: state["at"].as_str().map(str::to_owned),
             stopped: state["stopped"].as_bool().unwrap_or(false),
             missing_data_run: state["missing_data_run"].as_u64().filter(|id| *id > 0),
