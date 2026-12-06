@@ -626,6 +626,8 @@ impl<T: GraphQl> GraphQl for ReadBudget<'_, T> {
 /// other read and write, which are still sync.
 pub struct Client {
     requests: std::sync::atomic::AtomicUsize,
+    /// [`crate::poll::Rest::rest_remaining`], or [`REST_REMAINING_UNKNOWN`].
+    rest_remaining: std::sync::atomic::AtomicUsize,
     token: String,
     agent: ureq::Agent,
     api: Api,
@@ -695,6 +697,7 @@ impl Client {
             .call()
             .map_err(transport_error)?;
         self.api.observe_headers(response.headers());
+        self.observe_rest_quota(response.headers());
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
             let location = response
@@ -729,6 +732,7 @@ impl Client {
     fn with_token(token: String) -> Self {
         Self {
             requests: std::sync::atomic::AtomicUsize::new(0),
+            rest_remaining: std::sync::atomic::AtomicUsize::new(REST_REMAINING_UNKNOWN),
             api: Api::new(token.clone()),
             token,
             agent: http_agent(),
@@ -1305,6 +1309,7 @@ impl Transport for Client {
                 .send_json(&request)
                 .map_err(transport_error)?;
             self.api.observe_headers(response.headers());
+            self.observe_rest_quota(response.headers());
             let status = response.status().as_u16();
             let limits = Limits::of(response.headers());
             let body = match response_json(response.body_mut()) {
@@ -1324,7 +1329,25 @@ impl Client {
     fn backoff(&self) -> Backoff {
         Backoff::new(self.api.deadline)
     }
+
+    /// Keep a REST response's `core` quota; other resources, such as
+    /// search's, are separate pools.
+    fn observe_rest_quota(&self, headers: &ureq::http::HeaderMap) {
+        let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+        if header("x-ratelimit-resource") == Some(REST_RESOURCE)
+            && let Some(left) = header("x-ratelimit-remaining").and_then(|v| v.parse().ok())
+        {
+            self.rest_remaining
+                .store(left, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
+
+/// [`Client::rest_remaining`] before a REST response named its quota.
+const REST_REMAINING_UNKNOWN: usize = usize::MAX;
+
+/// The `x-ratelimit-resource` of REST's primary hourly quota.
+const REST_RESOURCE: &str = "core";
 
 impl crate::pass::Broker for Client {
     fn usage(&self, url: &str) -> Result<Value> {
@@ -1344,6 +1367,13 @@ impl crate::poll::Rest for Client {
     fn network_requests(&self) -> Option<usize> {
         use std::sync::atomic::Ordering;
         Some(self.requests.load(Ordering::Relaxed) + self.api.requests.load(Ordering::Relaxed))
+    }
+
+    fn rest_remaining(&self) -> Option<usize> {
+        let left = self
+            .rest_remaining
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (left != REST_REMAINING_UNKNOWN).then_some(left)
     }
 
     fn cache_context(&self) -> Option<String> {
@@ -1396,6 +1426,7 @@ impl crate::poll::Rest for Client {
             }
             .map_err(transport_error)?;
             self.api.observe_headers(response.headers());
+            self.observe_rest_quota(response.headers());
             let status = response.status().as_u16();
             if status == 401 {
                 return Err(anyhow::Error::from(AuthenticationRequired)
@@ -1446,6 +1477,7 @@ impl crate::poll::Rest for Client {
             }
             let mut response = request.call().map_err(transport_error)?;
             self.api.observe_headers(response.headers());
+            self.observe_rest_quota(response.headers());
             let status = response.status().as_u16();
             // Only a refusal's body says whether it is a rate limit's.
             let wait = matches!(status, 403 | 429).then(|| {
@@ -2632,6 +2664,64 @@ mod tests {
             }
         }
         assert!(token_expiration(&"x".repeat(65)).is_none());
+    }
+
+    /// Only a REST `core` response's quota is kept, and the latest wins.
+    #[test]
+    fn rest_quota_follows_core_responses() {
+        use crate::poll::Rest;
+        for (resource, remaining, method, observed) in [
+            (Some("core"), Some("41"), "GET", Some(41)),
+            (Some("core"), Some("0"), "POST", Some(0)),
+            (Some("search"), Some("9"), "GET", None),
+            (Some("graphql"), Some("9"), "GRAPHQL", None),
+            (None, Some("9"), "GET", None),
+            (Some("core"), None, "GET", None),
+            (Some("core"), Some("many"), "GET", None),
+        ] {
+            let mut client = Client::with_token("test-key-not-secret".into());
+            client.agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .middleware(
+                    move |_request: ureq::http::Request<ureq::SendBody<'_>>,
+                          _next: ureq::middleware::MiddlewareNext<'_>| {
+                        let mut response = ureq::http::Response::builder().status(200);
+                        if let Some(resource) = resource {
+                            response = response.header("x-ratelimit-resource", resource);
+                        }
+                        if let Some(remaining) = remaining {
+                            response = response.header("x-ratelimit-remaining", remaining);
+                        }
+                        Ok(response
+                            .body(ureq::Body::builder().data(r#"{"data":{"ok":true}}"#))
+                            .unwrap())
+                    },
+                )
+                .build()
+                .into();
+            assert_eq!(client.rest_remaining(), None);
+            match method {
+                "GET" => {
+                    client.get(API_ROOT, None).unwrap();
+                }
+                "POST" => {
+                    client.send("POST", API_ROOT, &json!({})).unwrap();
+                }
+                _ => {
+                    Transport::graphql(&client, "query { viewer { login } }", json!({})).unwrap();
+                }
+            }
+            assert_eq!(
+                client.rest_remaining(),
+                observed,
+                "{resource:?} {remaining:?}"
+            );
+            let mut later = ureq::http::HeaderMap::new();
+            later.insert("x-ratelimit-resource", REST_RESOURCE.parse().unwrap());
+            later.insert("x-ratelimit-remaining", "7".parse().unwrap());
+            client.observe_rest_quota(&later);
+            assert_eq!(client.rest_remaining(), Some(7));
+        }
     }
 
     #[tokio::test(start_paused = true)]

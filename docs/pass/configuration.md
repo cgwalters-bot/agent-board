@@ -246,6 +246,7 @@ remain open; this inventory is not an implementation claim for proposed behavior
 | `maintain.share` | The share (0 < share < 1) of each pool's allowance the digest keeps while due; needs `pools`; section absent (off). With `pace.speed` or a speed override, reserves from the multiplied allowance, not the original one, for both the digest and the other stages. |
 | `maintain.digest.repository`, `maintain.digest.issue` | The digest issue, outside `maintain.repos.include`; its run is dispatched where the repository is public, else only planned; required |
 | `maintain.hourUtc` | The hour, 0–23 UTC, from which a day's digest is due; required |
+| `maintain.rankedDigest` | Add a cross-repository `Today` ranking, default-branch Actions results and pre-review links to the daily digest; `false` |
 | `overlap.staleDraftHours` | With `overlap` set, an overlapping draft or PR labelled `needs-human` or `hold` unchanged this many hours (0–168; 0 never) does not hold a start, nor does a documentation-only overlap of a first-Priority issue, see [scheduling](../pass.md#scheduling); `4`; section absent (off) |
 | `overlap.staleHours` | With `overlap` set, how long (0–168 hours; 0 off) a pull request that overlap holds name, and that only a person moves, may stand still before it gets one needs-you card in place of its items' stall alarms, see [blockers](blockers.md#blockers); `24`; section absent (off) |
 | `pools` | Map of automatic pool names to pacing settings; `{}` (no automatic runs) |

@@ -13016,11 +13016,13 @@ fn schedule_rest_assignments_revalidate_and_keep_applying_waits_live() {
 }
 
 /// A [`Forge`] that refuses REST GETs of `url` under a rate limit, the
-/// REST primary one's or another.
+/// REST primary one's or another, and, with a `quota`, every REST request
+/// once the reads and writes that share it have spent it.
 struct RestLimited {
     forge: Forge,
     url: String,
     primary: bool,
+    quota: Option<Cell<usize>>,
 }
 
 impl Broker for RestLimited {
@@ -13033,8 +13035,25 @@ impl Broker for RestLimited {
     }
 }
 
+impl RestLimited {
+    /// Spend one of [`Self::quota`], or fail where none is left.
+    fn spend(&self, request: &str) -> Result<()> {
+        if let Some(quota) = &self.quota {
+            let left = quota.get();
+            ensure!(left > 0, "{request}: GitHub's REST quota is exhausted");
+            quota.set(left - 1);
+        }
+        Ok(())
+    }
+}
+
 impl Rest for RestLimited {
+    fn rest_remaining(&self) -> Option<usize> {
+        self.quota.as_ref().map(Cell::get)
+    }
+
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
+        self.spend(url)?;
         if url == self.url {
             let error =
                 anyhow::anyhow!("GET {url}: GitHub HTTP status 403: API rate limit exceeded")
@@ -13050,6 +13069,7 @@ impl Rest for RestLimited {
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.spend(url)?;
         self.forge.send(method, url, body)
     }
 }
@@ -13078,6 +13098,7 @@ fn schedule_rest_primary_limit_falls_back_to_graphql() {
             forge,
             url: timeline,
             primary,
+            quota: None,
         };
         let report = block(run(
             &limited,
@@ -13119,6 +13140,7 @@ fn schedule_rest_fallback_leaves_the_pass_budget() {
             forge,
             url: timeline,
             primary: true,
+            quota: None,
         };
         let bounds = Bounds::new(PASS_REQUEST_LIMIT, Instant::now() + Duration::from_secs(60));
         let report = block(run_within(
@@ -17467,6 +17489,7 @@ fn maintain_plans_a_read_only_digest() {
     assert_eq!(plans.len(), 4);
     let plan: Value = serde_json::from_str(plan).unwrap();
     let parsed = plan::JobPlan::from_json(&plan).unwrap();
+    assert!(!parsed.brief.contains("## Today"));
     assert_eq!(
         (parsed.repo.as_str(), parsed.item, parsed.kind.as_str()),
         ("cgwalters-forge/bot-ops", 9, "research")
@@ -17521,6 +17544,190 @@ fn digest_visibility(replay: &mut Replay, body: Value) {
         "request": {"get": format!("{API_ROOT}repos/cgwalters-forge/bot-ops")},
         "answer": {"status": 200, "link": null, "body": body},
     }));
+}
+
+#[test]
+fn maintain_ranked_digest_reads_public_ci_and_pre_reviews() {
+    let repos = json!({"sinceDays": 90, "min": 3, "max": 2, "include": ["up/b"]});
+    let (mut config, mut replay) = maintained_with(9, vec![], 40.0, repos);
+    config.wip = 8;
+    config.maintain.as_mut().unwrap().ranked_digest = true;
+    digest_visibility(&mut replay, visible(true));
+    for request in &mut replay.requests {
+        if ["up/a", "up/b"]
+            .iter()
+            .any(|repo| request["request"]["get"] == format!("{API_ROOT}repos/{repo}"))
+        {
+            request["answer"]["body"]["default_branch"] = json!("release/main");
+        }
+    }
+    let run = |repo: &str, id: u64, event: &str, conclusion: &str| {
+        json!({
+            "id": id, "workflow_id": 10, "head_branch": "release/main", "status": "completed",
+            "head_repository": {"full_name": repo}, "event": event, "conclusion": conclusion,
+        })
+    };
+    let issues = json!([
+        {"number": 6, "state": "open", "title": "Review draft: UP/A#1: change"},
+        {"number": 7, "state": "open", "title": "Review draft: up/a#10"},
+        {"number": 8, "state": "open", "title": "Review draft: up/a#2", "pull_request": {}},
+        {"number": 9, "state": "closed", "title": "Review draft: up/a#2"},
+    ]);
+    for (path, status, body) in [
+        ("user", 200, json!({"login": "cgwalters-bot"})),
+        (
+            "repos/cgwalters-forge/bot-ops/issues?state=open&labels=review-draft&per_page=100",
+            200,
+            issues,
+        ),
+        (
+            "repos/up/b/actions/workflows?per_page=100",
+            403,
+            Value::Null,
+        ),
+        (
+            "repos/up/a/actions/workflows?per_page=100",
+            200,
+            json!({"total_count": 3, "workflows": [
+                {"id": 8, "state": "disabled_manually"}, {"id": 9, "state": "active"}, {"id": 10, "state": "active"},
+            ]}),
+        ),
+        (
+            "repos/up/a/actions/workflows/9/runs?branch=release%2Fmain&status=completed&per_page=100",
+            200,
+            json!({"total_count": 0, "workflow_runs": []}),
+        ),
+        (
+            "repos/up/a/actions/workflows/10/runs?branch=release%2Fmain&status=completed&per_page=100",
+            200,
+            json!({"total_count": 4, "workflow_runs": [run("up/a", 24, "pull_request", "success"), run("fork/a", 23, "push", "success"), run("up/a", 22, "push", "failure"), run("up/a", 21, "push", "success")]}),
+        ),
+    ] {
+        replay.requests.push(json!({"request": {"get": format!("{API_ROOT}{path}")}, "answer": {"status": status, "link": null, "body": body}}));
+    }
+    let forge = Forge {
+        replay,
+        ..Forge::new(None, false)
+    };
+    let report = apply(&forge, &config);
+    assert_eq!(report.failures, 0, "{:#?}", report.lines);
+    let comments = forge.comments_on("cgwalters-forge/bot-ops", 9);
+    let plan = comments
+        .iter()
+        .find_map(|c| plan::fenced_json(c, PLAN_FENCE).unwrap())
+        .unwrap();
+    let brief = plan["brief"].as_str().unwrap();
+    for expected in [
+        "`## Today`",
+        "Workflow 9: no completed default-branch run",
+        "- up/b: unread",
+        "Workflow 10: failure https://github.com/up/a/actions/runs/22",
+        "- up/a#1: https://github.com/cgwalters-forge/bot-ops/issues/6\n",
+        "- up/a#2: none\n",
+    ] {
+        assert!(brief.contains(expected), "missing {expected}: {brief}");
+    }
+    for absent in ["Workflow 8", "/runs/24", "/runs/23", "/runs/21"] {
+        assert!(!brief.contains(absent), "unexpected {absent}: {brief}");
+    }
+    assert!(
+        plan::fenced_json(brief, maintain::DIGEST_FENCE)
+            .unwrap()
+            .unwrap()["ranked"]
+            .is_array()
+    );
+    assert!(
+        !forge
+            .writes
+            .borrow()
+            .iter()
+            .any(|(_, url, _)| url.contains("up/a") || url.contains("up/b"))
+    );
+}
+
+/// An applying maintain pass through [`RestLimited`], with the digest's
+/// optional context where `ranked`.
+fn ranked_digest_pass(
+    ranked: bool,
+    (url, primary): (&str, bool),
+    quota: Option<usize>,
+) -> (RestLimited, Report) {
+    let (mut config, mut replay) = maintained(9, vec![], 40.0);
+    config.wip = 8;
+    config.maintain.as_mut().unwrap().ranked_digest = ranked;
+    digest_visibility(&mut replay, visible(true));
+    replay
+        .requests
+        .push(json!({"request": {"get": format!("{API_ROOT}user")},
+        "answer": {"status": 200, "link": null, "body": {"login": "cgwalters-bot"}}}));
+    let client = RestLimited {
+        forge: Forge {
+            replay,
+            ..Forge::new(None, false)
+        },
+        url: url.to_owned(),
+        primary,
+        quota: quota.map(Cell::new),
+    };
+    let report = block(run(
+        &client,
+        &client,
+        &config,
+        State::default(),
+        (Mode::Actions(&own()), Limits::default()),
+        client.forge.replay.now,
+    ))
+    .unwrap();
+    (client, report)
+}
+
+fn digest_dispatched(client: &RestLimited) -> bool {
+    client
+        .forge
+        .dispatches()
+        .iter()
+        .any(|d| d == "cgwalters-forge/bot-ops#9")
+}
+
+fn digest_drafts_unread(client: &RestLimited) -> bool {
+    client
+        .forge
+        .comments_on("cgwalters-forge/bot-ops", 9)
+        .iter()
+        .any(|body| body.contains("Pre-review lookup unread"))
+}
+
+#[test]
+fn maintain_ranked_digest_preserves_secondary_rate_limit_stop() {
+    let drafts = format!(
+        "{API_ROOT}repos/cgwalters-forge/bot-ops/issues?state=open&labels=review-draft&per_page=100"
+    );
+    for primary in [true, false] {
+        let (client, report) = ranked_digest_pass(true, (&drafts, primary), None);
+        assert_eq!(digest_dispatched(&client), primary, "{:?}", report.lines);
+        if primary {
+            assert!(digest_drafts_unread(&client));
+        }
+    }
+}
+
+/// GitHub's REST quota is shared by the optional reads and the start's
+/// writes: with only what the digest needs without its context left, the
+/// context is unread and the start still goes out.
+#[test]
+fn maintain_ranked_digest_keeps_rest_quota_for_the_start() {
+    const AMPLE: usize = 1000;
+    let spent = |ranked| {
+        let (client, report) = ranked_digest_pass(ranked, ("", true), Some(AMPLE));
+        assert!(digest_dispatched(&client), "{:?}", report.lines);
+        AMPLE - client.quota.unwrap().get()
+    };
+    let needed = spent(false);
+    assert!(spent(true) > needed, "the context reads cost nothing");
+    let (client, report) = ranked_digest_pass(true, ("", true), Some(needed));
+    assert_eq!(report.failures, 0, "{:#?}", report.lines);
+    assert!(digest_dispatched(&client), "{:?}", report.lines);
+    assert!(digest_drafts_unread(&client));
 }
 
 /// An applying pass starts the digest's run only where the digest

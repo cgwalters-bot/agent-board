@@ -4189,6 +4189,10 @@ impl<C: Rest> Rest for Budget<'_, C> {
         self.inner.token_expiration()
     }
 
+    fn rest_remaining(&self) -> Option<usize> {
+        self.inner.rest_remaining()
+    }
+
     fn get_fresh(&self, url: &str) -> Result<RestResponse> {
         let class = endpoint_class(url);
         self.spend(false, &class)?;
@@ -4754,6 +4758,10 @@ impl<C> Kept<'_, C> {
 impl<C: Rest> Rest for Kept<'_, C> {
     fn token_expiration(&self) -> Option<OffsetDateTime> {
         self.inner.token_expiration()
+    }
+
+    fn rest_remaining(&self) -> Option<usize> {
+        self.inner.rest_remaining()
     }
 
     fn get_fresh(&self, url: &str) -> Result<RestResponse> {
@@ -12146,6 +12154,10 @@ pub struct Seeded<'a, C> {
 impl<C: Rest> Rest for Seeded<'_, C> {
     fn token_expiration(&self) -> Option<OffsetDateTime> {
         self.live.token_expiration()
+    }
+
+    fn rest_remaining(&self) -> Option<usize> {
+        self.live.rest_remaining()
     }
 
     fn get(&self, url: &str, _: Option<(&str, &str)>) -> Result<RestResponse> {

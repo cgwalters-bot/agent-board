@@ -2041,6 +2041,13 @@ pub trait Rest {
         None
     }
 
+    /// GitHub's REST `core` requests left, as the last REST response said;
+    /// none before one or when the transport cannot tell. Reads and writes
+    /// share this quota, unlike the pass's own budget.
+    fn rest_remaining(&self) -> Option<usize> {
+        None
+    }
+
     /// Opaque binding to the API host, representation and credential context.
     /// Implementations must never return the credential itself. A transport
     /// that opts into scoped caching must bind the live context check to the
