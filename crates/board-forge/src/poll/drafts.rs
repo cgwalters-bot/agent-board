@@ -324,6 +324,26 @@ fn result(pull: &Value, repo: &str, review: &Value) -> Result<ReviewResult> {
     Ok(r)
 }
 
+/// The Actions bot's review states that may carry or supersede a result.
+/// The actions wrapper will not publish an approving review for a classifier,
+/// which a ruleset taking Actions-bot approvals could count toward merging,
+/// so its writer comments; an approving writer still counts. Neither state
+/// says quick or deep: the fence does. A newer change request still stops
+/// an older result.
+const RESULT_REVIEW_STATES: [&str; 3] = ["APPROVED", "COMMENTED", "CHANGES_REQUESTED"];
+
+/// The Actions bot's newest review of the head in [`RESULT_REVIEW_STATES`].
+/// Only the draft classifier reads it; merge verdicts stay with
+/// [`job_verdict`], which reads no comment as an approval.
+fn result_review(pull: &Value) -> Option<&Value> {
+    reviews_at_head(pull)
+        .into_iter()
+        .filter(|r| job_review(r) && RESULT_REVIEW_STATES.contains(&text(r, "/state")))
+        .filter_map(|r| Some((timestamp(r["submittedAt"].as_str())?, r)))
+        .max_by_key(|(submitted, _)| *submitted)
+        .map(|(_, r)| r)
+}
+
 impl<R: Rest, G: Transport> Pass<'_, R, G> {
     fn draft_assessment(
         &mut self,
@@ -331,10 +351,10 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         pull: &mut Value,
         comments: &[Value],
     ) -> Result<Assessment> {
-        let (verdict, review) = job_verdict(pull).context("missing current-head review")?;
+        let review = result_review(pull).context("missing current-head review")?;
         ensure!(
-            verdict == Review::Approved,
-            "semantic review did not approve"
+            text(review, "/state") != "CHANGES_REQUESTED",
+            "semantic review requested changes"
         );
         ensure!(
             pull.pointer("/reviews/pageInfo/hasPreviousPage") == Some(&Value::Bool(false)),

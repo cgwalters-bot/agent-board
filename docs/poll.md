@@ -621,8 +621,15 @@ required one does. It has been exercised against recorded responses only.
 
 The [pass's opt-in draft route](pass/reviews.md#midstream-draft-buckets-opt-in-producer-slice-of-648)
 is the producer slice of #648. The result producer must submit an Actions-bot
-`APPROVED` review at the inspected head, containing exactly one JSON fence
-named `agent-board-draft-review` and the existing single gh-aw run marker.
+`COMMENTED` (or `APPROVED`) review at the inspected head, containing exactly one
+JSON fence named `agent-board-draft-review` and the existing single gh-aw run
+marker. The pass reads the Actions bot's newest `APPROVED`, `COMMENTED` or
+`CHANGES_REQUESTED` review of the head; a change request, or a newer review
+without a valid result, means deep. The actions wrapper does not publish an
+approving review for a classifier, since a ruleset that accepts Actions-bot
+approvals could count it toward merging. The review state never decides quick
+or deep, and a commented result is not read as a merge approval: the pass never
+marks ready, merges or approves from a classification.
 This is not a PR-body annotation, label or arbitrary comment. For example
 (the title/description must be the exact current PR strings):
 

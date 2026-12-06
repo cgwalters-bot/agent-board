@@ -128,6 +128,39 @@ fn draft_review_result_writer_names() {
 }
 
 #[test]
+fn draft_review_result_review_states() {
+    use drafts::Bucket::{Deep, Quick};
+    // The result review's state, then any newer Actions-bot review's state
+    // and body.
+    for (state, newer, bucket) in [
+        ("APPROVED", None, Quick),
+        ("COMMENTED", None, Quick),
+        ("CHANGES_REQUESTED", None, Deep),
+        ("DISMISSED", None, Deep),
+        ("PENDING", None, Deep),
+        ("COMMENTED", Some(("CHANGES_REQUESTED", "")), Deep),
+        ("COMMENTED", Some(("COMMENTED", "unrelated")), Deep),
+        ("APPROVED", Some(("COMMENTED", "unrelated")), Deep),
+        ("COMMENTED", Some(("DISMISSED", "")), Quick),
+    ] {
+        let (mut fake, cfg) = draft_fixture();
+        let p = fake.pulls.get_mut(&470).unwrap();
+        p["reviews"]["nodes"][0]["state"] = state.into();
+        if let Some((state, body)) = newer {
+            let mut r = review(state, job(), HEAD, body);
+            r["submittedAt"] = "2026-10-12T02:00:40Z".into();
+            p["reviews"]["nodes"].as_array_mut().unwrap().push(r);
+        }
+        let out = draft_pass(&fake, &cfg, false, None);
+        assert_eq!(out.errors, 0, "{state}, {newer:?}: {:?}", out.lines);
+        let assessment = out.waits[0].review_bucket.as_ref().unwrap();
+        assert_eq!(assessment.bucket, bucket, "{state}, {newer:?}: {assessment:?}");
+        assert_eq!((out.merged, out.dispatched), (0, 0));
+        assert!(fake.writes.borrow().is_empty(), "{state}, {newer:?}");
+    }
+}
+
+#[test]
 fn draft_review_vetoes_forgery_staleness_and_incomplete_reads() {
     for bad in ["author", "run", "title", "interval", "job", "job-interval", "job-page", "reservation", "head", "result", "semantic", "risk", "description", "category", "evidence", "file-page", "file-count", "unknown-path", "rename", "ci-page", "ci-count", "ci-head", "ci-pending", "required", "reviews"] {
         let (mut fake, cfg) = draft_fixture();
