@@ -258,6 +258,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "pr.runReports",
             "pr.stopRepeatedEmpty",
             "pr.waitRunnerTimeouts",
+            "promote.carryRebasedApproval",
             "promote.retryTransport",
             "replanIndependentPr",
             "retryTransport",

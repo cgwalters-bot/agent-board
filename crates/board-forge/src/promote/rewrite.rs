@@ -218,6 +218,38 @@ pub(super) fn replayable(config: &Config, commits: &Commits) -> Result<()> {
     Ok(())
 }
 
+/// A replayed commit's three-way merge failed: a conflicting rebase.
+#[derive(Debug)]
+struct Conflict;
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("rebase conflict")
+    }
+}
+
+/// A promotion Git command exited unsuccessfully, with this status if any.
+#[derive(Debug)]
+struct Exit {
+    command: String,
+    code: Option<i32>,
+}
+
+impl std::fmt::Display for Exit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "promotion Git {} failed (a conflicting rebase holds; no branch is published)",
+            self.command
+        )
+    }
+}
+
+impl std::error::Error for Exit {}
+
+/// The most diff text one commit's patch-id reads.
+const PATCH_BYTES: u64 = 64 * 1024 * 1024;
+
 pub(super) trait Rewrite {
     fn prepare(
         &mut self,
@@ -236,6 +268,19 @@ pub(super) trait Rewrite {
         onto: &str,
         published: &[String],
     ) -> Result<()>;
+    /// Whether `commits` replayed onto upstream commit `onto` keep their
+    /// patch-ids; a conflicting replay holds. A rewritten publication's
+    /// outgoing head `published` must be that replay; a direct one (`None`)
+    /// publishes the approved commits, and upstream merges them onto `onto`.
+    fn patch_unchanged(
+        &mut self,
+        config: &Config,
+        target: &pass::promote::Fork,
+        pull: &Value,
+        commits: &Commits,
+        onto: &str,
+        published: Option<&str>,
+    ) -> Result<bool>;
     fn publish(
         &mut self,
         repo: &str,
@@ -285,11 +330,46 @@ impl Git {
     }
 
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+        self.run_with_input(args, env, None)
+    }
+
+    /// [`Self::run`], reading standard input from `input` in the directory.
+    fn run_with_input(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&str>,
+    ) -> Result<String> {
+        const OUTPUT: &str = "command-output";
+        self.run_to(args, env, input, (OUTPUT, 1024 * 1024))?;
         let directory = self
             .directory
             .as_ref()
             .context("promotion Git not initialized")?;
-        let output = File::create(directory.join("command-output")).context("Git output")?;
+        Ok(fs::read_to_string(directory.join(OUTPUT))?
+            .trim_end()
+            .into())
+    }
+
+    /// Run Git with standard output to the file `output` in the directory,
+    /// stopping it once the file exceeds `limit` bytes. A failure carries its
+    /// [`Exit`] status.
+    fn run_to(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&str>,
+        (output, limit): (&str, u64),
+    ) -> Result<()> {
+        let directory = self
+            .directory
+            .as_ref()
+            .context("promotion Git not initialized")?;
+        let stdin = match input {
+            Some(name) => Stdio::from(File::open(directory.join(name)).context("Git input")?),
+            None => Stdio::null(),
+        };
+        let output = File::create(directory.join(output)).context("Git output")?;
         let mut command = Process::new("git");
         command
             .current_dir(directory)
@@ -311,7 +391,7 @@ impl Git {
             ])
             .args(args)
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(output.try_clone()?)
             .stderr(Stdio::null());
         if let Some(auth) = &self.authorization {
@@ -323,29 +403,30 @@ impl Git {
         let mut child = command
             .spawn()
             .context("start promotion Git (git must be installed)")?;
+        let oversized = || -> Result<bool> { Ok(output.metadata()?.len() > limit) };
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            // Check the size while Git writes, so output cannot fill the disk.
+            let over = oversized()?;
+            if over || self.deadline.is_some_and(|d| Instant::now() >= d) {
                 let _ = child.kill();
                 let _ = child.wait();
+                ensure!(!over, "oversized promotion Git output");
                 anyhow::bail!("promotion Git exceeded {GIT_SECONDS}s");
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        ensure!(
-            status.success(),
-            "promotion Git {} failed (a conflicting rebase holds; no branch is published)",
-            args.first().copied().unwrap_or("command")
-        );
-        ensure!(
-            output.metadata()?.len() <= 1024 * 1024,
-            "oversized promotion Git output"
-        );
-        Ok(fs::read_to_string(directory.join("command-output"))?
-            .trim_end()
-            .into())
+        if !status.success() {
+            return Err(Exit {
+                command: args.first().copied().unwrap_or("command").to_owned(),
+                code: status.code(),
+            }
+            .into());
+        }
+        ensure!(!oversized()?, "oversized promotion Git output");
+        Ok(())
     }
 
     fn fetch(&mut self, heads: &[(&str, &str)]) -> Result<()> {
@@ -400,6 +481,66 @@ impl Git {
         }
         Ok(())
     }
+
+    /// Replay `commits` onto upstream commit `onto`, require the replay to be
+    /// `published` if given, and compare each commit's verbatim patch-id with
+    /// its replay's: the same change, only on a new base. A replay that
+    /// conflicts holds; other failures stay errors.
+    fn same_patches(
+        &self,
+        config: &Config,
+        pull: &Value,
+        commits: &Commits,
+        onto: &str,
+        published: Option<&str>,
+    ) -> Result<bool> {
+        let (rebased, _) = self.replay(config, pull, commits, onto).map_err(|error| {
+            if !error.is::<Conflict>() {
+                return error;
+            }
+            Held(format!(
+                "the fork base moved after the PR's head was pushed and the approved commits do not rebase cleanly onto upstream {onto} ({error:#}); push a new head and approve it"
+            ))
+            .into()
+        })?;
+        if let Some(published) = published {
+            ensure!(
+                rebased == published,
+                "publication head {published} is not the replay of the approved commits onto {onto}"
+            );
+        }
+        let replayed = self.run(
+            &["rev-list", "--reverse", &format!("{onto}..{rebased}")],
+            &[],
+        )?;
+        let approved = commits.shas();
+        ensure!(
+            replayed.lines().count() == approved.len(),
+            "incomplete rebase onto the moved fork base"
+        );
+        for (approved, replayed) in approved.into_iter().zip(replayed.lines()) {
+            if self.patch_id(approved)? != self.patch_id(replayed)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// `git patch-id --verbatim` of one commit's diff; empty for an empty
+    /// diff. Whitespace counts: it can change what a line means.
+    fn patch_id(&self, sha: &str) -> Result<String> {
+        const INPUT: &str = "patch-id-input";
+        // The diff's bytes go to patch-id as they are, whatever their encoding.
+        self.run_to(
+            &["diff-tree", "-p", "--no-color", sha],
+            &[],
+            None,
+            (INPUT, PATCH_BYTES),
+        )
+        .with_context(|| format!("promotion patch in {sha}"))?;
+        let id = self.run_with_input(&["patch-id", "--verbatim"], &[], Some(INPUT))?;
+        Ok(id.split_whitespace().next().unwrap_or_default().to_owned())
+    }
 }
 
 impl Rewrite for Git {
@@ -442,6 +583,25 @@ impl Rewrite for Git {
         ])?;
         let (replayed, _) = git.replay(config, pull, commits, onto)?;
         git.compare_replay_trees(onto, &replayed, published)
+    }
+
+    fn patch_unchanged(
+        &mut self,
+        config: &Config,
+        target: &pass::promote::Fork,
+        pull: &Value,
+        commits: &Commits,
+        onto: &str,
+        published: Option<&str>,
+    ) -> Result<bool> {
+        let repo = pull["head"]["repo"]["full_name"]
+            .as_str()
+            .context("missing head repository")?;
+        // The replay is deterministic, so a resumed publication's pushed head
+        // is checked without fetching it.
+        let mut git = Self::default();
+        git.fetch(&[(repo, commits.head()), (&target.upstream, onto)])?;
+        git.same_patches(config, pull, commits, onto, published)
     }
 
     fn publish(
@@ -530,7 +690,19 @@ impl Git {
                 ],
                 &identity,
             )?;
-            let merged = self.run(&["merge-tree", "--write-tree", &synthetic, sha], &[])?;
+            let merged = self
+                .run(&["merge-tree", "--write-tree", &synthetic, sha], &[])
+                .map_err(|error| {
+                    // merge-tree exits 1 only for a conflicted merge.
+                    if error
+                        .downcast_ref::<Exit>()
+                        .is_some_and(|e| e.code == Some(1))
+                    {
+                        error.context(Conflict)
+                    } else {
+                        error
+                    }
+                })?;
             let tree = merged
                 .lines()
                 .next()
@@ -829,6 +1001,103 @@ mod tests {
         // An upstream change to the PR's file still holds as a conflict.
         let conflicting = commit(&git, &[&ancestor], "shared", "upstream\n", "Upstream");
         assert!(git.replay(&config, &pull, &own, &conflicting).is_err());
+    }
+
+    /// agent-board#1345: a fork base move carries an approval only for the
+    /// same patch in the outgoing upstream replay.
+    #[test]
+    fn rebased_patch_ids_decide_a_moved_fork_base() {
+        let config = config();
+        let mut git = Git::default();
+        git.init().unwrap();
+        // Line 9 is context to the PR's change at line 6.
+        let lines = |changed: usize, to: &str| {
+            (1..=9)
+                .map(|n| match n {
+                    _ if n == changed => format!("{to}\n"),
+                    9 => "selector \"Team A\"\n".to_owned(),
+                    _ => format!("{n}\n"),
+                })
+                .collect::<String>()
+        };
+        let approved_base = commit(&git, &[], "file", &lines(0, ""), "Initial");
+        let approved = commit(&git, &[&approved_base], "file", &lines(6, "topic"), "PR");
+        // Upstream renamed the file the PR edits.
+        let blob = git
+            .run(&["rev-parse", &format!("{approved_base}:file")], &[])
+            .unwrap();
+        let listing = git.directory.as_ref().unwrap().join("tree-input");
+        fs::write(&listing, format!("100644 blob {blob}\trenamed\n")).unwrap();
+        let tree = git
+            .run_with_input(&["mktree"], &[], Some("tree-input"))
+            .unwrap();
+        let renamed = git
+            .run(
+                &["commit-tree", &tree, "-p", &approved_base, "-m", "Rename"],
+                &[
+                    ("GIT_AUTHOR_NAME", "Upstream"),
+                    ("GIT_AUTHOR_EMAIL", "upstream@example.invalid"),
+                    ("GIT_COMMITTER_NAME", "Upstream"),
+                    ("GIT_COMMITTER_EMAIL", "upstream@example.invalid"),
+                ],
+            )
+            .unwrap();
+        let pull = json!({"head": {"sha": approved}});
+        let commits = Commits {
+            fork_base: approved_base.clone(),
+            parent: approved_base.clone(),
+            rows: vec![json!({"sha": approved, "parents": [{"sha": approved_base}],
+                "author": {"login": config.bot}, "commit": {"message": "PR"}})],
+            suffix: None,
+        };
+        let upstream = |path, content: &str| commit(&git, &[&approved_base], path, content, "Up");
+        for (case, moved, expected) in [
+            ("elsewhere", upstream("other", "other\n"), Some(true)),
+            // A clean merge whose context differs is another patch.
+            (
+                "context",
+                upstream("file", &lines(3, "upstream")),
+                Some(false),
+            ),
+            // Whitespace in context can change what the change selects.
+            (
+                "whitespace",
+                upstream("file", &lines(9, "selector \"TeamA\"")),
+                Some(false),
+            ),
+            // A clean replay that edits another path is another patch.
+            ("renamed", renamed.clone(), Some(false)),
+            // A tip that already has the change leaves an empty replay: the
+            // reviewed diff is not what would be published.
+            (
+                "contained",
+                upstream("file", &lines(6, "topic")),
+                Some(false),
+            ),
+            ("conflict", upstream("file", &lines(6, "upstream")), None),
+        ] {
+            // A rewritten publication's pushed replay, then a direct one.
+            let replayed = git.replay(&config, &pull, &commits, &moved).ok();
+            for published in [replayed.as_ref().map(|(head, _)| head.as_str()), None] {
+                match git.same_patches(&config, &pull, &commits, &moved, published) {
+                    Ok(same) => assert_eq!(Some(same), expected, "{case}"),
+                    Err(error) => {
+                        assert_eq!(expected, None, "{case}: {error:#}");
+                        assert!(error.is::<Held>(), "{case}");
+                        assert!(
+                            error.to_string().contains("do not rebase cleanly"),
+                            "{case}: {error:#}"
+                        );
+                    }
+                }
+            }
+        }
+        // A pushed head that is not the replay is not the checked patch.
+        let moved = upstream("other", "other\n");
+        let error = git
+            .same_patches(&config, &pull, &commits, &moved, Some(&approved))
+            .unwrap_err();
+        assert!(error.to_string().contains("is not the replay"), "{error:#}");
     }
 
     #[test]

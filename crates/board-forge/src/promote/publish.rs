@@ -167,6 +167,8 @@ struct Range {
     direct: bool,
     /// The upstream tip compared.
     base: String,
+    /// The moved fork base tip the approved commits must rebase onto unchanged.
+    moved: Option<String>,
 }
 
 struct Prepared {
@@ -179,6 +181,8 @@ struct Prepared {
     introduced: OffsetDateTime,
     /// What the receipts record of the publication.
     cut: rewrite::Cut,
+    /// The moved fork base tip the approval was carried across.
+    moved: Option<String>,
     /// `fresh` with the published head and branch.
     publication: Value,
     what: Publication,
@@ -709,6 +713,23 @@ fn prepare<C: Rest + Transport>(
     if max_writes < needed {
         return Ok(Step::Held(held(repo, number, needed)));
     }
+    // Check the commits that go out, fresh or resumed, on the upstream base
+    // they go onto. A text-only update of a confirmed publication carries no
+    // new commits.
+    if let Some(tip) = range.moved.as_ref().filter(|_| !confirmed) {
+        hold!(
+            git.patch_unchanged(
+                config,
+                target,
+                &fresh,
+                &range.commits,
+                &what.onto,
+                what.rewrite.as_ref().map(|_| what.published.as_str())
+            )?,
+            "fork base moved to {tip} after the PR's head was pushed and the approved commits rebased onto upstream {} change the patch; push a new head and approve it",
+            what.onto
+        );
+    }
     // Keep the evaluated approval and cancellation evidence bound to the
     // writes, across receipt handling and local Git preparation. Check it
     // here, before the first write, so a spent request share defers the
@@ -722,6 +743,7 @@ fn prepare<C: Rest + Transport>(
         reviews,
         introduced: command.introduced,
         cut: range.commits.cut(&what.onto),
+        moved: range.moved,
         publication,
         what,
         confirmed,
@@ -1022,6 +1044,7 @@ fn publish<C: Rest + Transport>(
         reviews,
         introduced,
         cut,
+        moved,
         publication,
         what,
         confirmed,
@@ -1096,7 +1119,11 @@ fn publish<C: Rest + Transport>(
         );
         let check_fork = || -> Result<()> {
             hold!(
-                base_settled(client, repo, &fresh, introduced)? == cut.fork_base,
+                base_settled(client, config, repo, &fresh, introduced)?
+                    == Settled {
+                        base: cut.fork_base.clone(),
+                        moved: moved.clone(),
+                    },
                 "fork base tip changed before publication; retry with fresh evidence"
             );
             Ok(())
@@ -1224,8 +1251,14 @@ fn publish<C: Rest + Transport>(
             return Err(error);
         }
     };
+    // A confirmed text-only update replays no commits, so carries nothing.
+    let carried = moved.filter(|_| !confirmed).map_or(String::new(), |tip| {
+        format!("; approval carried across fork base move to {tip} (rebased patch unchanged)")
+    });
     let Some(status_id) = status_id else {
-        return Ok(format!("promoted {repo}#{number} -> {url} head={head}"));
+        return Ok(format!(
+            "promoted {repo}#{number} -> {url} head={head}{carried}"
+        ));
     };
     let mut body = handoff::success(
         repo,
@@ -1247,7 +1280,9 @@ fn publish<C: Rest + Transport>(
         &format!("repos/{repo}/issues/comments/{status_id}"),
         json!({"body":body}),
     )?;
-    Ok(format!("promoted {repo}#{number} -> {url} head={head}"))
+    Ok(format!(
+        "promoted {repo}#{number} -> {url} head={head}{carried}"
+    ))
 }
 
 fn validate(
@@ -1310,6 +1345,7 @@ fn validate(
         direct,
         tip,
         commits,
+        moved,
         ..
     } = gate
     else {
@@ -1324,6 +1360,7 @@ fn validate(
         behind,
         direct,
         base: tip.context("unpinned publication base")?,
+        moved,
     };
     Ok((command, range, reviews))
 }
