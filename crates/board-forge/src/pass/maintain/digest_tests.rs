@@ -7,10 +7,12 @@ fn markdown(value: &Value) -> String {
 #[test]
 fn candidate_contract_tables() {
     let valid = example(crate::cost::parse_date("2026-10-23").unwrap());
-    validate_digest(include_str!(
-        "../../../../../fixtures/pass/maintain-digest.md"
-    ))
-    .unwrap();
+    let fixture = include_str!("../../../../../fixtures/pass/maintain-digest.md");
+    // The ranking stays in the markdown, beside an unchanged v1 block.
+    for section in ["\n## Today\n\n1. ", "\nCI on main: "] {
+        assert!(fixture.contains(section), "{section}");
+    }
+    validate_digest(fixture).unwrap();
     validate_digest(&markdown(&valid)).unwrap();
     for (pointer, bad) in [
         ("/schema", json!("wrong")),
@@ -114,6 +116,101 @@ fn candidate_contract_tables() {
         empty[*group] = json!([]);
     }
     validate_digest(&markdown(&empty)).unwrap();
+}
+
+/// The Today section of the most repositories and pull requests, with
+/// names of 25 characters, each failing CI and with a draft, fits beside
+/// the longest direction. With names of 80 characters it would not, and
+/// the pass leaves the section out.
+#[test]
+fn today_fits_the_brief() {
+    let config = crate::pass::tests::config(json!({"maintain": {
+        "repos": {"sinceDays": 90, "min": 1, "max": REPOS_LIMIT}, "share": 0.2, "hourUtc": 9,
+        "digest": {"repository": "cgwalters-forge/bot-ops", "issue": 9}, "today": true}}));
+    let maintain = config.maintain.as_ref().unwrap();
+    let date = crate::cost::parse_date("2026-10-23").unwrap();
+    // The direction and the headings `Scheduler::directed` puts around it.
+    let directed = crate::pass::DIRECTION_LIMIT
+        + crate::pass::DIRECTION_HEADING.len()
+        + crate::pass::TASK_HEADING.len()
+        + 6;
+    let ci = |n: usize| Ci {
+        branch: "main".into(),
+        active: 100,
+        failing: vec![99_999_999_999 - n as u64; 50],
+        none: 10,
+    };
+    // The lengths of each owner and repository name, and whether the
+    // section is left out.
+    for (owner, name, left_out) in [(10, 14, false), (39, 40, true)] {
+        let repos: Vec<String> = (0..REPOS_LIMIT)
+            .map(|n| format!("{:o<owner$}/{:r<width$}{n:02}", "", "", width = name - 2))
+            .collect();
+        assert_eq!(repos[0].len(), owner + 1 + name);
+        let pulls: Vec<Pull> = (0..REVIEW_LIMIT)
+            .map(|n| Pull {
+                key: format!("{}#{}", repos[n], 10000 + n),
+                url: format!("https://github.com/{}/pull/{}", repos[n], 10000 + n),
+                sha: "a".repeat(40),
+                head: "a".repeat(HEAD_CHARS),
+            })
+            .collect();
+        let review: Vec<&Pull> = pulls.iter().collect();
+        let today = Today {
+            ci: (repos.iter().enumerate())
+                .map(|(n, r)| (r.clone(), Some(ci(n))))
+                .collect(),
+            drafts: Some(pulls.iter().map(|p| (p.key.clone(), 99_999)).collect()),
+        };
+        let (brief, out) = fitted(Some(&today), |facts| {
+            "d".repeat(directed) + &brief(&config, maintain, date, &repos, &review, 180, facts)
+        });
+        let name = format!("{owner} {name}");
+        assert_eq!(out, left_out, "{name}");
+        assert_eq!(brief.contains("## Today"), !left_out, "{name}");
+        assert!(
+            brief.chars().count() <= crate::plan::PLAN_BRIEF_LIMIT,
+            "{name}: {}",
+            brief.chars().count()
+        );
+    }
+}
+
+/// The CI facts group passing and unread repositories, and link the newest
+/// run of each other one that did not pass.
+#[test]
+fn today_ci_text_table() {
+    let ci = |active, failing: &[u64], none| {
+        Some(Ci {
+            branch: "main".into(),
+            active,
+            failing: failing.to_vec(),
+            none,
+        })
+    };
+    let today = Today {
+        ci: vec![
+            ("a/ok".into(), ci(2, &[], 0)),
+            ("a/bad".into(), ci(3, &[9, 7], 1)),
+            ("a/none".into(), ci(0, &[], 0)),
+            ("a/idle".into(), ci(2, &[], 1)),
+            ("a/new".into(), ci(2, &[], 2)),
+            ("a/gone".into(), None),
+            ("b/ok".into(), ci(1, &[], 0)),
+        ],
+        drafts: None,
+    };
+    assert_eq!(
+        ci_text(&today),
+        "\nCI on each default branch, by each active workflow's latest completed run:\n\
+         - a/bad (main): 2 of 3 not passing, newest https://github.com/a/bad/actions/runs/9; 1 with \
+         no run in the newest 100\n\
+         - a/none (main): no active workflows\n\
+         - a/idle (main): all of 1 with a run passing; 1 with no run in the newest 100\n\
+         - a/new (main): no completed run of its 2 active workflow(s) in the newest 100\n\
+         - passing: a/ok, b/ok\n\
+         - unread: a/gone\n"
+    );
 }
 
 #[test]

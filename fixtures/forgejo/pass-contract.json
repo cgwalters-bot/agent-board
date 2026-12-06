@@ -248,6 +248,7 @@
     "maintain.digest.repository": {"verdict": "refused", "reason": "the digest reads the operator's GitHub pull requests"},
     "maintain.digest.issue": {"verdict": "refused", "reason": "the digest reads the operator's GitHub pull requests"},
     "maintain.hourUtc": {"verdict": "refused", "reason": "the digest reads the operator's GitHub pull requests"},
+    "maintain.today": {"verdict": "refused", "reason": "the digest reads the operator's GitHub pull requests"},
     "overlap.staleDraftHours": {"verdict": "refused", "reason": "reads GitHub branch activity"},
     "overlap.staleHours": {"verdict": "refused", "reason": "moves blocking pull requests on, which is PR follow-up"},
     "pools": {"verdict": "same"},

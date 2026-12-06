@@ -241,6 +241,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
     if !forgejo {
         for name in [
             "holds.memoEpicActivity",
+            "maintain.today",
             "operatorIntakeFirst",
             "pr.baseFailures",
             "pr.recoverAutoMergeQueue",

@@ -103,7 +103,8 @@ is due, and plans its run:
    which sorts each into approve (only a small, low-risk change whose checks
    all passed at that head, with a reason that says so), closer (the
    concern, file and line links at that head, and minutes), waiting (a reply
-   drafted, never sent) or stale (with the reason).
+   drafted, never sent) or stale (with the reason). With `today` set, it
+   also asks for [a Today section](#the-today-section).
 6. The pass reads the digest repository. Where GitHub says it is public
    (`private` false and `visibility` `public`), it starts the run as stage 4
    starts a triage run: unless the weekly budget holds new runs, `wip` runs
@@ -240,6 +241,51 @@ with `start` and an optional `end` line from 1. The view refuses a digest
 that breaks these rules, and skips approving a pull request whose head has
 moved since. These are the run's output: the pass compares them with the
 heads it planned, and never records one the run chose.
+
+### The Today section
+
+With `maintain.today` set (off unless set), the brief asks the digest to
+start with a `## Today` section: one numbered list ranking every pull
+request the groups list across repositories, one sentence each on why it
+sits there. Decisions only the operator can make (direction calls,
+re-reviews after changes were requested) rank first, then merges that are
+ready, then mechanical items such as reruns. A default branch whose CI is
+not passing is an item of its own. The section ends with one `CI on main:`
+line naming each repository as passing, failing or unread, and links each
+pull request's pre-review draft or says none exists. The ranking stays in
+the markdown and the v1 block is unchanged: nothing reads a ranking there,
+as the control app's digest approvals come from the pass's needs-you list.
+`fixtures/pass/maintain-digest.md` shows the section.
+
+The section's facts are read just before the brief is written, public and
+read-only, one page of 100 each. An admitted start with `reserveScheduling`
+counts them in the budget it reserves and reads them as part of the start,
+not from maintain's share:
+
+- For each repository, its default branch (from the visibility read, kept
+  only where it is a plain name), its workflows (more than 100 is unread)
+  and the newest 100 completed runs on that branch. A workflow counts where
+  it is active; its run is the newest whose event is not a pull request's
+  and whose head is the repository's own branch, and it passed where its
+  conclusion is `success`, `neutral` or `skipped`. The brief lists the
+  repositories where all passed together, and for each other one how many
+  did not pass with the newest of those linked, and how many have no run in
+  the page.
+- Where the digest repository was read as public, its open issues labelled
+  `review-draft` (more than 100 is unread). The newest whose title starts
+  `Review draft: OWNER/REPO#N` (then `:` or nothing), opened by the
+  operator or the bot as [review drafts](../review-drafts.md) are, is that
+  pull request's draft. An issue template can label a stranger's issue, so
+  the label alone does not count.
+
+Only numbers, conclusions and a plain branch name reach the brief, never
+a title or workflow name. A repository or the drafts that cannot be read
+appear as unread in the brief and in a line (`maintain: today unread: CI
+of OWNER/REPO, review drafts`); a spent pass budget ends the stage as
+other reads do. A brief that would exceed the plan's 16,000 characters,
+as twenty long repository names beside a long direction can, leaves the
+section out (`maintain: today left out: the brief would exceed 16000
+characters`). Nothing here acknowledges a head ([step 2](#maintain)).
 
 Before requesting publication, runs should save their candidate Markdown and run:
 
