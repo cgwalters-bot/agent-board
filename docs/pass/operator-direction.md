@@ -103,7 +103,14 @@ tracker. This is not a receipt migration across owners: changing the own-space
 boundary can switch claim lookup between the source thread and the tracking
 issue and cause an already handled request to run again. Run URLs, own-space
 membership and leases still follow `dispatchRepo`, as does the
-[standalone poll](../poll.md), which has no such setting.
+[standalone poll](../poll.md), which has no such setting. A run that a stored
+receipt or marker names is read only on `dispatchRepo` or `trackingRepo`, so
+pinning the old caller there keeps its in-flight runs followed; anyone with
+write access can edit those records, so no other repository they name is
+read. Keep that pin, and the old caller, until no open record names it:
+an item whose record names a repository that is not read is held with an
+error. The supervisor reads only `dispatchRepo`. Leases held in the old caller
+stop counting once it moves, so move when its leased runs have finished.
 
 A thread with no matching fork waits for one; see below. Private upstream
 threads are never copied into a fork.

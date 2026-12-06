@@ -521,9 +521,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// attempt-scoped artifact is not available from this API, so do not
     /// attribute a run-scoped report to a rerun. Never read patches or logs.
     /// Only a public caller's report is quoted: its artifacts are already
-    /// readable by anyone who can read the pull request.
-    pub(super) fn empty_fix_reason(&mut self, id: u64, run: &Value) -> Result<Option<String>> {
-        let repo = self.config.dispatch_repo.clone();
+    /// readable by anyone who can read the pull request. And only the
+    /// configured caller's: a recorded `repo` comes from marker state that
+    /// anyone with write access can edit.
+    pub(super) fn empty_fix_reason(
+        &mut self,
+        repo: &str,
+        id: u64,
+        run: &Value,
+    ) -> Result<Option<String>> {
+        if !repo.eq_ignore_ascii_case(&self.config.dispatch_repo) {
+            return Ok(None);
+        }
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
             .policy
@@ -533,7 +542,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let git_ref = self.apply.as_ref().and_then(|a| a.git_ref.as_deref());
         let git_ref = git_ref.unwrap_or(DISPATCH_REF);
         if run["id"].as_u64() != Some(id)
-            || run["repository"]["full_name"] != repo
+            || !text(run, "/repository/full_name").eq_ignore_ascii_case(repo)
             || run["repository"]["private"] != false
             || run["event"] != DISPATCH_EVENT
             || run["head_branch"] != git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref)
@@ -613,7 +622,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         id: u64,
         run: &Value,
     ) -> Result<Option<String>> {
-        let last = self.empty_fix_reason(id, run)?;
+        let last = self.empty_fix_reason(marker.run_repo(&self.config.dispatch_repo), id, run)?;
         let Some(before) = marker
             .empty_before
             .filter(|_| self.config.policy.stop_repeated_empty)
@@ -628,12 +637,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             None
         } else {
-            let url = format!(
-                "{API_ROOT}repos/{}/actions/runs/{before}",
-                self.config.dispatch_repo
-            );
-            self.get_url(&url, Value::clone, true)
-                .and_then(|(earlier, _)| self.empty_fix_reason(before, &earlier))
+            crate::runs::recorded_repo(marker.empty_before_repo.as_deref(), &self.config.callers())
+                .map(str::to_owned)
+                .and_then(|repo| {
+                    let url = format!("{API_ROOT}repos/{repo}/actions/runs/{before}");
+                    let (earlier, _) = self.get_url(&url, Value::clone, true)?;
+                    self.empty_fix_reason(&repo, before, &earlier)
+                })
                 .ok()
                 .flatten()
         };
@@ -656,14 +666,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some(id) = marker.run else {
             return Ok(false);
         };
-        let repo = self.config.dispatch_repo.clone();
+        let repo = marker.run_repo(&self.config.dispatch_repo);
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
             .policy
             .fix_caller_workflow
             .as_deref());
         if run["id"].as_u64() != Some(id)
-            || run["repository"]["full_name"] != repo
+            || !text(run, "/repository/full_name").eq_ignore_ascii_case(repo)
             || run["event"] != DISPATCH_EVENT
             || run["head_branch"] != DISPATCH_REF
             || !workflow.is_some_and(|w| run["path"] == format!("{WORKFLOWS_DIR}{w}"))
@@ -703,7 +713,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             return Ok(false);
         }
-        let Some(check) = check_run_id(&repo, job) else {
+        let Some(check) = check_run_id(repo, job) else {
             return Ok(false);
         };
         let (annotations, next) = self.get_url(
@@ -1655,13 +1665,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 .is_some_and(|at| (self.now - at).whole_seconds() <= FIX_RUN_TIMEOUT_SECONDS)
                 .then_some("an unnamed fix run may still be in flight"));
         };
-        let repo = self.config.dispatch_repo.clone();
-        let error = match self.get(&format!("repos/{repo}/actions/runs/{run}")) {
+        let repo = marker.run_repo(&self.config.dispatch_repo);
+        let error = match self.recorded_fix_run(marker, run) {
             Ok(found) => {
                 return Ok((found["status"] != "completed")
                     .then_some("a recorded fix run is still in flight"));
             }
-            Err(error) if error.is::<crate::github::NotFound>() => error,
+            Err(error)
+                if error.is::<crate::github::NotFound>()
+                    && repo.eq_ignore_ascii_case(&self.config.dispatch_repo) =>
+            {
+                error
+            }
             Err(error) => return Err(error),
         };
         // Only whether the list answers matters, so nothing of it is cached.
@@ -1675,5 +1690,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 "telling a deleted fix run from a hidden one after: {error:#}"
             ))),
         }
+    }
+
+    pub(super) fn recorded_fix_run(&mut self, marker: &Marker, id: u64) -> Result<Value> {
+        let config = self.config;
+        let repo = crate::runs::recorded_repo(marker.run_repo.as_deref(), &config.callers())?;
+        self.get(&format!("repos/{repo}/actions/runs/{id}"))
     }
 }

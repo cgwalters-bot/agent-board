@@ -16,9 +16,12 @@ pub struct Marker {
     pub diagnosed: bool,
     pub sha: Option<String>,
     pub run: Option<u64>,
+    pub run_repo: Option<String>,
     /// With [`PollPolicy::stop_repeated_empty`], the run of the poll's fix
     /// round before this one, which pushed nothing for the same `sha`.
     pub empty_before: Option<u64>,
+    /// The caller `empty_before` ran on, as `run_repo` is for `run`.
+    pub empty_before_repo: Option<String>,
     pub at: Option<String>,
     /// Written next to the label; with the label gone, someone took it off.
     pub stopped: bool,
@@ -175,6 +178,16 @@ impl QueueState {
 }
 
 impl Marker {
+    pub(super) fn run_repo<'a>(&'a self, fallback: &'a str) -> &'a str {
+        self.run_repo.as_deref().unwrap_or(fallback)
+    }
+
+    pub(super) fn bind_run(&mut self, handle: &Handle, repo: &str) -> Result<()> {
+        self.run = Some(run_number(handle)?);
+        self.run_repo = Some(repo.to_owned());
+        Ok(())
+    }
+
     /// The state the marker comment carries, as poll.cjs writes it.
     pub(super) fn state(&self) -> Value {
         let mut state = json!({"rounds": self.rounds});
@@ -192,9 +205,15 @@ impl Marker {
         }
         if let Some(run) = self.run {
             state["run"] = run.into();
+            if let Some(repo) = &self.run_repo {
+                state["run_repo"] = repo.as_str().into();
+            }
         }
         if let Some(run) = self.empty_before {
             state["empty_before"] = run.into();
+            if let Some(repo) = &self.empty_before_repo {
+                state["empty_before_repo"] = repo.as_str().into();
+            }
         }
         if self.stopped {
             state["stopped"] = true.into();
@@ -266,6 +285,7 @@ impl Marker {
             sha: None,
             run: None,
             empty_before: None,
+            empty_before_repo: None,
             at: None,
             continuing: false,
             rebasing: false,
@@ -388,16 +408,36 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
             }
             continue;
         }
+        let prose = text(comment, "/body").lines().nth(1).unwrap_or_default();
+        let run = state["run"].as_u64().filter(|r| *r > 0);
+        let empty_before = state["empty_before"].as_u64().filter(|r| *r > 0);
         let marker = Marker {
-            recovery: state.get("recovery").map(recovery::read),
+            recovery: state
+                .get("recovery")
+                .map(|value| recovery::read(value, prose)),
             id: comment["id"].as_u64(),
             rounds,
             diagnosed: state["diagnosed"]
                 .as_bool()
                 .unwrap_or(rounds > LEGACY_FIX_ROUNDS),
             sha: state["sha"].as_str().map(str::to_owned),
-            run: state["run"].as_u64().filter(|r| *r > 0),
-            empty_before: state["empty_before"].as_u64().filter(|r| *r > 0),
+            run,
+            run_repo: run.and_then(|id| {
+                state
+                    .get("run_repo")
+                    .map(|repo| repo.as_str().unwrap_or_default().into())
+                    .or_else(|| {
+                        let (_, link) = prose.strip_suffix(").")?.rsplit_once(": [run](")?;
+                        Some(link_repo(link, id))
+                    })
+            }),
+            empty_before,
+            // Without it, `empty_before` is a bare ID on the configured caller.
+            empty_before_repo: empty_before.and_then(|_| {
+                state
+                    .get("empty_before_repo")
+                    .map(|repo| repo.as_str().unwrap_or_default().into())
+            }),
             at: state["at"].as_str().map(str::to_owned),
             stopped: state["stopped"].as_bool().unwrap_or(false),
             missing_data_run: state["missing_data_run"].as_u64().filter(|id| *id > 0),
@@ -462,6 +502,15 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
         }
     }
     latest
+}
+
+/// Legacy receipt prose named the run before its repository became durable
+/// marker state. A malformed link is not a bare ID and must not fall back.
+pub(super) fn link_repo(link: &str, id: u64) -> String {
+    crate::runs::run_link(link)
+        .ok()
+        .filter(|(_, linked)| *linked == id)
+        .map_or_else(String::new, |(repo, _)| repo.to_owned())
 }
 
 /// A run that cannot have started: GitHub refused its dispatch with a 4xx, or

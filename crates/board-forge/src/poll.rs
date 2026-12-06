@@ -136,7 +136,7 @@ const MISSING_DATA_ANNOTATION: &str =
     "the run handed back no result because required data was missing; see the run summary";
 const MISSING_DATA_PAGE_LIMIT: usize = 100;
 /// Where a repository's workflows are, as a run's `path` gives them.
-const WORKFLOWS_DIR: &str = ".github/workflows/";
+pub(crate) const WORKFLOWS_DIR: &str = ".github/workflows/";
 /// The connections of `PULL_QUERY` the decision reads as whole. One that is not
 /// known to be complete (more than the query asks for, or no `pageInfo`)
 /// leaves the pull request waiting: a label, a change request, a failed check

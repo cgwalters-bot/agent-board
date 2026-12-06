@@ -557,13 +557,6 @@ fn log_and_record_parsers() {
     assert_eq!(skip_line(&skip.replace("skip:", "skipped:")), None);
     assert_eq!(skip_line(&format!("{skip} trailing")), None);
     assert_eq!(
-        last_run_link(
-            "[a](https://github.com/o/r/actions/runs/1) [b](https://github.com/o/r/actions/runs/22) https://github.com/x/r/actions/runs/3",
-            "o/r"
-        ),
-        Some(22)
-    );
-    assert_eq!(
         item_links(
             "see https://github.com/o/r/issues/3, https://github.com/o/r/pull/4/files and https://github.com/o/r/actions/runs/5"
         ),
@@ -667,21 +660,24 @@ fn epic_records_table() {
         "<!-- agent-board-epic-done: hash -->\nDone".into(),
         &fresh,
     );
-    let request = |id| {
+    let request_on = |id, caller: &str| {
         comment(
             id,
             format!(
-                "<!-- agent-board-dispatch: 8@{old} -->\nhttps://github.com/{}/actions/runs/{id}",
-                s.dispatch_repo
+                "<!-- agent-board-dispatch: 8@{old} -->\nhttps://github.com/{caller}/actions/runs/{id}",
             ),
             &fresh,
         )
     };
+    let request = |id| request_on(id, &s.dispatch_repo);
     let mut foreign = plan.clone();
     foreign["author"]["login"] = json!("outsider");
     let mut edited = plan.clone();
     edited["lastEditedAt"] = json!(fresh);
     edited["editor"] = json!({"login":"outsider"});
+    let mut edited_request = request_on(2, "example/outgoing");
+    edited_request["lastEditedAt"] = json!(fresh);
+    edited_request["editor"] = json!({"login":"outsider"});
     let mut stale_request = request(2);
     stale_request["createdAt"] = json!(old);
     let mut duplicate = empty.clone();
@@ -772,6 +768,20 @@ fn epic_records_table() {
         ("stale unanswered", vec![stale_request], "success", "fail"),
         ("fresh unanswered", vec![request(2)], "success", "ok"),
         ("one failed run", vec![request(2)], "failure", "ok"),
+        // A run on a repository other than `dispatchRepo` is never read,
+        // so it is not known to have failed.
+        (
+            "previous caller",
+            vec![request_on(2, "example/outgoing")],
+            "failure",
+            "ok",
+        ),
+        (
+            "edited request",
+            vec![edited_request],
+            "failure",
+            "unavailable",
+        ),
         (
             "successful runs",
             vec![request(2), request(3), request(4)],
@@ -822,6 +832,7 @@ fn epic_records_table() {
                 );
             }
             if path.contains("/actions/runs/") {
+                assert!(!path.contains("example/outgoing"), "{name}: {path}");
                 return Ok(
                     json!({"status":"completed", "conclusion":conclusion, "html_url":"https://github.com/example/control/actions/runs/2"}),
                 );
@@ -988,6 +999,9 @@ fn collector_reads_scheduler_logs_records_runs_annotations_and_pull_requests() {
     let log = |idle: bool| {
         [
             "2026-10-15T11:50:32.1Z example/project#5 (epic example/project#1) skip: plan https://github.com/example/project/issues/5#issuecomment-1 was dispatched already, https://github.com/example/project/issues/5#issuecomment-2".to_owned(),
+            // Receipts naming a repository other than `dispatchRepo`.
+            "2026-10-15T11:50:33.1Z example/project#6 (epic example/project#1) skip: plan https://github.com/example/project/issues/6#issuecomment-1 was dispatched already, https://github.com/example/project/issues/6#issuecomment-3".to_owned(),
+            "2026-10-15T11:50:34.1Z example/project#7 (epic example/project#1) skip: plan https://github.com/example/project/issues/7#issuecomment-1 was dispatched already, https://github.com/example/project/issues/7#issuecomment-4".to_owned(),
             format!("2026-10-15T11:50:41.4Z \x1b[0m{}", if idle { "idle: 7 slot(s) free and nothing started; skipped: plan was dispatched already 1" } else { "1 dispatched" }),
             "2026-10-15T11:51:20.7Z example/project#1 idle: minimum planning interval has not elapsed".to_owned(),
             "2026-10-15T11:51:21.7Z needs-supervisor: promotion handoff example/project#12: handoff needs one deterministic source issue; skipped".to_owned(),
@@ -1067,6 +1081,15 @@ fn collector_reads_scheduler_logs_records_runs_annotations_and_pull_requests() {
                 "body": "<!-- agent-board-dispatch: 1@2026-10-15T00:00:00Z -->\nDispatched: [run](https://github.com/example/control/actions/runs/40)."}),
                 );
             }
+            for (id, issue) in [(3, 6), (4, 7)] {
+                if path == format!("/repos/example/project/issues/comments/{id}") {
+                    return Ok(
+                        json!({"user": {"login": bot}, "node_id": format!("IC_{id}"), "html_url": format!("https://github.com/example/project/issues/{issue}#issuecomment-{id}"),
+                    "body": format!("<!-- agent-board-dispatch: 1@2026-10-15T00:00:00Z -->\nDispatched: [run](https://github.com/example/outgoing/actions/runs/4{id}).")}),
+                    );
+                }
+            }
+            assert!(!path.starts_with("/repos/example/outgoing/"), "{path}");
             if path == format!("{root}/actions/runs/40") {
                 return Ok(run(40, "implement example/project#5", json!({})));
             }
@@ -1162,6 +1185,8 @@ fn collector_reads_scheduler_logs_records_runs_annotations_and_pull_requests() {
             url(40)
         ])
     );
+    let stuck = snapshot.observations["stuck"].as_ref().unwrap();
+    assert_eq!(stuck.len(), 1, "{stuck:?}");
     // Only the newest failure of a target counts, and only a recurring reason.
     let reasons: Vec<Value> = snapshot.observations["failures"]
         .as_ref()

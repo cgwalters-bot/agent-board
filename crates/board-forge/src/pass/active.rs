@@ -160,7 +160,6 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         &self,
         facts: &Facts,
         comments: &[plan::Comment],
-        target: &Target,
     ) -> Result<Option<(&'static str, Hold)>> {
         let writers = self.writers();
         let mut runs = BTreeSet::new();
@@ -265,8 +264,9 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         let mut since = from.changed;
         if let Some(record) = record {
             since = since.max(record.changed);
-            if let Some(id) = epics::record_run(&record.body) {
-                let url = format!("{API_ROOT}repos/{}/actions/runs/{id}", target.caller);
+            if let Some(link) = crate::runs::receipt_link(&record.body) {
+                let (repo, id) = crate::runs::caller_link(link, &self.config.callers())?;
+                let url = format!("{API_ROOT}repos/{repo}/actions/runs/{id}");
                 let run = self.kept().get(&url, None)?;
                 ensure!(run.status == 200, "research run: HTTP {}", run.status);
                 if ACTIVE_RUNS.contains(&text(&run.body, "/status")) {

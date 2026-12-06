@@ -1387,6 +1387,46 @@ fn round_wait_clocks_and_outage_refund() {
 }
 
 #[test]
+fn stored_run_stop_names_an_earlier_callers_conclusion_only_when_public() {
+    let cfg = config();
+    // The marker's caller, the run's `repository.private`, and whether the
+    // stop names the conclusion.
+    for (caller, private, named) in [
+        (None, Value::Null, true),
+        (Some("example/outgoing"), json!(true), false),
+        (Some("example/outgoing"), Value::Null, false),
+        (Some("example/outgoing"), json!(false), true),
+    ] {
+        let marker = Marker {
+            run: Some(7),
+            run_repo: caller.map(str::to_owned),
+            ..Marker::default()
+        };
+        let run = json!({"status": "completed", "conclusion": "failure", "run_attempt": 2,
+                "updated_at": now().format(&Rfc3339).unwrap(),
+                "repository": {"private": private}});
+        let decision = started(
+            &cfg,
+            &marker,
+            (Some(&run), &Outages::Off),
+            HEAD,
+            "test",
+            now(),
+        );
+        assert_eq!(decision.action, "needs-human", "{caller:?}");
+        // A rerun's attempt says as much as the conclusion.
+        for shown in ["(failure)", "again after a rerun"] {
+            assert_eq!(
+                decision.reason.contains(shown),
+                named,
+                "{caller:?}: {}",
+                decision.reason
+            );
+        }
+    }
+}
+
+#[test]
 fn outage_wait_keeps_the_latest_round_clock() {
     let cfg = config();
     let older = now() - time::Duration::hours(30);
@@ -2030,6 +2070,77 @@ fn red_checks_revalidate_before_writing() {
                 usize::from(action == "fix" && case == "unchanged")
             );
         }
+    }
+}
+
+#[test]
+fn stored_run_fix_marker_survives_a_caller_change_and_a_hold() {
+    // The previous caller is `trackingRepo`; a repository the configuration
+    // does not name is never read, as if missing.
+    let mut cfg = config();
+    cfg.tracking_repo = "example/outgoing".into();
+    for (caller, structured, held, missing) in [
+        (cfg.dispatch_repo.as_str(), true, false, false),
+        ("example/outgoing", true, false, false),
+        ("example/outgoing", false, false, false),
+        ("example/outgoing", false, true, true),
+        ("example/outgoing", false, false, true),
+        ("example/stranger", true, false, true),
+        ("example/stranger", false, false, true),
+    ] {
+        let mut fake = github();
+        let path = format!("repos/{caller}/actions/runs/7");
+        if missing {
+            fake.missing.push(format!("{API_ROOT}{path}"));
+        } else {
+            fake.page(
+                &path,
+                None,
+                None,
+                json!({"status": "completed", "conclusion": "failure"}),
+            );
+        }
+        let mut state = json!({"rounds": FIX_ROUNDS, "sha": HEAD, "run": 7});
+        let link = format!("https://github.com/{caller}/actions/runs/7");
+        let prose = if structured {
+            state["run_repo"] = json!(caller);
+            "Fix round.".into()
+        } else {
+            format!("Fix round: [run]({link}).")
+        };
+        fake.page(
+            &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+            None,
+            None,
+            json!([{"id":5,"user":{"login":BOT},"body":marker_body(&state, &prose)}]),
+        );
+        if held {
+            fake.pulls.insert(470, pull("pull-470", json!({"labels": {"nodes": [{"name": LABEL}], "pageInfo": {"hasNextPage": false}}})));
+        }
+        let dispatcher = Fake::default();
+        let out = run(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.errors,
+            usize::from(missing && !held),
+            "{caller}: {:?}",
+            out.lines
+        );
+        if held {
+            assert_eq!(out.steps[0].action, "skip", "{:?}", out.lines);
+        } else if !missing {
+            assert_eq!(out.steps[0].action, "merge", "{:?}", out.lines);
+        }
+        assert!(dispatcher.writes.borrow().is_empty());
     }
 }
 

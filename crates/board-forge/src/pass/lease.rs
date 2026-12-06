@@ -35,10 +35,17 @@ const MOVED: [&str; 2] = ["Update is not a fast forward", "Reference does not ex
 /// A lease commit's message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lease {
-    /// The run that holds it, in `dispatchRepo`; zero reserves a dispatch
+    /// The run that holds it; zero reserves a dispatch
     /// whose run is not yet known. Such a reservation holds until bound
     /// to the dispatch response's run or expired, including ambiguous starts.
     pub run: u64,
+    /// Absent on legacy leases, which used the repository holding the ref.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::runs::read_repo"
+    )]
+    pub run_repo: Option<String>,
     /// `OWNER/REPO#N`.
     pub item: String,
     pub pool: String,
@@ -47,6 +54,14 @@ pub struct Lease {
     /// Taken with the operator's `--override`, past `wip` and pacing.
     #[serde(default, rename = "override", skip_serializing_if = "is_false")]
     pub overridden: bool,
+}
+
+impl Lease {
+    fn local_to(&self, repo: &str) -> bool {
+        self.run_repo
+            .as_deref()
+            .is_none_or(|caller| caller.eq_ignore_ascii_case(repo))
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -187,7 +202,9 @@ pub fn read(client: &impl Rest, repo: &str, now: OffsetDateTime) -> Result<Vec<F
                     Some(format!("expired {}", held.lease.expires_at))
                 }
                 Some(_) if held.lease.run == 0 => None,
-                Some(_) => run_ended(client, repo, held.lease.run, now).unwrap_or(None),
+                Some(_) => crate::runs::recorded_repo(held.lease.run_repo.as_deref(), &[repo])
+                    .and_then(|caller| run_ended(client, caller, held.lease.run, now))
+                    .unwrap_or(None),
             },
         };
         found.push(Found {
@@ -312,7 +329,12 @@ fn unleased(
     let leased: BTreeSet<u64> = found
         .iter()
         .filter(|f| f.live())
-        .filter_map(|f| f.held.as_ref().map(|h| h.lease.run))
+        .filter_map(|f| {
+            f.held
+                .as_ref()
+                .filter(|h| h.lease.local_to(&config.dispatch_repo))
+                .map(|h| h.lease.run)
+        })
         .collect();
     let mut active = BTreeSet::new();
     for status in ACTIVE_RUNS {
@@ -386,7 +408,12 @@ pub fn admit(
     let found = read(client, repo, now)?;
     let own = (found.iter().filter(|f| f.live()))
         .filter_map(|f| f.held.as_ref())
-        .find(|h| request.run != 0 && h.lease.run == request.run && h.lease.pool == pool);
+        .find(|h| {
+            request.run != 0
+                && h.lease.run == request.run
+                && h.lease.pool == pool
+                && h.lease.local_to(repo)
+        });
     if let Some(held) = own {
         lines.push(format!("admit: run {} holds it already", request.run));
         return Ok(Ok(held.clone()));
@@ -437,6 +464,7 @@ pub fn admit(
     };
     let lease = Lease {
         run: request.run,
+        run_repo: (request.run != 0).then(|| repo.clone()),
         item: request.item.display(),
         pool: pool.to_owned(),
         taken_at: stamp(now)?,
@@ -486,9 +514,9 @@ fn deduplicate(
     let found = read(client, repo, now)?;
     let mut own = (found.iter().filter(|f| f.live()))
         .filter(|f| {
-            f.held
-                .as_ref()
-                .is_some_and(|h| h.lease.run == request.run && h.lease.pool == request.pool)
+            f.held.as_ref().is_some_and(|h| {
+                h.lease.run == request.run && h.lease.pool == request.pool && h.lease.local_to(repo)
+            })
         })
         .collect::<Vec<_>>();
     own.sort_by_key(|f| f.slot);
@@ -678,6 +706,7 @@ impl<C: Rest, D: Rest> Dispatch<'_, C, D> {
             if found.held.as_ref() == Some(held) {
                 let mut bound = held.lease.clone();
                 bound.run = run;
+                bound.run_repo = Some(self.config.dispatch_repo.clone());
                 // A caller may have adopted it already. Never overwrite
                 // a new generation, even if the answer arrives late.
                 write(
@@ -702,7 +731,8 @@ pub fn release(
 ) -> Result<Vec<String>> {
     let mut lines = Vec::new();
     for found in read(client, repo, now)? {
-        let own = (found.held.as_ref()).is_some_and(|h| h.lease.run == run && h.lease.pool == pool);
+        let own = (found.held.as_ref())
+            .is_some_and(|h| h.lease.run == run && h.lease.pool == pool && h.lease.local_to(repo));
         if own && free(client, repo, &found, &format!("released by run {run}"))? {
             lines.push(format!("release {}", found.name));
         }

@@ -480,7 +480,11 @@ fn newest_request<'c>(comments: &'c [Comment], writers: &[&str]) -> Option<&'c C
 
 /// Health facts from the same records stage 3 reads, and unanswered planning
 /// runs, newest first. No board or sub-issue census is needed.
-pub(crate) fn health(comments: &[Comment], operator: &str, bot: &str) -> Result<(Value, Vec<u64>)> {
+pub(crate) fn health<'a>(
+    comments: &'a [Comment],
+    operator: &str,
+    bot: &str,
+) -> Result<(Value, Vec<&'a str>)> {
     if comments
         .iter()
         .any(|c| c.body.starts_with(super::LIVING_STATUS_MARKER) && plan::written_by(c, bot))
@@ -531,7 +535,10 @@ pub(crate) fn health(comments: &[Comment], operator: &str, bot: &str) -> Result<
             .collect();
         requests.sort_by_key(|c| std::cmp::Reverse(c.changed));
         // A request whose run was not confirmed breaks the known streak.
-        let runs = requests.iter().map_while(|c| record_run(&c.body)).collect();
+        let runs = requests
+            .iter()
+            .map_while(|c| crate::runs::receipt_link(&c.body))
+            .collect();
         return Ok((item, runs));
     }
     if let Some(from) = plan {
@@ -670,7 +677,7 @@ pub(super) enum Next {
     Unanswered {
         record: String,
         at: OffsetDateTime,
-        run: Option<u64>,
+        run: Option<String>,
         retried: Option<String>,
     },
     /// Due to be planned, and why.
@@ -818,7 +825,7 @@ pub(super) fn decide(i: &Inputs) -> Next {
                         return Next::Unanswered {
                             record: q.url.clone(),
                             at: q.changed,
-                            run: record_run(&q.body),
+                            run: crate::runs::receipt_link(&q.body).map(str::to_owned),
                             retried: retried(i.comments, &writers, q),
                         };
                     }
@@ -900,7 +907,7 @@ pub(super) fn decide(i: &Inputs) -> Next {
         return Next::Unanswered {
             record: q.url.clone(),
             at: q.changed,
-            run: record_run(&q.body),
+            run: crate::runs::receipt_link(&q.body).map(str::to_owned),
             retried: retried(i.comments, &writers, q),
         };
     }
@@ -2051,21 +2058,22 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             } => {
                 // When the request is unresolved, from which its retry is
                 // timed, and how its run ended.
-                let ended = match run {
+                let ended = match &run {
                     None => ((self.now - at).whole_seconds() >= UNCONFIRMED_SECONDS)
                         .then(|| (at, "GitHub did not name its run".to_owned())),
-                    Some(run) => match self.finished(run) {
-                        Ok(Some((done, how))) => ((self.now - done).whole_seconds()
+                    Some(link) => match crate::runs::caller_link(link, &self.config.callers())
+                        .and_then(|(repo, run)| self.finished(repo, run).map(|ended| (run, ended)))
+                    {
+                        Ok((run, Some((done, how)))) => ((self.now - done).whole_seconds()
                             >= ANSWER_SECONDS)
                             .then(|| (done, format!("its run {run} {how}"))),
-                        Ok(None) => None,
+                        Ok((_, None)) => None,
                         Err(error) => {
                             self.report.error(
-                                &format!("epic {} planning run {run}", facts.issue.display()),
+                                &format!("epic {} planning run", facts.issue.display()),
                                 &error,
                             );
-                            let why =
-                                format!("its planning run {run} could not be read: {error:#}");
+                            let why = format!("its planning run could not be read: {error:#}");
                             self.epic_held(facts, Hold::new(HoldKind::Unreadable, why));
                             return;
                         }
@@ -2122,18 +2130,24 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     /// When the caller's run `id` finished and how, or `None` while it runs.
     /// A run deleted since is finished, and one [`Self::ended`] while
     /// `in_progress` is finished with no conclusion.
-    fn finished(&self, id: u64) -> Result<Option<(OffsetDateTime, String)>> {
-        let repo = &self.config.dispatch_repo;
+    fn finished(&self, repo: &str, id: u64) -> Result<Option<(OffsetDateTime, String)>> {
         let url = format!("{API_ROOT}repos/{repo}/actions/runs/{id}");
         let response = self.client.get(&url, None)?;
         let ended = |run: &Value| run["status"] == "completed" || self.ended(repo, run);
+        let caller = repo.eq_ignore_ascii_case(&self.config.dispatch_repo);
         match response.status {
-            404 => Ok(Some((OffsetDateTime::UNIX_EPOCH, "was deleted".into()))),
+            404 if caller => Ok(Some((OffsetDateTime::UNIX_EPOCH, "was deleted".into()))),
             200 if ended(&response.body) => Ok(Some((
                 time(&response.body, "updated_at").context("the run has no update time")?,
+                // The board publishes this; only the configured caller's or
+                // a public run's conclusion is quoted.
                 match response.body["conclusion"].as_str() {
-                    Some(conclusion) => format!("ended {conclusion}"),
-                    None => "ended".into(),
+                    Some(conclusion)
+                        if caller || response.body["repository"]["private"] == false =>
+                    {
+                        format!("ended {conclusion}")
+                    }
+                    _ => "ended".into(),
                 },
             ))),
             200 => Ok(None),

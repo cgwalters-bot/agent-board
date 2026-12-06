@@ -758,15 +758,39 @@ fn recovery_result_pass(fake: Fake, result: Value, state: Value, run_change: Val
 }
 
 fn recovery_result_pass_with(cfg: &Config, poll_state: State, mut fake: Fake, result: Value, state: Value, run_change: Value) -> (Outcome, Fake, Fake) {
-    let mut run_value = json!({"id": 1234, "repository": {"full_name": cfg.dispatch_repo}, "path": ".github/workflows/dispatch.yml", "event": DISPATCH_EVENT, "head_branch": DISPATCH_REF, "status": "completed", "conclusion": "success"});
+    let repo = state["recovery"]["run_repo"].as_str().unwrap_or(&cfg.dispatch_repo);
+    let mut run_value = json!({"id": 1234, "repository": {"full_name": repo}, "path": ".github/workflows/dispatch.yml", "event": DISPATCH_EVENT, "head_branch": DISPATCH_REF, "status": "completed", "conclusion": "success"});
     for (key, value) in run_change.as_object().unwrap() { run_value[key] = value.clone(); }
-    fake.page(&format!("repos/{}/actions/runs/1234", cfg.dispatch_repo), None, None, run_value);
+    fake.page(&format!("repos/{repo}/actions/runs/1234"), None, None, run_value);
     let mut comments = vec![json!({"id": 5, "user": {"login": BOT}, "body": marker_body(&state, "Triage reserved")})];
     if !result.is_null() { comments.push(result); }
     fake.rest.get_mut(&format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100")).unwrap().3 = json!(comments);
     let dispatcher = Fake::default();
     let out = run(&fake, &fake, cfg, poll_state, &[], &[REPO.into()], applying(&dispatcher), now()).unwrap();
     (out, fake, dispatcher)
+}
+
+#[test]
+fn stored_run_triage_reservation_uses_its_caller() {
+    // The previous caller is `trackingRepo`; a repository the configuration
+    // does not name is never read.
+    let mut cfg = config();
+    cfg.policy = recovery_policy();
+    cfg.tracking_repo = "example/outgoing".into();
+    for (repo, trusted) in [("example/outgoing", true), (cfg.dispatch_repo.as_str(), true), ("example/stranger", false)] {
+        let state = json!({"rounds": FIX_ROUNDS, "sha": "older", "recovery": {"head": HEAD, "run": 1234, "run_repo": repo,
+            "at": "2026-10-12T01:00:00Z", "granted": false, "pending": true, "attempts": 2}});
+        let body = format!("```agent-board-pr-triage\n{}\n```", json!({"head": HEAD, "run":1234, "decision":"more-rounds", "reason":"Use a fresh base", "question":null}));
+        let result = json!({"id": 6, "user": {"login": BOT}, "body":body});
+        let (out, _, dispatcher) = recovery_result_pass_with(&cfg, State::default(), github(), result, state, json!({}));
+        assert_eq!(out.errors, usize::from(!trusted), "{repo}: {:?}", out.lines);
+        if trusted {
+            assert_eq!(out.steps[0].action, "triage-grant", "{repo}: {:?}", out.lines);
+        } else {
+            assert!(out.lines.iter().any(|l| l.contains("is not a configured caller")), "{:?}", out.lines);
+        }
+        assert!(dispatcher.writes.borrow().is_empty());
+    }
 }
 
 #[test]

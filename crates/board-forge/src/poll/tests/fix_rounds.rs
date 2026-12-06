@@ -306,6 +306,9 @@ pub(super) fn applied_comments(
     capped_comments(fake, policy, change, comments, (git_ref, true), None)
 }
 
+/// `trackingRepo` in [`capped_comments`]: the caller a move left behind.
+const EARLIER_CALLER: &str = "example/outgoing";
+
 /// [`applied_comments`] under `caps`, applied or, with `apply` false,
 /// previewed.
 pub(super) fn capped_comments(
@@ -354,6 +357,8 @@ pub(super) fn capped_comments(
     );
     let mut cfg = config();
     cfg.policy = policy;
+    // The caller dispatch moved from, which markers may still name.
+    cfg.tracking_repo = EARLIER_CALLER.into();
     let outcome = run_capped(
         &fake,
         &fake,
@@ -3645,11 +3650,30 @@ fn stop_repeated_empty_ends_the_rounds_on_a_head() {
     let second = json!({"rounds": 2, "sha": HEAD, "at": at, "run": 79, "empty_before": 78});
     let after_answer = json!({"rounds": 1, "sha": HEAD, "at": at, "run": 79, "answering": true});
     let moved = json!({"rounds": 1, "sha": "older", "at": at, "run": 79});
+    // Runs that stay on the caller they were dispatched to after a switch.
+    let earlier = EARLIER_CALLER;
+    let mut first_earlier = first.clone();
+    first_earlier["run_repo"] = earlier.into();
+    let mut second_earlier = second.clone();
+    second_earlier["run_repo"] = earlier.into();
+    second_earlier["empty_before_repo"] = earlier.into();
     // Name, the setting, the marker, and the next marker's `empty_before`
     // where a round starts, else none for a stop.
     for (case, enabled, state, recorded) in [
         ("a first empty round", true, &first, Some(Some(79))),
+        (
+            "a first empty round on an earlier caller",
+            true,
+            &first_earlier,
+            Some(Some(79)),
+        ),
         ("a second empty round", true, &second, None),
+        (
+            "a second empty round on an earlier caller",
+            true,
+            &second_earlier,
+            None,
+        ),
         // The earlier reason is best effort; the current one is still quoted.
         ("an unreadable earlier run", true, &second, None),
         ("the setting off", false, &second, Some(None)),
@@ -3660,6 +3684,11 @@ fn stop_repeated_empty_ends_the_rounds_on_a_head() {
     ] {
         let mut fake = github();
         let unreadable = case == "an unreadable earlier run";
+        let caller = if case.ends_with("on an earlier caller") {
+            earlier
+        } else {
+            caller
+        };
         for (run, message) in [
             (78, "Nothing in the review to change."),
             (79, "The review's point is already addressed."),
@@ -3724,14 +3753,20 @@ fn stop_repeated_empty_ends_the_rounds_on_a_head() {
                 .rev()
                 .find_map(|(_, v)| v["body"].as_str())
                 .unwrap();
-            let repeated = case == "a second empty round" || unreadable;
+            let repeated = case.starts_with("a second empty round") || unreadable;
             assert_eq!(
-                line.contains(
-                    "fix round 1's run https://github.com/cgwalters-forge/tracker/actions/runs/78 pushed nothing for it either, so no more rounds on this head"
-                ),
+                line.contains(&format!(
+                    "fix round 1's run https://github.com/{caller}/actions/runs/78 pushed nothing for it either, so no more rounds on this head"
+                )),
                 repeated,
                 "{case}: {line}"
             );
+            // An earlier caller's run is named, but its report is not quoted:
+            // marker state chose its repository.
+            if caller == earlier {
+                assert!(!body.contains("(unverified)"), "{case}: {body}");
+                continue;
+            }
             // Both reasons, each named by its round, else the one as before.
             let reasons = if unreadable {
                 "(unverified): (fix round 2) The review's point is already addressed&#46;\n"
@@ -3754,6 +3789,11 @@ fn stop_repeated_empty_ends_the_rounds_on_a_head() {
             BOT,
         );
         assert_eq!(marker.empty_before, recorded, "{case}: {body}");
+        assert_eq!(
+            marker.empty_before_repo.as_deref(),
+            state.get("run_repo").and_then(Value::as_str),
+            "{case}: {body}"
+        );
         assert_eq!(
             marker.rounds,
             state["rounds"].as_u64().unwrap() + 1,

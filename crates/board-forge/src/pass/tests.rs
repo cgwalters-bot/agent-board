@@ -15592,6 +15592,179 @@ fn closing_pull(replay: &mut Replay, (repo, number): (&str, u64), author: &str) 
     }
 }
 
+#[test]
+fn stored_run_on_previous_caller_gates_replanning_but_allows_merge_recognition() {
+    // The previous caller is `trackingRepo`, as a move pins it.
+    let old = "cgwalters-forge/previous-caller";
+    let link = format!("https://github.com/{old}/actions/runs/{MERGED_RUN}");
+    let stranger = format!("https://github.com/example/stranger/actions/runs/{MERGED_RUN}");
+    const LINK: Option<&str> = None;
+    const RECENT: &str = "2026-10-23T14:00:00Z";
+    const REPLANNED: &str = "start triage cgwalters-forge/tracker#468";
+    const DISPATCH: &str = ".github/workflows/dispatch.yml";
+    const MERGED: &str = "merged and finishes it; close as completed";
+    let held = "'s run failed on cgwalters-forge/previous-caller; this pass only reruns on";
+    // An in-progress run's `conclusion` here is its one job's status.
+    for (field, http, status, conclusion, (created, path), reruns, has_merge, expected) in [
+        (
+            LINK,
+            200,
+            "in_progress",
+            "in_progress",
+            (RECENT, DISPATCH),
+            false,
+            false,
+            "recorded run is not known to have finished",
+        ),
+        // Its jobs all finished long ago: it ended, as on the caller.
+        (
+            LINK,
+            200,
+            "in_progress",
+            "completed",
+            (RECENT, DISPATCH),
+            false,
+            false,
+            REPLANNED,
+        ),
+        // A link to a repository the configuration does not name is refused.
+        (
+            Some(&stranger),
+            200,
+            "completed",
+            "failure",
+            (RECENT, DISPATCH),
+            true,
+            false,
+            "is not a configured caller",
+        ),
+        (
+            LINK,
+            404,
+            "",
+            "",
+            (RECENT, DISPATCH),
+            false,
+            false,
+            "recorded run: GitHub HTTP status 404",
+        ),
+        // A merged pull request needs no read of the old caller.
+        (LINK, 404, "", "", (RECENT, DISPATCH), false, true, MERGED),
+        (
+            LINK,
+            200,
+            "completed",
+            "failure",
+            (RECENT, DISPATCH),
+            true,
+            true,
+            MERGED,
+        ),
+        (
+            LINK,
+            200,
+            "completed",
+            "failure",
+            (RECENT, DISPATCH),
+            true,
+            false,
+            held,
+        ),
+        // Not re-run on its caller either: replanned as before.
+        (
+            LINK,
+            200,
+            "completed",
+            "cancelled",
+            (RECENT, DISPATCH),
+            true,
+            false,
+            REPLANNED,
+        ),
+        (
+            LINK,
+            200,
+            "completed",
+            "failure",
+            ("2026-10-01T00:00:00Z", DISPATCH),
+            true,
+            false,
+            REPLANNED,
+        ),
+        (
+            LINK,
+            200,
+            "completed",
+            "failure",
+            (RECENT, ".github/workflows/other.yml"),
+            true,
+            false,
+            REPLANNED,
+        ),
+        (
+            LINK,
+            200,
+            "completed",
+            "failure",
+            (RECENT, DISPATCH),
+            false,
+            false,
+            REPLANNED,
+        ),
+        // A malformed field is an error, not a dispatch with no named run.
+        (
+            Some("broken"),
+            200,
+            "completed",
+            "failure",
+            (RECENT, DISPATCH),
+            true,
+            false,
+            "expected a GitHub Actions run link",
+        ),
+    ] {
+        let mut replay = without_epics(replay());
+        only(&mut replay, &["cgwalters-forge/tracker#468"]);
+        for note in comments_468(&mut replay) {
+            let body = text(note, "/body");
+            if body.contains(plan::DISPATCH_MARKER) {
+                let url = crate::runs::receipt_link(body).unwrap();
+                note["body"] = body.replace(url, field.unwrap_or(&link)).into();
+            }
+        }
+        let run = format!("{API_ROOT}repos/{old}/actions/runs/{MERGED_RUN}");
+        replay.requests.push(json!({"request": {"get": &run},
+            "answer": {"status": http, "headers": {}, "body": {"id": MERGED_RUN, "status": status, "conclusion": conclusion, "created_at": created, "path": path}}}));
+        if status == "in_progress" {
+            let job = json!({"status": conclusion, "completed_at": "2026-10-23T14:10:00Z"});
+            replay.requests.push(json!({"request": {"get": format!("{run}/jobs?per_page=100")},
+                "answer": {"status": 200, "headers": {}, "body": {"total_count": 1, "jobs": [job]}}}));
+        }
+        if has_merge {
+            closing(&mut replay);
+            let (variables, read) = close_read_468();
+            replay.requests.push(
+                json!({"request": graphql_key(CLOSE_QUERY, &variables), "answer": {"data": read}}),
+            );
+        }
+        let report = preview(
+            &config(json!({"replanAfterDays": 1, "reruns": reruns, "trackingRepo": old})),
+            &replay,
+        );
+        assert!(
+            report.lines.iter().any(|l| l.contains(expected)),
+            "{expected}: {:?}",
+            report.lines
+        );
+        assert_eq!(
+            report.lines.iter().any(|l| l.starts_with("start ")),
+            expected == REPLANNED,
+            "{:?}",
+            report.lines
+        );
+    }
+}
+
 /// With `replanAfterDays`, an issue whose implement plan's run ended and
 /// that is still open is triaged once, that many days after the plan's
 /// dispatch record; a triage plan's record is left to `triageFollowUpDays`.

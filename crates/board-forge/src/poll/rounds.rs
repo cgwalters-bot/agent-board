@@ -247,6 +247,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             },
             sha: Some(head.to_owned()),
             run: None,
+            run_repo: None,
+            empty_before_repo: empty_before.and(superseded.run_repo.clone()),
             empty_before,
             at: Some(self.now.replace_nanosecond(0)?.format(&Rfc3339)?),
             stopped: false,
@@ -334,7 +336,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some(run) = run else {
             return Ok("run started".into());
         };
-        marker.run = Some(run_number(&run)?);
+        marker.bind_run(&run, &self.config.dispatch_repo)?;
         self.record_run(repo, &marker, &format!("{of}: [run]({}).", run.url))?;
         Ok(run.url)
     }

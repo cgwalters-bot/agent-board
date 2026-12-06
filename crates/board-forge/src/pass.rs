@@ -646,7 +646,8 @@ pub struct Config {
     /// files and finds again: the tracking issues of operator comments on
     /// someone else's pull request or outside our own space, their claims,
     /// and the staged direction of a midstream fork with issues disabled
-    /// ([`Self::tracking_repo`]). Run URLs still name `dispatchRepo`. Lets
+    /// ([`Self::tracking_repo`]). Run URLs still name `dispatchRepo`; stored
+    /// records may still name runs here ([`Self::callers`]). Lets
     /// dispatch move to another repository while the issues stay where
     /// they are (cgwalters-forge/agent-board#1157).
     pub tracking_repo: Option<String>,
@@ -2397,6 +2398,13 @@ impl Config {
     /// direction: `trackingRepo`, else `dispatchRepo`.
     pub(crate) fn tracking_repo(&self) -> &str {
         self.tracking_repo.as_deref().unwrap_or(&self.dispatch_repo)
+    }
+
+    /// The callers whose runs a stored record may name
+    /// ([`crate::runs::recorded_repo`]): `dispatchRepo`, and `trackingRepo`,
+    /// which a move pins to the old caller.
+    pub(crate) fn callers(&self) -> [&str; 2] {
+        [&self.dispatch_repo, self.tracking_repo()]
     }
 
     /// Whether an epic in `repository` may be live: `epics.repository`, or
@@ -9255,7 +9263,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 let comments = plan::issue_comments(&self.client, at)?;
                 // This is the final fresh read, not the candidate's look-ahead.
                 self.kept.borrow_mut().reads.clear();
-                if let Some((rule, held)) = self.active_work(&facts, &comments, target)? {
+                if let Some((rule, held)) = self.active_work(&facts, &comments)? {
                     return Ok(Some(self.active_hold(
                         rule,
                         Hold {
@@ -9362,7 +9370,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             return Ok(Step::Hold(under.hold.clone()));
         }
         if config.skip_active_work {
-            match self.active_work(&facts, &comments, target) {
+            match self.active_work(&facts, &comments) {
                 Ok(Some((rule, held))) => return Ok(self.active_hold(rule, held)),
                 Ok(None) => (),
                 Err(error) => {
@@ -9459,7 +9467,17 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     // once its plan's item passes a start's checks below, with
                     // `reruns`, or with `starts` where it failed before its
                     // agent started.
-                    let run = epics::record_run(&record.body).and_then(|r| self.failed.get(&r));
+                    let callers = config.callers();
+                    let recorded = crate::runs::receipt_link(&record.body)
+                        .map(|link| crate::runs::caller_link(link, &callers))
+                        .transpose()?;
+                    // A run on an earlier caller is never re-run; it is read
+                    // below, once a merged pull request has had its say.
+                    let earlier =
+                        recorded.filter(|(repo, _)| !repo.eq_ignore_ascii_case(&target.caller));
+                    let run = recorded
+                        .filter(|_| earlier.is_none())
+                        .and_then(|(_, id)| self.failed.get(&id));
                     let early = match run.filter(|_| config.starts.is_some()) {
                         Some(run) => self.before_agent(&target.caller, run)?,
                         None => None,
@@ -9473,10 +9491,53 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                         if plan.kind == "implement"
                             && own
                             && self.outside_epics(&facts).is_none()
-                            && let Some(step) =
-                                self.merged(read, (&id, record), (snapshot, target, slots))?
+                            && let Some(step) = self.merged(
+                                read,
+                                (&id, record, recorded.map(|(_, run)| run)),
+                                (snapshot, target, slots),
+                            )?
                         {
                             return Ok(step);
+                        }
+                        if let Some((repo, run)) = earlier {
+                            let response = self
+                                .kept()
+                                .get(&format!("{API_ROOT}repos/{repo}/actions/runs/{run}"), None)?;
+                            ensure!(
+                                response.status == 200,
+                                "recorded run: GitHub HTTP status {}",
+                                response.status
+                            );
+                            let run = &response.body;
+                            if run["status"] != "completed" && !self.ended(repo, run) {
+                                return Ok(Step::Hold(Hold::new(
+                                    HoldKind::InFlight,
+                                    format!(
+                                        "plan {id}'s recorded run is not known to have finished on {repo}"
+                                    ),
+                                )));
+                            }
+                            // Hold only a run this pass would re-run on its
+                            // caller: one [`Self::failed_runs`] would list,
+                            // and that `reruns` or `early` would take.
+                            let recent = at(&run["created_at"]).is_some_and(|created| {
+                                (self.now - created).whole_seconds() <= RERUN_WINDOW_SECONDS
+                            });
+                            let workflow =
+                                format!("{}{}", crate::poll::WORKFLOWS_DIR, target.workflow);
+                            if run["conclusion"] == RERUN_CONCLUSION
+                                && recent
+                                && run["path"] == workflow
+                                && (config.reruns
+                                    || config.starts.is_some()
+                                        && self.before_agent(repo, run)?.is_some())
+                            {
+                                let why = format!(
+                                    "plan {id}'s run failed on {repo}; this pass only reruns on {}",
+                                    target.caller
+                                );
+                                return Ok(Step::Hold(Hold::new(HoldKind::NeedsOperator, why)));
+                            }
                         }
                         if plan.kind == "triage" && config.triage_follow_up_days > 0 {
                             return self.follow_up(read, (from, record), (snapshot, target, slots));
@@ -11522,12 +11583,12 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     fn merged(
         &self,
         read: (&Facts, &[plan::Comment]),
-        (id, record): (&str, &plan::Comment),
+        (id, record, run): (&str, &plan::Comment, Option<u64>),
         context: (Option<&Value>, &Target, &Slots),
     ) -> Result<Option<Step>> {
         let (facts, comments) = read;
         let issue = &facts.issue;
-        let Some(run) = epics::record_run(&record.body) else {
+        let Some(run) = run else {
             return Ok(None);
         };
         let pull = match self.merged_pull(issue, run) {
@@ -11705,7 +11766,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     ),
                 ));
             }
-            match self.active_work(facts, comments, target) {
+            match self.active_work(facts, comments) {
                 Ok(Some((rule, held))) => return Ok(self.active_hold(rule, held)),
                 Ok(None) => (),
                 Err(error) => {

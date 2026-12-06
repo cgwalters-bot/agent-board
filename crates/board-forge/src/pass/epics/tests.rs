@@ -1190,6 +1190,98 @@ fn replay_epic_scenarios() {
     }
 }
 
+#[test]
+fn stored_run_epic_receipt_keeps_its_answer_and_retry_windows() {
+    const CURRENT: &str = "cgwalters-forge/tracker";
+    const OLD: &str = "cgwalters-forge/outgoing";
+    // A receipt is followed to `trackingRepo`, the caller a move pins, and
+    // never to a repository the configuration does not name.
+    for (caller, tracking) in [(CURRENT, None), (OLD, Some(OLD)), (OLD, None)] {
+        let trusted = tracking.is_some() || caller == CURRENT;
+        for (minutes, retry, status, editor, expected) in [
+            (None, false, 200, None, "waits for its plan"),
+            (Some(1), false, 200, None, "waits for its plan"),
+            (Some(10), false, 200, None, "six hours after its run ended"),
+            (Some(420), true, 200, None, "a person comments on the epic"),
+            (
+                None,
+                false,
+                404,
+                None,
+                if caller == CURRENT {
+                    "retried once"
+                } else {
+                    "could not be read"
+                },
+            ),
+            // Its run is never followed once anyone else edits it.
+            (
+                Some(10),
+                false,
+                200,
+                Some("visitor"),
+                "was last edited by visitor",
+            ),
+            (
+                Some(10),
+                false,
+                200,
+                Some("cgwalters"),
+                "six hours after its run ended",
+            ),
+        ] {
+            let mut r = replay();
+            unfinished(&mut r);
+            if retry {
+                retried(&mut r);
+            } else {
+                requested(&mut r, 60);
+                run_77(&mut r, minutes);
+            }
+            let receipt = comments(&mut r, COMMENTS_596).last_mut().unwrap();
+            receipt["body"] = receipt["body"]
+                .as_str()
+                .unwrap()
+                .replace(
+                    &format!("{CURRENT}/actions/"),
+                    &format!("{caller}/actions/"),
+                )
+                .into();
+            if let Some(editor) = editor {
+                receipt["editor"] = json!({"login": editor});
+                receipt["lastEditedAt"] = receipt["createdAt"].clone();
+            }
+            let response = r.requests.last_mut().unwrap();
+            response["request"]["get"] = format!("{API_ROOT}repos/{caller}/actions/runs/77").into();
+            response["answer"]["status"] = status.into();
+            let edit = tracking.map_or(json!({}), |repo| json!({"trackingRepo": repo}));
+            let report = preview(&config(edit), &r);
+            let lines = stage(&report);
+            let refused = !trusted && editor != Some("visitor");
+            let expected = match refused {
+                false => expected,
+                true => "is not a configured caller",
+            };
+            assert!(
+                lines.iter().any(|line| line.contains(expected)),
+                "{caller}: {lines:#?}"
+            );
+            // A conclusion is quoted only from the configured caller or a
+            // public run; run 77's answer does not say it is public.
+            assert_eq!(
+                lines.iter().any(|line| line.contains("ended failure")),
+                retry && caller == CURRENT,
+                "{caller}: {lines:#?}"
+            );
+            assert_eq!(
+                report.failures,
+                usize::from(refused || status == 404 && caller != CURRENT),
+                "{caller}: {lines:#?}"
+            );
+        }
+    }
+}
+
 /// The recording as a forge that takes writes: comments posted and edited
 /// show in later reads of the epic, issues get numbers from 1000, and every
 /// write is kept.

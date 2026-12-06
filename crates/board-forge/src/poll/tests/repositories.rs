@@ -1765,6 +1765,21 @@ fn first_party_draft_ownership() {
             false,
             false,
         ),
+        // An earlier caller's run GitHub does not find is handed off too.
+        (
+            "deleted earlier-caller run",
+            "previous head has no readable run",
+            false,
+            false,
+        ),
+        // A successful run on a repository the configuration does not name
+        // never releases the gate: it is not read.
+        (
+            "unconfigured caller",
+            "is not a configured caller",
+            false,
+            false,
+        ),
     ] {
         let handoff = matches!(
             case,
@@ -1780,6 +1795,7 @@ fn first_party_draft_ownership() {
                 | "failed previous round"
                 | "failed current round"
                 | "deleted run"
+                | "deleted earlier-caller run"
                 | "orphaned claim"
         );
         let mut fake = github();
@@ -1870,6 +1886,8 @@ fn first_party_draft_ownership() {
                 | "failed current round"
                 | "conflicted round"
                 | "deleted run"
+                | "deleted earlier-caller run"
+                | "unconfigured caller"
         ) {
             let sha = if matches!(case, "failed current round" | "conflicted round") {
                 HEAD
@@ -1880,14 +1898,24 @@ fn first_party_draft_ownership() {
             if case != "unnamed" {
                 state["run"] = 7.into();
             }
+            // The earlier caller is `trackingRepo`, as a move pins it.
+            cfg.tracking_repo = "example/outgoing".into();
+            let caller = match case {
+                "deleted earlier-caller run" => "example/outgoing",
+                "unconfigured caller" => "example/stranger",
+                _ => cfg.dispatch_repo.as_str(),
+            };
+            if caller != cfg.dispatch_repo {
+                state["run_repo"] = caller.into();
+            }
             fake.page(
                     &format!("repos/{REPO}/issues/470/comments?per_page=100"),
                     None,
                     None,
                     json!([{"id": 5, "user": {"login": BOT}, "body": marker_body(&state, "Fix round.")}]),
                 );
-            let run = format!("repos/{}/actions/runs/7", cfg.dispatch_repo);
-            if case == "deleted run" {
+            let run = format!("repos/{caller}/actions/runs/7");
+            if matches!(case, "deleted run" | "deleted earlier-caller run") {
                 fake.missing.push(format!("{API_ROOT}{run}"));
             }
             fake.page(
@@ -1948,7 +1976,12 @@ fn first_party_draft_ownership() {
             now(),
         )
         .unwrap();
-        assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+        assert_eq!(
+            outcome.errors,
+            usize::from(case == "unconfigured caller"),
+            "{case}: {:?}",
+            outcome.lines
+        );
         assert!(
             outcome.lines.iter().any(|l| l.contains(expected)),
             "{case}: {:?}",

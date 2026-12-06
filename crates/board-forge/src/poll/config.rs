@@ -32,6 +32,12 @@ pub(crate) fn our_space(dispatch_repo: &str, bot: &str, repo: &str) -> bool {
 }
 
 impl Config {
+    /// The callers whose runs a stored record may name, as the pass's
+    /// [`crate::pass::Config::callers`]; the standalone poll has only one.
+    pub(crate) fn callers(&self) -> [&str; 2] {
+        [&self.dispatch_repo, &self.tracking_repo]
+    }
+
     /// Whether `repo` is in our own space: the organization of
     /// [`Self::dispatch_repo`], or the bot's own account.
     pub(crate) fn ours(&self, repo: &str) -> bool {

@@ -14,6 +14,12 @@ pub struct Recovery {
     head: String,
     at: String,
     run: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::runs::read_repo"
+    )]
+    run_repo: Option<String>,
     granted: bool,
     pending: bool,
     attempts: u64,
@@ -61,7 +67,9 @@ pub(super) fn granted(marker: &Marker) -> Marker {
     next.rebased = 0;
     next.sha = None;
     next.run = None;
+    next.run_repo = None;
     next.empty_before = None;
+    next.empty_before_repo = None;
     next.continuing = false;
     next.rebasing = false;
     next.stopped = false;
@@ -82,17 +90,27 @@ pub(super) fn capped_checkpoint(config: &Config, pull: &Value, marker: &Marker) 
         && matches!(checkpoint(pull), Ok(Some(_)))
 }
 
-pub(super) fn read(value: &Value) -> Recovery {
+pub(super) fn read(value: &Value, prose: &str) -> Recovery {
     // Corrupt or future reservations must not read as permission to dispatch
     // again. A person can explicitly release the record, as other stops are.
-    serde_json::from_value(value.clone()).unwrap_or(Recovery {
+    let mut recovery = serde_json::from_value::<Recovery>(value.clone()).unwrap_or(Recovery {
         head: String::new(),
         at: String::new(),
         run: None,
+        run_repo: None,
         granted: true,
         pending: true,
         attempts: TRIAGE_LIMIT,
-    })
+    });
+    if let Some(id) = recovery.run
+        && recovery.run_repo.is_none()
+        && let Some((link, _)) = prose
+            .strip_prefix("Agent triage: [run](")
+            .and_then(|p| p.split_once(')'))
+    {
+        recovery.run_repo = Some(link_repo(link, id));
+    }
+    recovery
 }
 
 pub(super) fn pending(marker: &Marker) -> bool {
@@ -181,10 +199,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 "agent triage reserved; dispatch outcome unknown, not dispatched twice",
             ));
         };
-        let run = self.get(&format!(
-            "repos/{}/actions/runs/{id}",
-            self.config.dispatch_repo
-        ))?;
+        let config = self.config;
+        let caller = crate::runs::recorded_repo(recovery.run_repo.as_deref(), &config.callers())?;
+        let run = self.get(&format!("repos/{caller}/actions/runs/{id}"))?;
         let workflow = self.apply.as_ref().map(|a| a.workflow.as_str()).or(self
             .config
             .policy
@@ -193,7 +210,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         if run["id"].as_u64() != Some(id)
             || run["event"] != DISPATCH_EVENT
             || run["head_branch"] != DISPATCH_REF
-            || run["repository"]["full_name"] != self.config.dispatch_repo
+            || !text(&run, "/repository/full_name").eq_ignore_ascii_case(caller)
             || !workflow.is_some_and(|w| run["path"] == format!("{WORKFLOWS_DIR}{w}"))
         {
             return Ok(wait(
@@ -332,6 +349,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 head: head.into(),
                 at: self.now.format(&Rfc3339)?,
                 run: None,
+                run_repo: None,
                 granted: marker.recovery.as_ref().is_some_and(|r| r.granted),
                 pending: true,
                 attempts: marker
@@ -400,6 +418,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         if let Some(run) = self.dispatch(dispatcher, &workflow, &start)? {
             if let Some(recovery) = &mut next.recovery {
                 recovery.run = Some(run_number(&run)?);
+                recovery.run_repo = Some(self.config.dispatch_repo.clone());
             }
             self.record_run(
                 repo,

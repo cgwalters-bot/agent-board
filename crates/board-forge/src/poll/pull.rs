@@ -361,10 +361,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     && !marker.stopped
                     && !labelled(&pull) =>
             {
-                Some(self.get(&format!(
-                    "repos/{}/actions/runs/{run}",
-                    self.config.dispatch_repo
-                ))?)
+                Some(self.recorded_fix_run(&marker, run)?)
             }
             _ => None,
         };
@@ -428,7 +425,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 "needs-human",
                 format!(
                     "recorded run https://github.com/{}/actions/runs/{} handed back missing required data and pushed no new head for {}; automatic recovery is held",
-                    self.config.dispatch_repo,
+                    marker.run_repo(&self.config.dispatch_repo),
                     marker.run.unwrap_or_default(),
                     short(head)
                 ),
@@ -503,27 +500,35 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 // A round may push its new head before it finishes applying
                 // its hand-back. Only a known successful run releases this
                 // gate; a dispatch without a run ID needs a person to check.
-                let run = marker.run.and_then(|run| {
-                    self.get(&format!(
-                        "repos/{}/actions/runs/{run}",
-                        self.config.dispatch_repo
-                    ))
-                    .ok()
-                });
+                let run = marker
+                    .run
+                    .map(|run| self.recorded_fix_run(&marker, run))
+                    .transpose();
                 match run {
-                    None => {
+                    // An earlier caller's run that GitHub does not find is
+                    // handed off below like a missing one; any other failure
+                    // to read it is this pass's error.
+                    Err(error)
+                        if !error.is::<crate::github::NotFound>()
+                            && !marker
+                                .run_repo(&self.config.dispatch_repo)
+                                .eq_ignore_ascii_case(&self.config.dispatch_repo) =>
+                    {
+                        return Err(error);
+                    }
+                    Ok(None) | Err(_) => {
                         decision = draft_handoff(
                             "draft round on the previous head has no readable run; verify it before marking ready",
                         );
                     }
-                    Some(run) if run["status"] != "completed" => {
+                    Ok(Some(run)) if run["status"] != "completed" => {
                         decision =
                             step("wait", "draft round pending on the previous head").followed(None);
                     }
-                    Some(run) if run["conclusion"] != "success" => {
+                    Ok(Some(run)) if run["conclusion"] != "success" => {
                         decision = draft_handoff(UNSUCCESSFUL_DRAFT_ROUND);
                     }
-                    Some(_) => {}
+                    Ok(Some(_)) => {}
                 }
             }
         }

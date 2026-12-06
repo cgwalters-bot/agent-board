@@ -277,11 +277,20 @@ pub(super) fn started(
     let since = timestamp(marker.at.as_deref()).max(fix_run.and_then(run_wait_since));
     if let Some(run) = fix_run.filter(|r| r["status"] == "completed") {
         let conclusion = run["conclusion"].as_str().unwrap_or("null");
+        let run_repo = marker.run_repo(&config.dispatch_repo);
         let url = format!(
-            "https://github.com/{}/actions/runs/{}",
-            config.dispatch_repo,
+            "https://github.com/{run_repo}/actions/runs/{}",
             marker.run.unwrap_or_default()
         );
+        // A run on an earlier caller may be private where the pull request
+        // is not: name how it ended only when GitHub says the run is public.
+        let public = run_repo.eq_ignore_ascii_case(&config.dispatch_repo)
+            || run["repository"]["private"] == false;
+        let shown = if public {
+            conclusion
+        } else {
+            "conclusion withheld"
+        };
         let mut charged = String::new();
         if conclusion != "success" {
             match outages {
@@ -302,7 +311,7 @@ pub(super) fn started(
                                 .into();
                     } else if let Some(window) = covering.first() {
                         let ended = format!(
-                            "{round}'s run {url} ended ({conclusion}) during the broker outage {}",
+                            "{round}'s run {url} ended ({shown}) during the broker outage {}",
                             window.issue
                         );
                         return match window.to {
@@ -327,6 +336,18 @@ pub(super) fn started(
                 && run["run_attempt"].as_u64() == Some(1)
                 && rerun_window(now, run)
             {
+                if !marker
+                    .run_repo(&config.dispatch_repo)
+                    .eq_ignore_ascii_case(&config.dispatch_repo)
+                {
+                    return step(
+                        "wait",
+                        format!(
+                            "{round}'s run {url} needs a rerun on its original caller; this pass only reruns on {}",
+                            config.dispatch_repo
+                        ),
+                    );
+                }
                 return step(
                     RUN_RERUN,
                     format!(
@@ -356,13 +377,13 @@ pub(super) fn started(
                 };
             }
             let again = match run["run_attempt"].as_u64() {
-                Some(attempt) if attempt > 1 => " again after a rerun",
+                Some(attempt) if attempt > 1 && public => " again after a rerun",
                 _ => "",
             };
             return step(
                 "needs-human",
                 format!(
-                    "{round} is blocked: its run {url} ended ({conclusion}){again} and pushed no new head for {} ({why}){charged}",
+                    "{round} is blocked: its run {url} ended ({shown}){again} and pushed no new head for {} ({why}){charged}",
                     short(head)
                 ),
             )
@@ -436,13 +457,19 @@ pub(super) fn next_round(
         .empty_before
         .filter(|_| config.policy.stop_repeated_empty)
     {
+        // An unusable recorded repository names the run without a link.
+        let run =
+            crate::runs::recorded_repo(marker.empty_before_repo.as_deref(), &config.callers())
+                .map_or_else(
+                    |_| before.to_string(),
+                    |repo| format!("https://github.com/{repo}/actions/runs/{before}"),
+                );
         return Decision {
             fix_limit: true,
             reason: format!(
-                "{}; fix round {}'s run https://github.com/{}/actions/runs/{before} pushed nothing for it either, so no more rounds on this head",
+                "{}; fix round {}'s run {run} pushed nothing for it either, so no more rounds on this head",
                 decision.reason,
                 marker.rounds.saturating_sub(1),
-                config.dispatch_repo
             ),
             ..decision
         };
