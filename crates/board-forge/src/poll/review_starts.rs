@@ -1,0 +1,708 @@
+//! Review job re-runs, dispatches and reservations.
+
+use super::*;
+
+impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
+    /// With [`PollPolicy::reruns`], for the bot's `pull` that waits for a
+    /// review ([`NO_REVIEW`]): the step for the review job's newest run on
+    /// `pull_request_target` for its head, where that ended in failure or
+    /// was cancelled, was created in the last [`RERUN_WINDOW_SECONDS`] and
+    /// no review cites it, and the run. It is re-run once a head: where one
+    /// of the head's runs read was re-run already, at any age, or a full
+    /// read may have left one out, it is a person's. None where there is no
+    /// such run, or it started before the base last changed: re-run, it would
+    /// run the old base's workflow ([`reviewed_on_base`]). None too where
+    /// the repository has no such workflow, whose runs answer 404: there is
+    /// no review job's verdict, only the operator's (agent-board#1088).
+    pub(super) fn review_rerun(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+    ) -> Result<Option<(Decision, u64)>> {
+        let Some((runs, whole)) = self.review_head_runs(repo, pull)? else {
+            return Ok(None);
+        };
+        self.review_rerun_of(repo, pull, &runs, whole)
+    }
+
+    /// The review job's `pull_request_target` runs of `pull`'s head, newest
+    /// first, and whether they are all of them; none without the workflow.
+    pub(super) fn review_head_runs(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+    ) -> Result<Option<(Vec<Value>, bool)>> {
+        let Some(workflow) = &self.config.review_workflow else {
+            return Ok(None);
+        };
+        if self.no_review_workflow.contains(&repo.to_ascii_lowercase()) {
+            return Ok(None);
+        }
+        let head = text(pull, "/headRefOid");
+        let url = format!(
+            "{API_ROOT}repos/{repo}/actions/workflows/{workflow}/runs?head_sha={head}&event={REVIEW_EVENT}&per_page={REVIEW_RUN_READS}"
+        );
+        let list = match self.get_url(&url, slim_runs, false) {
+            Ok((list, _)) => list,
+            Err(error) if error.is::<crate::github::NotFound>() => {
+                self.no_review_workflow.insert(repo.to_ascii_lowercase());
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let runs = nodes(&list, "/workflow_runs").to_vec();
+        // A full read may leave out an older run that was re-run.
+        let whole = (runs.len() as u64) < REVIEW_RUN_READS;
+        Ok(Some((runs, whole)))
+    }
+
+    /// With [`PollPolicy::review_failure_reruns`], for the bot's `pull`
+    /// that would wait for its review but for failed `checks`, each of them
+    /// a job of the review job's `pull_request_target` run of its head
+    /// ([`review_failures_only`]): that run's [`Pass::review_rerun`] step,
+    /// or a wait while the head's newest such run is still going. None
+    /// leaves the failures to the step they would get, as where another
+    /// check failed too: a branch's own CI failure is never hidden.
+    pub(super) fn review_failure(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        checks: &Checks,
+    ) -> Result<Option<(Decision, Option<u64>)>> {
+        let Some((runs, whole)) = self.review_head_runs(repo, pull)? else {
+            return Ok(None);
+        };
+        let Some(run) = runs.first().filter(|r| reviews_head(pull, r, self.config)) else {
+            return Ok(None);
+        };
+        let (Some(id), Some(workflow)) = (run["id"].as_u64(), run["workflow_id"].as_u64()) else {
+            return Ok(None);
+        };
+        let repository = text(run, "/repository/full_name");
+        let path = format!("/{repository}/actions/runs/{id}");
+        if !review_failures_only(pull, &checks.failed, &path, workflow) {
+            return Ok(None);
+        }
+        if run["status"] != "completed" {
+            let why = format!(
+                "the review job's run https://github.com/{repo}/actions/runs/{id}{REVIEWS_THE_HEAD}"
+            );
+            return Ok(Some((
+                step("wait", why).followed(run_wait_since(run)),
+                None,
+            )));
+        }
+        Ok(self
+            .review_rerun_of(repo, pull, &runs, whole)?
+            .map(|(step, run)| (step, Some(run))))
+    }
+
+    /// [`Pass::review_rerun`] of the head's runs `runs`, newest first, all
+    /// of them where `whole`.
+    pub(super) fn review_rerun_of(
+        &self,
+        repo: &str,
+        pull: &Value,
+        runs: &[Value],
+        whole: bool,
+    ) -> Result<Option<(Decision, u64)>> {
+        let head = text(pull, "/headRefOid");
+        let Some(run) = runs.first() else {
+            return Ok(None);
+        };
+        let rerun_before = runs
+            .iter()
+            .any(|r| reviews_head(pull, r, self.config) && r["run_attempt"].as_u64() != Some(1));
+        let conclusion = text(run, "/conclusion");
+        let id = run["id"].as_u64().context("review run has no id")?;
+        let cited = nodes(pull, "/reviews/nodes").iter().any(|r| {
+            text(r, "/commit/oid") == head
+                && cited_run(text(r, "/body")).is_some_and(|(at, cited)| at == repo && cited == id)
+        });
+        let since_base = match base_changed(pull) {
+            None => true,
+            Some(changed) => changed
+                .zip(timestamp(run["created_at"].as_str()))
+                .is_some_and(|(changed, created)| created > changed),
+        };
+        if run["status"] != "completed"
+            || !REVIEW_RERUN_CONCLUSIONS.contains(&conclusion)
+            || !reviews_head(pull, run, self.config)
+            || cited
+            || !since_base
+        {
+            return Ok(None);
+        }
+        let url = format!("https://github.com/{repo}/actions/runs/{id}");
+        let ended = format!("the review job's run {url} ended ({conclusion})");
+        let unread = !whole;
+        let window = rerun_window(self.now, run);
+        let decision = if rerun_before {
+            step(
+                "needs-human",
+                format!(
+                    "{ended} again after a rerun, with no review of {}; re-run or review it",
+                    short(head)
+                ),
+            )
+        } else if window && unread {
+            step(
+                "needs-human",
+                format!(
+                    "{ended} with no review of {}, which has more runs than the {REVIEW_RUN_READS} read for an earlier rerun; re-run or review it",
+                    short(head)
+                ),
+            )
+        } else if window {
+            step(
+                REVIEW_RERUN,
+                format!("{ended} with no review of the head, so all its jobs run once more"),
+            )
+        } else if self.config.policy.unstall {
+            // Too old to re-run, it would otherwise wait for good, unseen
+            // (agent-board#666).
+            step(
+                "needs-human",
+                format!(
+                    "{ended} with no review of {}, too long ago to re-run; re-run or review it",
+                    short(head)
+                ),
+            )
+        } else {
+            return Ok(None);
+        };
+        Ok(Some((decision, id)))
+    }
+
+    /// With [`PollPolicy::review_pools`], for the bot's `pull` that waits for
+    /// a review ([`NO_REVIEW`]): the step for its head among the review job's
+    /// runs the pass started ([`reviews_head`]). With none, the job starts
+    /// ([`REVIEW`]); while the newest runs, the head waits for it, which is
+    /// counted in flight; one that ended with no review is re-run once with
+    /// [`PollPolicy::reruns`] ([`Pass::review_rerun`]), and its run and the
+    /// pool its title names come with the step. None leaves the wait as it
+    /// is. Where the runs were not all read, the head waits rather than get
+    /// a second review. With no run listed, a start already reserved for the
+    /// head is never sent again ([`Pass::review_unlisted`]). In a repository
+    /// not known to be public the job's verdict never counts ([`verdicts`]),
+    /// so none is started.
+    pub(super) fn review_dispatch(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        comments: &[Value],
+    ) -> Result<Option<ReviewStep>> {
+        if review_workflow(self.config, repo).is_none() {
+            return Ok(None);
+        }
+        if pull["baseRepository"]["isPrivate"] != false {
+            return Ok(None);
+        }
+        let Some(runs) = self.review_runs(repo)? else {
+            let why = format!(
+                "{NO_REVIEW}, and the review job has more runs since yesterday than the {REVIEW_DISPATCH_READS} read"
+            );
+            return Ok(Some((unreviewed(why), None)));
+        };
+        let mine: Vec<Value> = runs
+            .into_iter()
+            .filter(|r| reviews_head(pull, r, self.config))
+            .filter(|r| r["status"] != "completed" || reviews::after_request(pull, r))
+            .collect();
+        let Some(newest) = mine.first() else {
+            return Ok(Some((self.review_unlisted(pull, comments), None)));
+        };
+        let id = newest["id"].as_u64().context("review run has no id")?;
+        // Counted with the repository's runs already ([`Self::review_runs`]).
+        if newest["status"] != "completed" {
+            let why = format!(
+                "the review job's run https://github.com/{repo}/actions/runs/{id}{REVIEWS_THE_HEAD}"
+            );
+            return Ok(Some((
+                step("wait", why).followed(run_wait_since(newest)),
+                None,
+            )));
+        }
+        if !self.config.policy.reruns && !self.config.policy.unstall {
+            return Ok(ordinary_reviews(self.config, repo).then(|| {
+                (
+                    step(
+                        "needs-human",
+                        "the review run completed without a verified verdict; inspect it",
+                    ),
+                    None,
+                )
+            }));
+        }
+        let pool = text(newest, "/display_title")
+            .strip_prefix(&review_title(pull))
+            .and_then(|p| p.strip_prefix(" (")?.strip_suffix(')'))
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        let retry = self
+            .review_rerun_of(repo, pull, &mine, true)?
+            .map(|(step, id)| (step, Some((id, pool))));
+        Ok(retry.or_else(|| {
+            ordinary_reviews(self.config, repo).then(|| {
+                (
+                    step(
+                        "needs-human",
+                        "the review run completed without a verified verdict; inspect it",
+                    ),
+                    None,
+                )
+            })
+        }))
+    }
+
+    /// The review job's runs on `workflow_dispatch` in `repo` since the start
+    /// of the previous day (UTC), one page read once a pass; none where they
+    /// fill more than it. Each listed run of the job that names a pull
+    /// request of `repo` in its title and has not completed is counted
+    /// toward `wip` ([`Outcome::reviewing`]), whatever head it reviews: a
+    /// superseded head's run holds its slot until it stops.
+    pub(super) fn review_runs(&mut self, repo: &str) -> Result<Option<Vec<Value>>> {
+        if let Some(runs) = self.review_runs.get(repo) {
+            return Ok(runs.clone());
+        }
+        let workflow =
+            review_workflow(self.config, repo).context("review runs without a review workflow")?;
+        let since = (self.now - time::Duration::days(1)).date();
+        let url = format!(
+            "{API_ROOT}repos/{repo}/actions/workflows/{workflow}/runs?event={DISPATCH_EVENT}&created=%3E%3D{since}&per_page={REVIEW_DISPATCH_READS}"
+        );
+        let (list, next) = self.get_url(&url, slim_runs, false)?;
+        let page = nodes(&list, "/workflow_runs");
+        let (path, title) = (
+            format!("{WORKFLOWS_DIR}{workflow}"),
+            format!("{REVIEW} {repo}#").to_ascii_lowercase(),
+        );
+        let counted_by_caller = repo.eq_ignore_ascii_case(&self.config.dispatch_repo)
+            && Some(workflow) == self.config.policy.review_caller_workflow.as_deref()
+            && self.config.policy.wip.is_some();
+        let reserved = match self.reservations_counted() {
+            true => self.review_reservations(repo, page)?,
+            false => 0,
+        };
+        self.reviewing += reserved;
+        self.reviewing += page
+            .iter()
+            .filter(|r| {
+                !counted_by_caller
+                    && r["status"] != "completed"
+                    && text(r, "/event") == DISPATCH_EVENT
+                    && text(r, "/path") == path
+                    && text(r, "/repository/full_name").eq_ignore_ascii_case(repo)
+                    && (text(r, "/display_title").to_ascii_lowercase()).starts_with(&title)
+            })
+            .count();
+        let runs = next.is_none().then(|| page.to_vec());
+        if runs.is_none() {
+            self.review_unread.get_or_insert(format!(
+                "the review job has more runs in {repo} since yesterday than the {REVIEW_DISPATCH_READS} read"
+            ));
+        }
+        self.review_runs.insert(repo.to_owned(), runs.clone());
+        Ok(runs)
+    }
+
+    /// Whether reserved review starts are counted with their repository's
+    /// runs ([`Self::review_reservations`]) rather than as the walk finds
+    /// them: where they count toward `wip` ([`Self::admits`]).
+    pub(super) fn reservations_counted(&self) -> bool {
+        self.config.policy.wip.is_some() && !self.config.policy.review_pools.is_empty()
+    }
+
+    /// With [`PollPolicy::wip`], the review starts reserved in `repo` within
+    /// [`REVIEW_START_SECONDS`] ([`Self::review_unlisted`]) with no run of
+    /// the job for their head in `runs` created since: read with the runs,
+    /// before any start, as one found only when the walk reaches its pull
+    /// request would come after starts that took its slot. One for a head
+    /// the pull request has moved on from counts too, until it ages out.
+    pub(super) fn review_reservations(&mut self, repo: &str, runs: &[Value]) -> Result<usize> {
+        let since = (self.now - time::Duration::seconds(REVIEW_START_SECONDS))
+            .replace_nanosecond(0)
+            .context("review reservations since")?
+            .format(&Rfc3339)
+            .context("review reservations since")?;
+        let url = format!(
+            "{API_ROOT}repos/{repo}/issues/comments?since={since}&per_page={REVIEW_RESERVATION_READS}"
+        );
+        let (list, next) = self.get_url(&url, slim_reservations, false)?;
+        if next.is_some() {
+            self.review_unread.get_or_insert(format!(
+                "{repo} has more comments since {since} than the {REVIEW_RESERVATION_READS} read for review reservations"
+            ));
+        }
+        let mut reserved = BTreeSet::new();
+        for comment in nodes(&list, "").iter() {
+            if text(comment, "/user/login") != self.config.bot {
+                continue;
+            }
+            let body = text(comment, "/body");
+            let (head, at) = match (parse_marker(MARKER, body), parse_marker(CLAIM, body)) {
+                (Some(marker), _) => (
+                    text(&marker, "/review_head").to_owned(),
+                    marker["review_at"].as_str().map(str::to_owned),
+                ),
+                (_, Some(claim)) => match text(&claim, "/from").strip_prefix(&format!("{REVIEW}:"))
+                {
+                    Some(key) => (
+                        key.to_owned(),
+                        comment["created_at"].as_str().map(str::to_owned),
+                    ),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let head = head.split('/').next().unwrap_or_default();
+            let number = text(comment, "/issue_url")
+                .rsplit('/')
+                .next()
+                .unwrap_or_default();
+            let Some(at) = timestamp(at.as_deref()) else {
+                continue;
+            };
+            if head.is_empty() || (self.now - at).whole_seconds() >= REVIEW_START_SECONDS {
+                continue;
+            }
+            let title = format!("{REVIEW} {repo}#{number} {head}").to_ascii_lowercase();
+            let listed = runs.iter().any(|r| {
+                (text(r, "/display_title").to_ascii_lowercase()).starts_with(&title)
+                    && timestamp(r["created_at"].as_str()).is_some_and(|created| created >= at)
+            });
+            if !listed {
+                reserved.insert((number.to_owned(), head.to_owned()));
+            }
+        }
+        Ok(reserved.len())
+    }
+
+    /// The step for `pull`'s head where no run of the review job for it is
+    /// listed: a start ([`REVIEW`]), unless one was reserved for the head
+    /// already ([`Self::review_start`]), by its marker or, where the pass
+    /// that claimed it died before the marker, its claim. That start may
+    /// have run, its answer lost, so it is never sent again: the head waits
+    /// for its run for [`REVIEW_START_SECONDS`], counted toward `wip`, and
+    /// then is a person's. So too once the run is older than the list.
+    pub(super) fn review_unlisted(&mut self, pull: &Value, comments: &[Value]) -> Decision {
+        let head = text(pull, "/headRefOid");
+        let bot = &self.config.bot;
+        let receipt = comments
+            .iter()
+            .filter(|c| text(c, "/user/login") == bot)
+            .filter_map(|c| parse_marker(MARKER, text(c, "/body")))
+            .find(|m| review_reserves(m, pull));
+        let (at, waiting, stop) = match receipt {
+            Some(receipt) => (
+                receipt["review_at"].as_str().map(str::to_owned),
+                step("wait", REVIEW_RESERVED),
+                format!(
+                    "the review job was started for {} and no run of it for the head is listed; inspect its runs, or review it",
+                    short(head)
+                ),
+            ),
+            None => {
+                match earliest_claim(comments, bot, &format!("{REVIEW}:{}", review_key(pull))) {
+                    Some((_, at)) => (
+                        at,
+                        step("wait", REVIEW_CLAIMED),
+                        format!(
+                            "a review start for {} was claimed and never recorded; inspect the review job's runs before starting another",
+                            short(head)
+                        ),
+                    ),
+                    None => {
+                        let why = "no run of the review job for the head, so it starts";
+                        return step(REVIEW, why);
+                    }
+                }
+            }
+        };
+        let age = timestamp(at.as_deref()).map(|at| (self.now - at).whole_seconds());
+        if age.is_some_and(|age| age < REVIEW_START_SECONDS) {
+            if !self.reservations_counted() {
+                self.reviewing += 1;
+            }
+            waiting.followed(timestamp(at.as_deref()))
+        } else {
+            step("needs-human", stop)
+        }
+    }
+
+    /// Whether one more start or rerun fits, of any round, triage or review:
+    /// with [`PollPolicy::wip`], within the pass's `wip`, counting the runs
+    /// active besides, with `reviewPools` the review job's
+    /// ([`Outcome::reviewing`]), and every run this pass started, as its
+    /// `--max-dispatch` and pacing bound them too; without, as a standalone
+    /// poll or a pass with no work to schedule, within
+    /// [`POLL_DISPATCH_LIMIT`]. Else why not.
+    pub(crate) fn admits(&self) -> std::result::Result<(), String> {
+        let started = self.dispatched + self.planned;
+        let Some(wip) = &self.config.policy.wip else {
+            if started >= POLL_DISPATCH_LIMIT {
+                return Err(format!(
+                    "this pass started {POLL_DISPATCH_LIMIT} runs already"
+                ));
+            }
+            return Ok(());
+        };
+        // The review job's runs count only where the pass starts them, with
+        // `reviewPools`; else they are the job's own, outside `wip`.
+        let reviews = !self.config.policy.review_pools.is_empty();
+        let (reviewing, unread) = match reviews {
+            true => (self.reviewing, self.review_unread.as_ref()),
+            false => (0, None),
+        };
+        if let Some(why) = wip.held.as_ref().or(unread) {
+            return Err(why.clone());
+        }
+        let active = wip.active + reviewing + started;
+        if active >= wip.wip {
+            return Err(format!("wip: {active} of {} runs active", wip.wip));
+        }
+        Ok(())
+    }
+
+    /// Takes the review starts and reruns deferred while the followed pull
+    /// requests were decided, best Priority rank first, then by repository
+    /// and number, and completes their lines and steps in `outcome`.
+    pub(super) fn start_reviews(&mut self, outcome: &mut Outcome) {
+        let mut deferred = std::mem::take(&mut self.deferred);
+        deferred.sort_by_key(|d| (d.rank, d.repo.to_ascii_lowercase(), d.number));
+        let mut failed = BTreeSet::new();
+        for review in deferred {
+            let (line, stepped) = review.at;
+            match self.take_review(&review) {
+                Ok((done, ran)) => {
+                    let done = done.map(|d| format!(" -> {d}")).unwrap_or_default();
+                    outcome.lines[line] = format!("{}{done}", review.line);
+                    if let Some(stepped) = stepped {
+                        outcome.steps[stepped].ran = ran;
+                    }
+                }
+                Err(error) => {
+                    outcome.error(&format!("{}#{}", review.repo, review.number), &error);
+                    outcome.undecided.insert(review.repo.to_ascii_lowercase());
+                    outcome.lines[line] = if crate::pass::budget_spent(&error) {
+                        format!("{}#{} deferred: budget", review.repo, review.number)
+                    } else {
+                        format!("{}#{} error: {error:#}", review.repo, review.number)
+                    };
+                    failed.extend(stepped);
+                }
+            }
+        }
+        let mut index = 0..;
+        outcome
+            .steps
+            .retain(|_| index.next().is_none_or(|i| !failed.contains(&i)));
+    }
+
+    /// One deferred review start or rerun, a dispatch step within the caps,
+    /// admitted ([`Self::admits`]) before anything is written: what came of
+    /// it, and whether it was taken, or in a preview would be.
+    pub(super) fn take_review(&mut self, review: &Deferred) -> Result<(Option<String>, bool)> {
+        self.rest.start_kind(review.action);
+        if let Some(apply) = &self.apply {
+            apply.dispatcher.start_kind(review.action);
+        }
+        if let Some(held) = self.caps.and_then(|caps| caps.check(Kind::Dispatch)) {
+            return Ok((Some(held), false));
+        }
+        if let Err(why) = self.admits() {
+            let verb = if review.action == REVIEW {
+                "started"
+            } else {
+                "re-run"
+            };
+            return Ok((Some(format!("not {verb}: {why}")), false));
+        }
+        let before = self.writes;
+        let (repo, pull) = (review.repo.as_str(), &review.pull);
+        let stack_guard =
+            self.config.policy.stack_recovery && text(pull, "/author/login") == self.config.bot;
+        if stack_guard
+            || ordinary_reviews(self.config, repo)
+            || self.config.policy.hold_dependencies
+        {
+            let (owner, name) = repo.split_once('/').context("review repository")?;
+            let current = self.read_pull(owner, name, review.number)?;
+            if let Some(why) = self.stack_admission(pull, &current) {
+                return Ok((Some(format!("not started: {why}")), false));
+            }
+            if current["state"] != "OPEN"
+                || (current["isDraft"] != false && !drafts::eligible(self.config, repo, &current))
+                || current["headRefOid"] != pull["headRefOid"]
+                || current["baseRefName"] != pull["baseRefName"]
+                || is_held(&current)
+                || labelled(&current)
+            {
+                return Ok((
+                    Some("not started: pull request changed or is held".into()),
+                    false,
+                ));
+            }
+            if (ordinary_reviews(self.config, repo) || self.config.policy.hold_dependencies)
+                && let Some(why) = self.dependency_work_hold(repo, &current)?
+            {
+                return Ok((Some(format!("not started: {why}")), false));
+            }
+        }
+        let done = match &self.apply {
+            None => {
+                self.planned += 1;
+                Ok(None)
+            }
+            Some(_) if review.action == REVIEW_RERUN => {
+                let (run, pool) = review
+                    .run
+                    .clone()
+                    .context("a review rerun without its run")?;
+                let (rest, pools) = (self.rest, self.config.policy.review_pools.clone());
+                let done = self.rerun(rest, (repo, run), pool, &pools, RerunJobs::All);
+                // Counted once asked for, as a start is: an answer lost on
+                // the way may still have re-run it.
+                let asked = match &done {
+                    Ok(done) => done == RE_RUN,
+                    Err(_) => self.writes > before,
+                };
+                self.dispatched += usize::from(asked);
+                done.map(Some)
+            }
+            Some(_) => self
+                .review_start(repo, pull, (&review.marker, &review.comments))
+                .map(Some),
+        };
+        if let Some(caps) = self.caps
+            && (self.apply.is_none() || self.writes > before)
+        {
+            caps.count(Kind::Dispatch);
+        }
+        let done = done?;
+        let ran = done.as_ref().is_none_or(|d| !d.starts_with("not "));
+        Ok((done, ran))
+    }
+
+    /// Starts the review job of `pull`'s head as the bot, from the base
+    /// repository's default branch, on a pool paced among
+    /// [`PollPolicy::review_pools`] as a fix round's is among its pools. The
+    /// workflow's `run-name` gives the run [`review_title`], by which later
+    /// passes find it. The start is claimed and reserved for the head first,
+    /// as a check rerun is ([`Self::rerun_checks`]): an overlapping pass
+    /// that read the same comments loses the claim, and one that reads them
+    /// later finds the reservation ([`Self::review_unlisted`]), so a start
+    /// whose answer was lost is never sent again.
+    pub(super) fn review_start(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        (marker, read): (&Marker, &[Value]),
+    ) -> Result<String> {
+        let workflow = review_workflow(self.config, repo)
+            .map(str::to_owned)
+            .context("a review start without a review workflow")?;
+        let policy = &self.config.policy;
+        let pools = pace::expand(&policy.tiers, &policy.review_pools);
+        let pool = match self.paced(pools.first().cloned(), &pools) {
+            Ok(Some(pool)) => pool,
+            Ok(None) => bail!("no review pool"),
+            Err(why) => return Ok(format!("not started: {why}")),
+        };
+        let number = pull["number"]
+            .as_u64()
+            .context("pull request has no number")?;
+        let default = text(pull, "/baseRepository/defaultBranchRef/name");
+        ensure!(
+            !default.is_empty(),
+            "the default branch of {repo} was not read"
+        );
+        let head = text(pull, "/headRefOid");
+        let state = json!({"from": format!("{REVIEW}:{}", review_key(pull))});
+        let claim = match self.claim(repo, number, marker, read, (state, REVIEW_START))? {
+            Ok(claim) => claim,
+            Err((id, _)) => {
+                return Ok(format!(
+                    "not started: another pass claimed it in comment {id}"
+                ));
+            }
+        };
+        let mut reserved = Marker {
+            review_head: Some(review_key(pull)),
+            review_at: Some(self.now.format(&Rfc3339)?),
+            ..marker.clone()
+        };
+        let text = format!(
+            "Review: the review job starts for this head on {pool}; no later pass starts it again."
+        );
+        self.mark_claim(repo, claim, &mut reserved, &text, (marker, read))?;
+        let inputs = if ordinary_reviews(self.config, repo) {
+            let task = if drafts::eligible(self.config, repo, pull) {
+                drafts::REVIEW_TASK
+            } else {
+                "Review the pinned pull request head using the base-owned review task and bounds."
+            };
+            json!({"kind": REVIEW, "repo": repo, "item": number.to_string(),
+                "head": head, "pool": pool, "task": task})
+        } else {
+            json!({"pr": number.to_string(), "head": head, "pool": pool})
+        };
+        // Counted once asked for, whatever follows: an answer lost on the
+        // way may still have started it.
+        self.dispatched += 1;
+        let rest = self.rest;
+        self.send(
+            rest,
+            "POST",
+            &format!("repos/{repo}/actions/workflows/{workflow}/dispatches"),
+            json!({"ref": default, "inputs": inputs}),
+            0,
+        )?;
+        Ok(format!("started on {pool}"))
+    }
+
+    /// Reruns `repo`'s run `id` as `client`, paced
+    /// as a round on `pool`, or where it names none, on the fix pools. A
+    /// refusal, such as of a run too old to re-run, is said on its line and
+    /// asked again only within [`RERUN_WINDOW_SECONDS`].
+    pub(super) fn rerun(
+        &mut self,
+        client: &R,
+        (repo, id): (&str, u64),
+        pool: Option<String>,
+        fix: &[String],
+        jobs: RerunJobs,
+    ) -> Result<String> {
+        let candidates = match &pool {
+            Some(pool) => vec![pool.clone()],
+            None => fix_pools(fix, self.config),
+        };
+        let pool = match self.paced(pool, &candidates) {
+            Ok(pool) => pool,
+            Err(why) => return Ok(format!("not re-run: {why}")),
+        };
+        if self.apply.is_none() {
+            if let Some(pool) = &pool {
+                self.rest.preview_pool_start(pool);
+            }
+            return Ok(RE_RUN.into());
+        }
+        self.writable(&format!("repos/{repo}/"))?;
+        self.spend_write()?;
+        let url = format!(
+            "{API_ROOT}repos/{repo}/actions/runs/{id}/{}",
+            jobs.endpoint()
+        );
+        if let Some(pool) = &pool {
+            self.rest.preview_pool_start(pool);
+        }
+        let (status, body) = client.send("POST", &url, &json!({}))?;
+        if !(200..300).contains(&status) {
+            let message = body["message"].as_str().unwrap_or("message unavailable");
+            return Ok(format!(
+                "not re-run: GitHub HTTP status {status}: {message}"
+            ));
+        }
+        Ok(RE_RUN.into())
+    }
+}
