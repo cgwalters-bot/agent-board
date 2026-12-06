@@ -1479,6 +1479,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
     };
     // Built before anything is written, so a bad request posts no record.
     request(&chosen.extras.iter().collect::<Vec<_>>())?;
+    dispatcher.check_request_admission()?;
     let post = |on: &ItemRef, plan: &str, plan_url: &str, header: String, text: String| {
         let (_, posted) = send(
             client,
@@ -1617,7 +1618,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
         Ok(run) => run,
         Err(error) => {
             let why: String = format!("{error:#}").chars().take(ERROR_LIMIT).collect();
-            let refused = error.is::<Refused>();
+            let refused = error.is::<Refused>() || error.is::<crate::pass::Degradation>();
             let mut noted = Ok(());
             for record in &records {
                 noted = noted.and(match refused {
@@ -1658,7 +1659,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
                 let why: String = why.chars().take(ERROR_LIMIT).collect();
                 notes.push(format!("{}: {why}", record.issue.display()));
                 // Without its marker the comment no longer holds the plan.
-                send(
+                let updated = send(
                     client,
                     "PATCH",
                     &format!(
@@ -1678,7 +1679,13 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
                         run.as_deref().unwrap_or("the plan"),
                         record.url
                     )
-                })?;
+                });
+                if let Err(error) = updated {
+                    if error.is::<crate::pass::Degradation>() {
+                        break;
+                    }
+                    return Err(error);
+                }
                 continue;
             }
             (Some((_, why, false)), _) => {
@@ -1710,13 +1717,21 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
             ),
         };
         // The run started: say so, rather than only that the record is stale.
-        edit(record, text).with_context(|| {
+        let updated = edit(record, text).with_context(|| {
             format!(
                 "dispatched {}, but {} still says it is starting",
                 run.as_deref().unwrap_or("the plan"),
                 record.url
             )
-        })?;
+        });
+        // The pass still has its confirmed receipt when it can no longer
+        // update the forge's comment. Do not send more with that credential.
+        if let Err(error) = updated {
+            if error.is::<crate::pass::Degradation>() {
+                break;
+            }
+            return Err(error);
+        }
     }
     Ok(Dispatched {
         record: Some(records[0].url.clone()),

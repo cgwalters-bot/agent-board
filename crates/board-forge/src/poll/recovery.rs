@@ -280,12 +280,19 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         if let Err(why) = self.admits() {
             return Ok(format!("not started: {why}"));
         }
+        let dispatch = self
+            .apply
+            .as_ref()
+            .map(|apply| (apply.dispatcher, apply.workflow.clone()));
+        if let Some((dispatcher, _)) = &dispatch {
+            dispatcher.check_request_admission()?;
+        }
         let candidates = self.config.policy.kind_pool_choices("triage");
         let pool = match self.paced(candidates.first().cloned(), &candidates) {
             Ok(pool) => pool,
             Err(why) => return Ok(format!("not started: {why}")),
         };
-        if self.apply.is_none() {
+        let Some((dispatcher, workflow)) = dispatch else {
             self.dispatched += 1;
             let number = pull["number"].as_u64().unwrap_or_default();
             self.repair_started(repo, number, Some(head_branch(pull)));
@@ -293,7 +300,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 "would start agent triage pool={}",
                 pool.as_deref().unwrap_or("default")
             ));
-        }
+        };
         let number = pull["number"].as_u64().context("triage PR number")?;
         let head = text(pull, "/headRefOid");
         let (owner, name) = repo.split_once('/').context("triage repository")?;
@@ -325,9 +332,8 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 ));
             }
         };
-        self.dispatched += 1;
-        self.repair_started(repo, number, Some(head_branch(pull)));
         let mut next = Marker {
+            id: Some(claim),
             recovery: Some(Recovery {
                 head: head.into(),
                 at: self.now.format(&Rfc3339)?,
@@ -341,13 +347,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             }),
             ..marker.clone()
         };
-        self.mark_claim(
-            repo,
-            claim,
-            &mut next,
-            &format!("Agent triage reserved: {reason}"),
-            (marker, read),
-        )?;
+        self.record_run(repo, &next, &format!("Agent triage reserved: {reason}"))?;
         let capped = capped_checkpoint(self.config, pull, marker)
             || capped_checkpoint(self.config, &current, marker);
         let more_rounds = !capped && !next.recovery.as_ref().is_some_and(|r| r.granted);
@@ -383,8 +383,6 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
              select decision obsolete, replan{choices} or architecture; question is null except for architecture):\n\
              {RESULT_FENCE}{{\"head\":\"{head}\",\"run\":RUN,\"decision\":\"{example}\",\"reason\":\"evidence and why\",\"question\":null}}\n```"
         );
-        let apply = self.apply.as_ref().context("triage apply")?;
-        let (dispatcher, workflow) = (apply.dispatcher, apply.workflow.clone());
         let start = Start {
             issue_repository: None,
             repository: repo,
@@ -396,8 +394,36 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             runner: None,
             base: None,
         };
-        // Reserve before dispatch; ambiguous failures retain the reservation.
-        if let Some(run) = self.dispatch(dispatcher, &workflow, &start)? {
+        // Credential loss cannot have started the run. Release only our
+        // reservation and leave the previous marker intact. Other failures
+        // keep the existing recovery policy, including ambiguous answers.
+        let run = match self.dispatch(dispatcher, &workflow, &start) {
+            Err(error) if error.is::<NotStarted>() && error.is::<crate::pass::Degradation>() => {
+                let cleanup = self.send(
+                    self.rest,
+                    "DELETE",
+                    &format!("repos/{repo}/issues/comments/{claim}"),
+                    Value::Null,
+                    404,
+                );
+                return match cleanup {
+                    Ok(_) => Err(error),
+                    Err(cleanup) => {
+                        let warning =
+                            format!("could not release the triage reservation: {cleanup:#}");
+                        // The hosted pass coalesces credential-stop diagnostics.
+                        eprintln!("{repo}#{number}: {warning}");
+                        Err(error.context(warning))
+                    }
+                };
+            }
+            run => run,
+        };
+        // An ambiguous answer can still have started a run.
+        self.dispatched += 1;
+        self.repair_started(repo, number, Some(head_branch(pull)));
+        self.supersede(repo, (marker, read));
+        if let Some(run) = run? {
             if let Some(recovery) = &mut next.recovery {
                 recovery.run = Some(run_number(&run)?);
             }

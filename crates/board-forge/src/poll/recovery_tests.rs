@@ -568,6 +568,85 @@ fn recovery_exhausted_rounds_dispatch_triage_without_operator_parking() {
 }
 
 #[test]
+fn recovery_dispatch_refusal_releases_only_its_own_reservation() {
+    for (blocked, status, cleanup_fails) in [
+        (true, None, false),
+        (false, Some(401), false),
+        (false, Some(401), true),
+        (false, Some(403), false),
+        (false, None, false),
+    ] {
+        struct Client<'a> {
+            fake: &'a Fake,
+            blocked: bool,
+            status: Option<u16>,
+            cleanup_fails: bool,
+        }
+
+        impl Rest for Client<'_> {
+            fn check_request_admission(&self) -> Result<()> {
+                if self.blocked {
+                    bail!(crate::pass::Degradation::CredentialAuthenticationLost);
+                }
+                Ok(())
+            }
+
+            fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
+                self.fake.get(url, validator)
+            }
+
+            fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+                let answer = self.fake.send(method, url, body);
+                if url.ends_with("/dispatches") {
+                    return match self.status {
+                        Some(401) => Err(crate::pass::Degradation::CredentialAuthenticationLost.into()),
+                        Some(status) => Ok((status, json!({"message": "dispatch denied"}))),
+                        None => Err(anyhow::anyhow!("dispatch answer lost")),
+                    };
+                }
+                if method == "DELETE" && self.cleanup_fails {
+                    bail!("cleanup failed");
+                }
+                answer
+            }
+        }
+
+        let mut fake = github();
+        fake.page(&format!("repos/{REPO}/issues/470/comments?per_page=100"), None, None, json!([]));
+        let dispatch = Fake::default();
+        let primary = Client { fake: &fake, blocked: false, status: None, cleanup_fails };
+        let dispatcher = Client { fake: &dispatch, blocked, status, cleanup_fails: false };
+        let mut cfg = config();
+        cfg.policy = recovery_policy();
+        let mut pass = Pass::new(&primary, &fake, &cfg, now());
+        pass.apply = Some(Apply { dispatcher: &dispatcher, workflow: "dispatch.yml".into(), pools: vec![], git_ref: None });
+        let mut p = pull("pull-470", json!({}));
+        p["number"] = 470.into();
+        let error = pass.start_triage(REPO, &p, (&Marker::default(), &[]), "test refusal").unwrap_err();
+        let writes = fake.writes.borrow();
+        let methods: Vec<_> = writes.iter().map(|(w, _)| w.split_once(' ').unwrap().0).collect();
+        if blocked {
+            assert!(methods.is_empty(), "stopped before claiming: {writes:?}");
+            assert!(dispatch.writes.borrow().is_empty());
+        } else {
+            assert_eq!(dispatch.writes.borrow().len(), 1);
+            if status == Some(401) {
+                assert_eq!(methods, ["POST", "PATCH", "DELETE"]);
+                assert!(writes[2].0.ends_with("/issues/comments/99"));
+            } else {
+                assert_eq!(methods, ["POST", "PATCH"]);
+            }
+        }
+        assert_eq!(pass.dispatched, usize::from(!blocked && status != Some(401)));
+        if cleanup_fails {
+            let diagnostic = format!("{error:#}");
+            assert!(diagnostic.contains("cleanup failed"), "{diagnostic}");
+            assert!(diagnostic.contains("credential authentication lost"), "{diagnostic}");
+        }
+    }
+}
+
+#[test]
 fn recovery_capped_checkpoint_cannot_grant_more_rounds() {
     for (continued, attempts, expected) in [
         (1, 1, "triage-grant"),

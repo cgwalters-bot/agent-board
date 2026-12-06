@@ -7128,6 +7128,8 @@ pub(super) struct Forge {
     racing: Option<Late>,
     /// Edits REST reads, including before any dispatch has been made.
     pub(super) on_get: Option<Late>,
+    on_request: Option<RequestCheck>,
+    credential_context: Option<&'static str>,
     /// Other runs of the pass's own workflow in progress ([`own`]).
     passes: Vec<Value>,
     /// A confirmed response to workflow dispatch, instead of a successful start.
@@ -7177,6 +7179,8 @@ fn listed(body: Value) -> RestResponse {
 /// An edit of an answer by its request ([`Forge`]'s `late`).
 pub(super) type Late = Box<dyn Fn(&str, &mut Value)>;
 
+type RequestCheck = Box<dyn Fn(&str) -> Result<()>>;
+
 impl Forge {
     pub(super) fn new(fail: Option<&str>, after_record: bool) -> Self {
         let mut replay = without_epics(replay());
@@ -7192,6 +7196,8 @@ impl Forge {
             late: None,
             racing: None,
             on_get: None,
+            on_request: None,
+            credential_context: None,
             passes: vec![],
             dispatch_status: None,
             git: None,
@@ -7260,6 +7266,10 @@ impl Forge {
             );
         }
         Ok(())
+    }
+
+    fn before_request(&self, what: &str) -> Result<()> {
+        self.on_request.as_ref().map_or(Ok(()), |check| check(what))
     }
 
     pub(super) fn dispatches(&self) -> Vec<String> {
@@ -7447,8 +7457,14 @@ impl Broker for Forge {
 }
 
 impl Rest for Forge {
+    fn cache_context(&self) -> Option<String> {
+        self.credential_context.map(str::to_owned)
+    }
+
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
-        self.failing(&format!("GET {url}"))?;
+        let what = format!("GET {url}");
+        self.before_request(&what)?;
+        self.failing(&what)?;
         if let Some(git) = &self.git
             && let Some(path) =
                 url.strip_prefix(&format!("{API_ROOT}repos/cgwalters-forge/tracker"))
@@ -7485,6 +7501,7 @@ impl Rest for Forge {
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
         let what = format!("{method} {url}");
+        self.before_request(&what)?;
         let mut refuse = self.refuse.borrow_mut();
         if refuse.as_deref().is_some_and(|r| what.contains(r)) {
             *refuse = None;
@@ -7502,7 +7519,9 @@ impl Rest for Forge {
     }
 
     fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
-        self.failing(&format!("GET {url}"))?;
+        let what = format!("GET {url}");
+        self.before_request(&what)?;
+        self.failing(&what)?;
         self.replay.download(url, limit)
     }
 }
@@ -7520,7 +7539,9 @@ impl Transport for Forge {
             session_observations(&self.replay, &variables, &mut data);
             return Ok(data);
         }
-        self.failing(&format!("graphql {query}"))?;
+        let what = format!("graphql {query}");
+        self.before_request(&what)?;
+        self.failing(&what)?;
         if query.starts_with("mutation(") && query.contains("mergePullRequest(") {
             self.writes
                 .borrow_mut()
@@ -11897,6 +11918,182 @@ fn apply_starts_once_and_reruns_start_nothing_twice() {
         last_scheduled(&second)
             .starts_with("idle: 6 slot(s) free and nothing started; candidates:")
     );
+}
+
+#[test]
+fn applying_pass_stops_only_the_rejected_credential_and_keeps_receipts() {
+    use crate::github::HttpAuthenticationRejected;
+    use std::rc::Rc;
+
+    for (enabled, shared, reject_dispatch, reject_receipt, leases) in [
+        (false, true, false, false, false),
+        (true, true, false, false, false),
+        (true, false, false, true, false),
+        (true, true, true, false, false),
+        (true, false, true, false, true),
+    ] {
+        let tag = format!(
+            "enabled={enabled}, shared={shared}, reject_dispatch={reject_dispatch}, \
+             reject_receipt={reject_receipt}, leases={leases}"
+        );
+        let (mut primary, mut dispatcher) = (Forge::new(None, false), Forge::new(None, false));
+        primary.credential_context = Some("primary");
+        dispatcher.credential_context = Some(if shared { "primary" } else { "dispatch" });
+        if leases {
+            primary.git = Some(ci_repair::tests::Forge::new());
+        }
+        primary.replay.requests.push(json!({
+            "request": {"get": format!("{API_ROOT}user")},
+            "answer": {"status": 200, "body": {"login": primary.login}}
+        }));
+
+        let starts = Rc::new(Cell::new(0));
+        let rejected = Rc::new(Cell::new(false));
+        let denied = Rc::new(Cell::new(false));
+        let after_reject = Rc::new(Cell::new(0));
+        let lease_writes = Rc::new(Cell::new(0));
+        primary.on_request = Some(Box::new({
+            let recorded = Cell::new(false);
+            let (starts, rejected, denied, after_reject) = (
+                starts.clone(),
+                rejected.clone(),
+                denied.clone(),
+                after_reject.clone(),
+            );
+            let lease_writes = lease_writes.clone();
+            move |request| {
+                if request.starts_with("POST ") && request.ends_with("/git/commits") {
+                    lease_writes.set(lease_writes.get() + 1);
+                }
+                if request.contains("repos/outside/denied/") {
+                    denied.set(true);
+                    bail!("GitHub HTTP status 403");
+                }
+                if rejected.get() {
+                    after_reject.set(after_reject.get() + 1);
+                }
+                if !reject_dispatch && recorded.get() {
+                    rejected.set(true);
+                    return Err(HttpAuthenticationRejected.into());
+                }
+                if starts.get() > 0
+                    && request.starts_with("PATCH ")
+                    && request.contains("/issues/comments/")
+                {
+                    if reject_receipt {
+                        rejected.set(true);
+                        return Err(HttpAuthenticationRejected.into());
+                    }
+                    recorded.set(true);
+                }
+                Ok(())
+            }
+        }));
+        dispatcher.on_request = Some(Box::new({
+            let (starts, rejected) = (starts.clone(), rejected.clone());
+            move |request| {
+                if request.ends_with("/dispatches") {
+                    starts.set(starts.get() + 1);
+                    if reject_dispatch && starts.get() > 1 {
+                        rejected.set(true);
+                        return Err(HttpAuthenticationRejected.into());
+                    }
+                }
+                Ok(())
+            }
+        }));
+        let config = config(json!({
+            "stopOnAuthenticationLoss": enabled, "follow": ["outside/denied"],
+            "pr": {"fixPools": ["claude"]}, "leases": leases
+        }));
+        let own = own();
+        let mode = Mode::Actions(&own);
+        let report = block(run(
+            &primary,
+            &dispatcher,
+            &config,
+            State::default(),
+            (mode, Limits::default()),
+            primary.replay.now,
+        ))
+        .unwrap();
+        assert!(denied.get() && rejected.get(), "{tag}: {:?}", report.lines);
+        assert_eq!(
+            dispatcher.dispatches(),
+            ["cgwalters-forge/tracker#446"],
+            "{tag}"
+        );
+        assert_eq!(report.effects.starts.get("triage"), Some(&1), "{tag}");
+        assert_eq!(report.started.len(), 1, "{tag}");
+        assert!(
+            report.records.borrow().dispatches.values().any(|receipt| {
+                receipt.item == "cgwalters-forge/tracker#446" && receipt.run.is_some()
+            }),
+            "{tag}: {:?}",
+            report.lines
+        );
+        assert_eq!(
+            report.degradation,
+            enabled.then_some(Degradation::CredentialAuthenticationLost),
+            "{tag}"
+        );
+        assert_eq!(
+            report
+                .failed_operations
+                .iter()
+                .filter(|reason| *reason == Degradation::MESSAGE)
+                .count(),
+            usize::from(enabled),
+            "{tag}"
+        );
+        assert_eq!(
+            after_reject.get() > 0,
+            !enabled || reject_dispatch && !shared,
+            "{tag}"
+        );
+        if !reject_dispatch {
+            // No next start with the healthy dispatcher: primary evidence is missing.
+            assert_eq!(starts.get(), 1, "{tag}");
+        } else {
+            assert_eq!(starts.get(), 2, "{tag}");
+        }
+        if leases {
+            let repo = &config.dispatch_repo;
+            let held: Vec<_> = lease::read(&primary, repo, primary.replay.now)
+                .unwrap()
+                .into_iter()
+                .filter_map(|found| found.held)
+                .collect();
+            assert_eq!(held.len(), 1, "{tag}: {held:?}");
+            assert!(held[0].lease.run > 0, "{held:?}");
+            // Take and bind the first lease, take and return the second.
+            assert_eq!(lease_writes.get(), 4, "{:#?}", report.lines);
+            let records: Vec<_> = primary
+                .writes
+                .borrow()
+                .iter()
+                .filter(|(method, _, body)| {
+                    method == "POST" && text(body, "/body").contains("Dispatching the plan in")
+                })
+                .map(|(_, url, _)| url.clone())
+                .collect();
+            assert_eq!(records.len(), 2, "{tag}: {records:?}");
+        }
+        let now = primary.replay.now;
+        let outcome = outcome::document(mode, Some(1), (now, now), Ok(&report)).unwrap();
+        let pass = &outcome["passes"][0];
+        assert_eq!(pass["result"], "partial", "{tag}");
+        assert_eq!(
+            pass["degraded"].as_str(),
+            enabled.then_some("credential-authentication-lost"),
+            "{tag}"
+        );
+        assert_eq!(
+            pass["starts"][0]["item"], "cgwalters-forge/tracker#446",
+            "{tag}"
+        );
+        assert_eq!(pass["starts"][0]["state"], "confirmed", "{tag}");
+    }
 }
 
 /// `forge` with the operator's direction on operator#3: `body` by `author`

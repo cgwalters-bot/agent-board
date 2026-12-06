@@ -210,6 +210,7 @@
     "leanReads": {"verdict": "refused", "reason": "carried holds are only built for GitHub"},
     "reuseGraphqlItems": {"verdict": "refused", "reason": "GraphQL item reuse is only built for GitHub"},
     "skipActiveWork": {"verdict": "refused", "reason": "active work suppression is only built for GitHub"},
+    "stopOnAuthenticationLoss": {"verdict": "refused", "reason": "credential-wide authentication loss is only classified for GitHub"},
     "idleReplan": {"verdict": "refused", "reason": "bounded idle epic replanning is only built for GitHub"},
     "existingChildPlans": {"verdict": "refused", "reason": "existing-child epic job plans are only built for GitHub"},
     "replanInvalid": {"verdict": "refused", "reason": "invalid bot-plan recovery is only built for GitHub"},

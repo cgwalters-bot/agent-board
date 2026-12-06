@@ -248,6 +248,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "holds.memoEpicActivity",
             "maintain.today",
             "operatorIntakeFirst",
+            "stopOnAuthenticationLoss",
             "pr.baseFailures",
             "pr.fixRecommendations",
             "pr.landableFirst",
