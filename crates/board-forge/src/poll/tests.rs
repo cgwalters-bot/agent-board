@@ -3766,6 +3766,12 @@ impl Transport for Fake {
                 pull[key] = value.clone();
             }
         }
+        if !query
+            .split('{')
+            .any(|prefix| prefix.split_whitespace().last() == Some("baseRef"))
+        {
+            pull.as_object_mut().unwrap().remove("baseRef");
+        }
         if !stack {
             pull.as_object_mut().unwrap().remove("stackChange");
             pull.as_object_mut().unwrap().remove("stackRewrite");

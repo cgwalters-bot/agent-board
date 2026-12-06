@@ -997,7 +997,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
 
     /// Recheck stack evidence on the same fresh read as other admission
     /// checks. A rewrite or a trip away and back can leave the base name
-    /// unchanged.
+    /// unchanged, and the base tip can move between the decision's read and
+    /// this one before the timeline shows it.
     pub(super) fn stack_admission(&self, decided: &Value, current: &Value) -> Option<String> {
         self.stack_hold(current).or_else(|| {
             if !self.config.policy.stack_recovery
@@ -1008,9 +1009,26 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             if stack_rewrites(current).ne(stack_rewrites(decided)) {
                 return Some("base force-push history changed after the decision".into());
             }
-            (current["baseRefName"] != decided["baseRefName"]
-                || current["stackChange"] != decided["stackChange"])
-                .then(|| "base retarget history changed after the decision".into())
+            if current["baseRefName"] != decided["baseRefName"]
+                || current["stackChange"] != decided["stackChange"]
+            {
+                return Some("base retarget history changed after the decision".into());
+            }
+            if ![decided, current].into_iter().any(|pull| {
+                stack_base(
+                    text(pull, "/baseRefName"),
+                    text(pull, "/baseRepository/defaultBranchRef/name"),
+                )
+            }) {
+                return None;
+            }
+            // GitHub retains baseRefOid even when the live ref has been deleted.
+            let before = text(decided, "/baseRef/target/oid");
+            let after = text(current, "/baseRef/target/oid");
+            if before.is_empty() || after.is_empty() {
+                return Some("stack base commit is unread".into());
+            }
+            (before != after).then(|| "stack base commit changed after the decision".into())
         })
     }
 

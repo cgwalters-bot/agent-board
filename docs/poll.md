@@ -1462,14 +1462,24 @@ commits. Incomplete history waits the same way, since it could hide such a
 move; with more than 100 force-pushes, only a review after the oldest one read
 clears it. A force-push of a branch GitHub no longer names, or unread
 force-pushes, count only when complete retarget history leaves a stack base
-possible by then. Recordings made with the option before force-pushes were read no
-longer match the poll's query and need re-recording.
+possible by then. Recordings with the option enabled need to include the poll's
+current query, which reads both force-push history and the live base ref.
 
 Verify the inherited work, rebasing it away if needed, then review the head.
 The hold is computed from the PR, not a label. When auto-merge or a
 merge queue entry is active, the operator's wait asks them to cancel it on
 GitHub first; the poll does not cancel it. The option is off by default and
 grants no new permission.
+
+With the option on, the poll compares a current stack's live base commit
+(a `dispatch/` base other than the default) at decision time and at the
+existing stack admission check for the ordinary PR walk, draft reconciliation,
+deferred review, dependency release or branch update, and recovery triage
+starts. A changed, deleted or unread base discards that decision but does not
+prevent imposing a dependency hold. This comparison is not part of
+comment-triggered fixes, publication hand-over, or the additional triage-grant
+read. It catches only a move between the two reads; it cannot tell a force-push
+from a fast-forward or prove which commits the upper PR inherited.
 
 ### Outage refunds
 

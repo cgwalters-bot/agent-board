@@ -469,7 +469,8 @@ macro_rules! draft_origin_fields {
 // window so that default-branch force-pushes cannot crowd out a retarget.
 macro_rules! stack_change_fields {
     () => {
-        r#"      stackChange: timelineItems(last: 100, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
+        r#"      baseRef { target { oid } }
+      stackChange: timelineItems(last: 100, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
         nodes { __typename ... on BaseRefChangedEvent { id createdAt previousRefName } ... on AutomaticBaseChangeSucceededEvent { id createdAt oldBase } }
         pageInfo { hasPreviousPage }
       }
