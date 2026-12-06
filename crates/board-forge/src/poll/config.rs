@@ -138,6 +138,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stopRepeatedEmpty",
     "landableFirst",
     "stopLapses",
+    "stopRetries",
 ];
 
 /// `key` of a config object, refused unless `table` lists it.
@@ -345,6 +346,11 @@ pub struct PollPolicy {
     /// so that the PR is followed again ([`Pass::stop_lapse`]). 0 (the
     /// default) keeps every such stop.
     pub stop_lapses: usize,
+    /// `stopRetries` (agent-board#1356): with `assignHolds`, the most of the
+    /// pass's own stops on the current head for a mechanical reason one pass
+    /// retries after their backoff, its rounds counted on ([`Pass::stop_lapse`]).
+    /// 0 (the default) keeps every such stop.
+    pub stop_retries: usize,
     /// `operatorComments.repositories`: where the operator's comments start
     /// runs ([`comments`]), as `OWNER/*` or `OWNER/REPO`. Empty (the default)
     /// reads none.
@@ -858,6 +864,8 @@ pub struct PrOptions {
     pub landable_first: bool,
     #[serde(default)]
     pub stop_lapses: usize,
+    #[serde(default)]
+    pub stop_retries: usize,
 }
 
 // holds/v1 hashes the pass config's Debug representation. Preserve the
@@ -915,6 +923,9 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.stop_lapses > 0 {
             options.field("stop_lapses", &self.stop_lapses);
+        }
+        if self.stop_retries > 0 {
+            options.field("stop_retries", &self.stop_retries);
         }
         options.finish()
     }
@@ -1084,6 +1095,10 @@ impl PrOptions {
             self.stop_lapses <= STOP_LAPSE_LIMIT,
             "{at}stopLapses is not 0 to {STOP_LAPSE_LIMIT}"
         );
+        ensure!(
+            self.stop_retries <= STOP_RETRY_LIMIT,
+            "{at}stopRetries is not 0 to {STOP_RETRY_LIMIT}"
+        );
         Ok(())
     }
 
@@ -1127,6 +1142,7 @@ impl PrOptions {
             stop_repeated_empty,
             landable_first,
             stop_lapses,
+            stop_retries,
         } = self.clone();
         policy.maintainers = maintainers
             .into_iter()
@@ -1168,6 +1184,7 @@ impl PrOptions {
         policy.stop_repeated_empty = stop_repeated_empty;
         policy.landable_first = landable_first;
         policy.stop_lapses = stop_lapses;
+        policy.stop_retries = stop_retries;
     }
 }
 
@@ -1341,6 +1358,7 @@ impl PollPolicy {
             stop_repeated_empty: false,
             landable_first: false,
             stop_lapses: 0,
+            stop_retries: 0,
             check_reruns: false,
             unstall: false,
             hold_missing_data: false,

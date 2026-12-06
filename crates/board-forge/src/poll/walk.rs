@@ -34,6 +34,8 @@ pub(super) struct Pass<'a, R, G> {
     pub(super) stalled_heads_reported: usize,
     /// Stops [`Pass::stop_lapse`] released, where no [`Caps`] counts them.
     pub(super) stop_lapses: usize,
+    /// Stops it retried, likewise.
+    pub(super) stop_retries: usize,
     /// See [`Outcome::merged`].
     pub(super) merged: usize,
     /// Preview merge decisions, including followed non-bot authors.
@@ -321,6 +323,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             dispatched: 0,
             stalled_heads_reported: 0,
             stop_lapses: 0,
+            stop_retries: 0,
             merged: 0,
             preview_merges: 0,
             queues: BTreeMap::new(),
@@ -790,11 +793,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             // Below the release instructions, so that the run's text cannot
             // stand in for or run into them.
             (None, Some(run_reason)) => format!(
-                "The poll stopped following this pull request: {reason}. {release}\n\nThe run reported (unverified): {run_reason}"
+                "{STOPPED}{reason}. {release}\n\nThe run reported (unverified): {run_reason}"
             ),
-            (None, None) => {
-                format!("The poll stopped following this pull request: {reason}. {release}")
-            }
+            (None, None) => format!("{STOPPED}{reason}. {release}"),
         };
         // CI output, fenced so that nothing in it renders, mentions or links;
         // without its backticks, it cannot close the fence either, and
@@ -822,26 +823,44 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// a write step under `--max-writes` in a preview as in apply, bound the
     /// requests a wrong release removes; one either holds back is marked
     /// held, so that a narrowed walk visits the PR again.
+    ///
+    /// With `stopRetries`, such a stop on the current head is released the
+    /// same way, at most `stopRetries` a pass, where its reason is mechanical
+    /// ([`mechanical_stop`]), it is at least [`STOP_RETRY_HOURS`] old,
+    /// doubled for each fix round it counts, and those rounds are short of
+    /// `fixRounds` (agent-board#1356). Its rounds are not reset: a marker that
+    /// carries them on, charged one more where the next round would not
+    /// count itself, replaces `marker` and is written before the request is
+    /// removed, so that a pass that dies between them leaves the PR held
+    /// rather than released with fresh rounds. A PR that keeps stopping so
+    /// waits longer each time and stops for good at its budget.
     pub(super) fn stop_lapse(
         &mut self,
         repo: &str,
         number: u64,
         pull: &mut Value,
-        (marker, comments): (&Marker, &[Value]),
+        (marker, comments): (&mut Marker, &[Value]),
         observations: &mut PullObservations,
     ) -> Result<()> {
-        let limit = self.config.policy.stop_lapses.min(STOP_LAPSE_LIMIT);
-        let lapsed = self
-            .caps
-            .map_or(self.stop_lapses, |caps| caps.stop_lapses.get());
-        let head = text(pull, "/headRefOid");
-        let Some(sha) = marker
-            .sha
-            .as_deref()
-            .filter(|sha| marker.stopped && *sha != head)
-        else {
+        let head = text(pull, "/headRefOid").to_owned();
+        let Some(sha) = marker.sha.clone().filter(|_| marker.stopped) else {
             return Ok(());
         };
+        let retry = sha == head;
+        let (option, limit, done) = if retry {
+            (
+                "stopRetries",
+                self.config.policy.stop_retries.min(STOP_RETRY_LIMIT),
+                (self.caps).map_or(self.stop_retries, |caps| caps.stop_retries.get()),
+            )
+        } else {
+            (
+                "stopLapses",
+                self.config.policy.stop_lapses.min(STOP_LAPSE_LIMIT),
+                (self.caps).map_or(self.stop_lapses, |caps| caps.stop_lapses.get()),
+            )
+        };
+        let what = if retry { "stop retry" } else { "stop lapse" };
         if limit == 0
             || head.is_empty()
             || text(pull, "/author/login") != self.config.bot
@@ -862,9 +881,25 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some(at) = stale::stopped_at(marker, comments) else {
             return Ok(());
         };
-        if !text(stop, "/body").contains(&format!("{operator}{REQUESTED_STOP}")) {
+        let body = text(stop, "/body");
+        if !body.contains(&format!("{operator}{REQUESTED_STOP}")) {
             return Ok(());
         }
+        let hours = STOP_RETRY_HOURS << marker.rounds.min(STOP_RETRY_DOUBLINGS);
+        let fix = if retry {
+            match mechanical_stop(body) {
+                Some(fix)
+                    if marker.missing_data_run.is_none()
+                        && marker.rounds < self.config.policy.fix_rounds()
+                        && self.now - at >= time::Duration::hours(hours) =>
+                {
+                    fix
+                }
+                _ => return Ok(()),
+            }
+        } else {
+            false
+        };
         let since = |login: &str, when: Option<&str>| {
             login.eq_ignore_ascii_case(operator) && timestamp(when).is_none_or(|t| t >= at)
         };
@@ -886,8 +921,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             return Ok(());
         }
         // Before the read, which a pass at its limit need not spend.
-        let held = if lapsed >= limit {
-            Some("held by stopLapses".to_owned())
+        let held = if done >= limit {
+            Some(format!("held by {option}"))
         } else if !self.requested_by_bot(repo, number, at)? {
             return Ok(());
         } else {
@@ -895,8 +930,27 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         };
         if let Some(held) = held {
             observations.stop_lapse_held = true;
-            observations.stop_lapse = Some(format!("{repo}#{number} stop lapse: {held}"));
+            observations.stop_lapse = Some(format!("{repo}#{number} {what}: {held}"));
             return Ok(());
+        }
+        if retry {
+            *marker = Marker {
+                id: None,
+                rounds: marker.rounds + u64::from(!fix),
+                sha: None,
+                at: Some(self.now.replace_nanosecond(0)?.format(&Rfc3339)?),
+                stopped: false,
+                ..marker.clone()
+            };
+            if self.apply.is_some() {
+                let text = format!(
+                    "The poll follows this pull request again: its stop on `{}` was mechanical and is {hours}h old. Its fix rounds go on from {} of {}.",
+                    short(&head),
+                    marker.rounds,
+                    self.config.policy.fix_rounds()
+                );
+                self.post_marker(repo, number, marker, &text, None)?;
+            }
         }
         let verb = if self.apply.is_some() {
             let rest = self.rest;
@@ -911,12 +965,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             "would remove"
         };
-        match self.caps {
-            Some(caps) => {
-                caps.count(Kind::Write);
-                caps.stop_lapses.set(lapsed + 1);
-            }
-            None => self.stop_lapses += 1,
+        match (self.caps, retry) {
+            (Some(caps), true) => caps.stop_retries.set(done + 1),
+            (Some(caps), false) => caps.stop_lapses.set(done + 1),
+            (None, true) => self.stop_retries += 1,
+            (None, false) => self.stop_lapses += 1,
+        }
+        if let Some(caps) = self.caps {
+            caps.count(Kind::Write);
         }
         if let Some(requests) = pull
             .pointer_mut("/reviewRequests/nodes")
@@ -925,10 +981,19 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             requests
                 .retain(|r| !text(r, "/requestedReviewer/login").eq_ignore_ascii_case(operator));
         }
-        observations.stop_lapse = Some(format!(
-            "{repo}#{number} stop lapse: pass stop for older head {} {verb} {operator}'s review request",
-            short(sha)
-        ));
+        observations.stop_lapse = Some(if retry {
+            format!(
+                "{repo}#{number} stop retry: mechanical stop for head {} after {hours}h {verb} {operator}'s review request, fix rounds at {} of {}",
+                short(&sha),
+                marker.rounds,
+                self.config.policy.fix_rounds()
+            )
+        } else {
+            format!(
+                "{repo}#{number} stop lapse: pass stop for older head {} {verb} {operator}'s review request",
+                short(&sha)
+            )
+        });
         Ok(())
     }
 

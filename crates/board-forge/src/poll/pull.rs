@@ -195,7 +195,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // A review turn's candidate check turned away a PR under a review
         // hold already, so its lapse is left to the ordinary walk.
         if !merge_only && !review_only {
-            self.stop_lapse(repo, number, &mut pull, (&marker, &comments), observations)?;
+            self.stop_lapse(
+                repo,
+                number,
+                &mut pull,
+                (&mut marker, &comments),
+                observations,
+            )?;
         }
         if text(&pull, "/author/login") == self.config.bot
             && let Some(hold) = review_hold(self.config, &pull)

@@ -471,12 +471,17 @@ fn stalled_head_report_cap_validation() {
         ("stopLapses", json!(20), true),
         ("stopLapses", json!(21), false),
         ("stopLapses", json!(true), false),
+        ("stopRetries", json!(0), true),
+        ("stopRetries", json!(5), true),
+        ("stopRetries", json!(6), false),
+        ("stopRetries", json!(-1), false),
     ] {
         let options = PollPolicy::from_json(&json!({key: value}));
         assert_eq!(options.is_ok(), valid, "{key} {value}");
         if let Ok(options) = options {
             let got = match key {
                 "stalledHeadReports" => options.stalled_head_reports,
+                "stopRetries" => options.stop_retries,
                 _ => options.stop_lapses,
             };
             assert_eq!(got as u64, value.as_u64().unwrap());

@@ -104,6 +104,15 @@ pub const FIX_ROUNDS_LIMIT: u64 = 5;
 const STALLED_HEAD_REPORT_LIMIT: usize = 3;
 /// The most `stopLapses` may ask for: review requests one pass removes.
 const STOP_LAPSE_LIMIT: usize = 20;
+/// The most `stopRetries` may ask for: mechanical stops one pass retries.
+const STOP_RETRY_LIMIT: usize = 5;
+/// How long a mechanical stop holds before `stopRetries` retries it; each
+/// fix round its marker counts doubles that, at most [`STOP_RETRY_DOUBLINGS`]
+/// times, so a retry that stops again waits twice as long.
+const STOP_RETRY_HOURS: i64 = 12;
+const STOP_RETRY_DOUBLINGS: u64 = 5;
+/// What a stop's text starts with, before its reason ([`Pass::stop`]).
+const STOPPED: &str = "The poll stopped following this pull request: ";
 /// After the operator's login, what a stop that requested their review says.
 const REQUESTED_STOP: &str = "'s review is requested";
 pub const STALLED_HEAD_SUFFIX: &str = "; stalled-head: ";
