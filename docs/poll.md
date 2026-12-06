@@ -170,6 +170,24 @@ Pull requests already parked by the old rule are not released: their label or
 review request is a hold the poll does not lift (agent-board#1294). A review job run that fails
 again after its rerun still stops for the operator.
 
+`stopRepeatedEmpty` (pass: `pr.stopRepeatedEmpty`, off by default,
+agent-board#1169) stops rounds that repeat a run with nothing to push: without
+it, a head whose fix runs each end in a `noop` uses up the whole budget. When
+the poll starts a fix round on the head its previous fix round started on,
+the new round's marker records that round's run (`empty_before`). If this
+round's run also pushes nothing for the head, the poll stops instead of
+starting another round, even with budget left. The stop is classified as the
+fix limit, so [`agentRecovery`](#agent-recovery-instead-of-operator-parking-992)
+triage and [stalled-head receipts](pass/stall-alarms.md#stalled-head-reporting)
+take it as they take a spent budget. A stop that quotes its run's reason
+(`stopReasons`, or a `supervisorHolds` empty-fix stop) quotes both runs'
+checked reasons, each named by its round, the current one first. It reads the
+earlier run best effort, at up to four more reads within the same request
+margin. Only ordinary rounds the poll
+started count. Continuation, rebase, diagnostic and operator-directed rounds
+do not, and neither does a round after a reset, a refund or a recovery grant.
+A new head starts the count again.
+
 ### Review run failures (#1119)
 
 The concrete failure prevented is a fix round charged to the branch when only

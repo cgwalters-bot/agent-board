@@ -216,6 +216,22 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         self.dispatched += 1;
         self.repair_started(repo, number, Some(head_branch(pull)));
         let superseded = marker;
+        // A fix round on the head the poll's last fix round started on
+        // follows one that pushed nothing ([`next_round`]); a reset, refund
+        // or grant has no run on it, so it starts the count again.
+        let empty_before = superseded.run.filter(|_| {
+            self.config.policy.stop_repeated_empty
+                && !continuing
+                && !rebasing
+                && !diagnostic
+                && !superseded.stopped
+                && superseded.sha.as_deref() == Some(head)
+                && !superseded.continuing
+                && !superseded.rebasing
+                && !superseded.answering
+                && !superseded.diagnosed
+                && superseded.comments.is_empty()
+        });
         let mut marker = Marker {
             recovery: carried.recovery.clone(),
             id: None,
@@ -231,6 +247,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             },
             sha: Some(head.to_owned()),
             run: None,
+            empty_before,
             at: Some(self.now.replace_nanosecond(0)?.format(&Rfc3339)?),
             stopped: false,
             missing_data_run: None,

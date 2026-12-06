@@ -1017,6 +1017,7 @@ pub(crate) fn charge_planned_fix<R: Rest, G: Transport>(
         rounds: round,
         sha: Some(head.to_owned()),
         run: None,
+        empty_before: None,
         at: Some(now.replace_nanosecond(0)?.format(&Rfc3339)?),
         stopped: false,
         pool: Some(pool.to_owned()),

@@ -61,6 +61,7 @@ pub(super) fn granted(marker: &Marker) -> Marker {
     next.rebased = 0;
     next.sha = None;
     next.run = None;
+    next.empty_before = None;
     next.continuing = false;
     next.rebasing = false;
     next.stopped = false;

@@ -602,6 +602,53 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         .map(str::to_owned))
     }
 
+    /// [`Self::empty_fix_reason`] of the marker's run `id`, then that of the
+    /// earlier round's run on the same head that pushed nothing too, where
+    /// [`PollPolicy::stop_repeated_empty`] recorded one, each named by its
+    /// round. The current reason goes first, so the excerpt's bound cuts the
+    /// earlier one, and an earlier run that cannot be read only leaves it out.
+    pub(super) fn empty_fix_reasons(
+        &mut self,
+        marker: &Marker,
+        id: u64,
+        run: &Value,
+    ) -> Result<Option<String>> {
+        let last = self.empty_fix_reason(id, run)?;
+        let Some(before) = marker
+            .empty_before
+            .filter(|_| self.config.policy.stop_repeated_empty)
+        else {
+            return Ok(last);
+        };
+        let first = if self.remaining < PULL_SHARE_MARGIN
+            || self
+                .rest
+                .share_left()
+                .is_some_and(|left| left < PULL_SHARE_MARGIN)
+        {
+            None
+        } else {
+            let url = format!(
+                "{API_ROOT}repos/{}/actions/runs/{before}",
+                self.config.dispatch_repo
+            );
+            self.get_url(&url, Value::clone, true)
+                .and_then(|(earlier, _)| self.empty_fix_reason(before, &earlier))
+                .ok()
+                .flatten()
+        };
+        let round = marker.rounds;
+        let named = |round: u64, reason: Option<String>| {
+            reason.map(|reason| format!("(fix round {round}) {reason}"))
+        };
+        Ok(
+            match (named(round, last), named(round.saturating_sub(1), first)) {
+                (Some(last), Some(first)) => Some(format!("{last} {first}")),
+                (last, first) => last.or(first),
+            },
+        )
+    }
+
     /// Two bounded fresh reads, only for an unchanged head's recorded failed
     /// run. The bot-owned marker binds the PR head to the caller run; its
     /// workflow SHA is the caller's, not the PR's. No comment text is evidence.

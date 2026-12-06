@@ -962,7 +962,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && marker.sha.as_deref() == Some(head)
             && let (Some(id), Some(run)) = (marker.run, &fix_run)
         {
-            match self.empty_fix_reason(id, run) {
+            match self.empty_fix_reasons(&marker, id, run) {
                 Ok(message) => self.empty_fix_message = message,
                 Err(error) => evidence_error = Some(error),
             }
