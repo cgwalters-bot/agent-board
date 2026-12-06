@@ -126,6 +126,8 @@ pub struct Checks {
     /// Failed check names and their log URLs.
     pub failed: Vec<(String, Option<String>)>,
     pub pending: Vec<String>,
+    /// Pending checks that GitHub cancelled without assigning a runner.
+    pub runner_timeouts: Vec<String>,
     /// The annotations of the merge-group job that failed this head twice,
     /// where that is one of `failed`.
     pub queue_log: Option<String>,
@@ -137,12 +139,32 @@ pub struct Checks {
     pub every: bool,
 }
 
+impl Checks {
+    pub(super) fn pending_decision(&self) -> Decision {
+        let reason = if self.runner_timeouts.is_empty() {
+            format!("{CHECKS_PENDING}{}", self.pending.join(", "))
+        } else {
+            format!(
+                "checks timed out waiting for a runner: {}",
+                self.runner_timeouts.join(", ")
+            )
+        };
+        step("wait", reason).followed(None)
+    }
+
+    /// Runner timeouts block merging, but won't produce another CI result on
+    /// their own, so they don't delay attribution of another check's failure.
+    pub(super) fn still_running(&self) -> bool {
+        self.pending.len() > self.runner_timeouts.len()
+    }
+}
+
 /// The checks that gate a merge. `required` is the base branch's required
 /// contexts and integration IDs from [`required_checks`]; GitHub's own `isRequired` is added to it (it is
 /// false on drafts, so it is not enough alone). A repository that requires
 /// nothing is judged on all its checks.
 pub fn classify_checks(pull: &Value, required: &[Value]) -> Checks {
-    judge_checks(pull, required, false, None)
+    judge_checks(pull, required, false, None, &BTreeSet::new())
 }
 
 /// [`classify_checks`] for a head the poll merges itself: every check on it
@@ -152,7 +174,7 @@ pub fn classify_checks(pull: &Value, required: &[Value]) -> Checks {
 /// checks would otherwise let a failed one through (cgwalters-forge/actions#79
 /// merged with its `egress-policy` job failing).
 pub fn classify_all_checks(pull: &Value, required: &[Value]) -> Checks {
-    judge_checks(pull, required, true, None)
+    judge_checks(pull, required, true, None, &BTreeSet::new())
 }
 
 /// Whether a base branch's rules (`GET rules/branches/{b}`) merge through a
@@ -209,6 +231,7 @@ pub(super) fn judge_checks(
     required: &[Value],
     every: bool,
     timeout: Option<(RedChecks, OffsetDateTime)>,
+    runner_timeouts: &BTreeSet<u64>,
 ) -> Checks {
     // Name, URL, required flag, state, app, and whether it is the review
     // status (a StatusContext; a check run of that name is an ordinary check).
@@ -218,6 +241,7 @@ pub(super) fn judge_checks(
         bool,
         &'a str,
         Option<u64>,
+        bool,
         bool,
         bool,
     );
@@ -241,6 +265,9 @@ pub(super) fn judge_checks(
                         .and_then(Value::as_u64),
                     false,
                     state == "PENDING" && expired("startedAt"),
+                    c["databaseId"]
+                        .as_u64()
+                        .is_some_and(|id| runner_timeouts.contains(&id)),
                 )
             } else {
                 let name = text(c, "/context");
@@ -254,6 +281,7 @@ pub(super) fn judge_checks(
                     None,
                     review,
                     matches!(state, "PENDING" | "EXPECTED") && expired("createdAt"),
+                    false,
                 )
             }
         })
@@ -269,7 +297,7 @@ pub(super) fn judge_checks(
                 .and_then(Value::as_u64)
                 .is_none_or(|id| Some(id) == integration)
     };
-    for (name, _, flag, _, integration, _, _) in &checks {
+    for (name, _, flag, _, integration, _, _, _) in &checks {
         if *flag && !names.iter().any(|r| matches(r, name, *integration)) {
             names.push(json!({"context": name, "integration_id": integration}));
         }
@@ -279,15 +307,18 @@ pub(super) fn judge_checks(
     // an explicitly required status remains an independent merge requirement.
     let relevant = checks
         .iter()
-        .filter(|(name, _, _, _, integration, review, _)| {
+        .filter(|(name, _, _, _, integration, review, _, _)| {
             (all && !review) || names.iter().any(|r| matches(r, name, *integration))
         });
     let mut out = Checks {
         every,
         ..Checks::default()
     };
-    for (name, url, _, state, _, _, expired) in relevant {
-        if FAILED.contains(state) {
+    for (name, url, _, state, _, _, expired, runner_timeout) in relevant {
+        if *runner_timeout {
+            out.pending.push((*name).into());
+            out.runner_timeouts.push((*name).into());
+        } else if FAILED.contains(state) {
             out.failed.push(((*name).into(), url.map(str::to_owned)));
         } else if *expired && let Some((red, _)) = timeout {
             // A pending job has no failure log and cannot be rerun.
@@ -303,7 +334,7 @@ pub(super) fn judge_checks(
     for name in names {
         if !checks
             .iter()
-            .any(|(n, _, _, _, integration, _, _)| matches(&name, n, *integration))
+            .any(|(n, _, _, _, integration, _, _, _)| matches(&name, n, *integration))
         {
             out.pending.push(context(&name));
         }

@@ -136,6 +136,14 @@ const DISPATCH_EVENT: &str = "workflow_dispatch";
 const MISSING_DATA_ANNOTATION: &str =
     "the run handed back no result because required data was missing; see the run summary";
 const MISSING_DATA_PAGE_LIMIT: usize = 100;
+
+/// At most two reads per candidate, in addition to the pass's request budget.
+const RUNNER_TIMEOUT_CHECK_LIMIT: usize = 5;
+
+const GITHUB_ACTIONS_APP_ID: u64 = 15368;
+
+const RUNNER_TIMEOUT_ANNOTATION: &str =
+    "The job has exceeded the maximum execution time while awaiting a runner for 24h0m0s";
 /// Where a repository's workflows are, as a run's `path` gives them.
 const WORKFLOWS_DIR: &str = ".github/workflows/";
 /// The connections of `PULL_QUERY` the decision reads as whole. One that is not

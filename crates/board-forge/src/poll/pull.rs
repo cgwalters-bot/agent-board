@@ -291,6 +291,20 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             None
         };
+        let runner_timeouts = if !promoted && !merge_only {
+            self.runner_timeouts(repo, &pull, &checks.failed)?
+        } else {
+            BTreeSet::new()
+        };
+        if !runner_timeouts.is_empty() {
+            checks = judge_checks(
+                &pull,
+                base_required,
+                !*queued,
+                self.check_timeout(&pull).map(|red| (red, self.now)),
+                &runner_timeouts,
+            );
+        }
         // A fix can push a new head before it finishes. The ordinary walk
         // must not use a timeout to start another fix in that window.
         if !red_only
@@ -300,7 +314,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && !labelled(&pull)
             && !checks.failed.is_empty()
         {
-            let untimed = judge_checks(&pull, base_required, !*queued, None);
+            let untimed = judge_checks(&pull, base_required, !*queued, None, &runner_timeouts);
             if checks.failed.len() > untimed.failed.len()
                 && let Some(why) = self.prior_fix_running(&marker, head)?
             {
@@ -637,7 +651,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && matches!(decision.action, "fix" | "needs-human" | "triage")
             && !checks.failed.is_empty()
             // Branch CI still to report may yet fail and need the round.
-            && checks.pending.is_empty()
+            && !checks.still_running()
             && from_fork(&pull, &self.config.bot)
         {
             let passed = Checks {
@@ -677,6 +691,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && !labelled(&pull)
             && is_harness(&pull, self.config);
         let retry_wait = if retry_scope
+            && (checks.runner_timeouts.is_empty() || !checks.failed.is_empty())
             && matches!(
                 decision.action,
                 "fix" | "needs-human" | "triage" | "merge" | "wait"
@@ -736,7 +751,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && !recovery::pending(&marker)
             && matches!(decision.action, "fix" | "needs-human" | "triage")
             && !checks.failed.is_empty()
-            && checks.pending.is_empty()
+            && !checks.still_running()
             && checks.queue_log.is_none()
         {
             let passed = Checks {

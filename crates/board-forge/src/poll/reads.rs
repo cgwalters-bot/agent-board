@@ -1630,7 +1630,96 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
 
     pub(super) fn head_checks(&self, pull: &Value, required: &[Value], queued: bool) -> Checks {
         let timeout = self.check_timeout(pull);
-        judge_checks(pull, required, !queued, timeout.map(|red| (red, self.now)))
+        judge_checks(
+            pull,
+            required,
+            !queued,
+            timeout.map(|red| (red, self.now)),
+            &BTreeSet::new(),
+        )
+    }
+
+    /// A cancellation by itself says nothing about the availability of runners.
+    /// Corroborate the exact scheduler diagnostic with the same Actions job:
+    /// a workflow can write annotations of its own once it has a runner.
+    pub(super) fn runner_timeouts(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        failed: &[(String, Option<String>)],
+    ) -> Result<BTreeSet<u64>> {
+        let mut confirmed = BTreeSet::new();
+        if !self.config.policy.wait_runner_timeouts
+            || failed.is_empty()
+            || !self.config.ours(repo)
+            || !is_harness(pull, self.config)
+            || labelled(pull)
+            || !truncated(pull).is_empty()
+        {
+            return Ok(confirmed);
+        }
+        let candidates = current_check_contexts(pull).filter_map(|check| {
+            (check["__typename"] == "CheckRun"
+                && check["status"] == "COMPLETED"
+                && check["conclusion"] == "CANCELLED"
+                && check
+                    .pointer("/checkSuite/app/databaseId")
+                    .and_then(Value::as_u64)
+                    == Some(GITHUB_ACTIONS_APP_ID)
+                && failed.iter().any(|(name, url)| {
+                    check["name"] == *name && check["detailsUrl"].as_str() == url.as_deref()
+                }))
+            .then(|| {
+                Some((
+                    check["databaseId"].as_u64().filter(|&id| id > 0)?,
+                    job_id(repo, check["detailsUrl"].as_str()?).filter(|&id| id > 0)?,
+                ))
+            })
+            .flatten()
+        });
+        for (check, id) in candidates.take(RUNNER_TIMEOUT_CHECK_LIMIT) {
+            let job = self.runner_timeout_evidence(&format!("repos/{repo}/actions/jobs/{id}"))?;
+            if job["id"].as_u64() != Some(id)
+                || check_run_id(repo, &job) != Some(check)
+                || job["head_sha"] != pull["headRefOid"]
+                || job["status"] != "completed"
+                || job["conclusion"] != "cancelled"
+                || job["runner_id"].as_u64() != Some(0)
+                || !job["steps"].as_array().is_some_and(Vec::is_empty)
+            {
+                continue;
+            }
+            let annotations = self.runner_timeout_evidence(&format!(
+                "repos/{repo}/check-runs/{check}/annotations?per_page=1"
+            ))?;
+            if annotations
+                .as_array()
+                .and_then(|a| a.first())
+                .is_some_and(|a| {
+                    a["annotation_level"] == "failure" && a["message"] == RUNNER_TIMEOUT_ANNOTATION
+                })
+            {
+                confirmed.insert(check);
+            }
+        }
+        Ok(confirmed)
+    }
+
+    /// Missing evidence leaves the cancellation red. Preserve the poll's
+    /// deferral on exhausted transport retries and its other read stops.
+    fn runner_timeout_evidence(&mut self, path: &str) -> Result<Value> {
+        match self.get(path) {
+            Err(e)
+                if !e.is::<crate::pass::ShareSpent>()
+                    && !e.is::<crate::github::RateLimited>()
+                    && !e.is::<crate::github::RestExhausted>()
+                    && !e.is::<ReadTransportExhausted>()
+                    && !e.is::<crate::github::AuthenticationRequired>() =>
+            {
+                Ok(Value::Null)
+            }
+            result => result,
+        }
     }
 
     /// Why a fix started for an earlier head may still be running: it can
