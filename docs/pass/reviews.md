@@ -120,9 +120,11 @@ inferred from the labels. Preview lines show the bucket, inspected head and reas
 
 The [result contract and deterministic vetoes](../poll.md#draft-review-result-contract)
 require semantic evidence from a verified review-result writer job, not a run
-title alone. This classifier provenance is deliberately separate from
-merge-approval provenance: an in-repository branch can receive an informational
-quick classification without a job review becoming merge or fix permission.
+title alone. The writer posts it as a commented (or approving) Actions-bot
+review; merge verdicts still never read a comment as approval. This classifier
+provenance is deliberately separate from merge-approval provenance: an
+in-repository branch can receive an informational quick classification
+without a job review becoming merge or fix permission.
 Every pass rechecks CI even without a push. Any observed head change invalidates
 quick immediately; deep/pending is published until fresh matching evidence exists.
 Heads are read uncached before reconciliation and again before publication;
