@@ -140,6 +140,8 @@ impl std::fmt::Display for Command {
 }
 
 /// What the candidate read gates found, before the policy gate.
+// One short-lived value per candidate; boxing would only add indirection.
+#[allow(clippy::large_enum_variant)]
 enum Gates {
     /// The full line: an open upstream PR already has this head.
     Promoted(String),
@@ -159,6 +161,8 @@ enum Gates {
         /// The PR's own commits. Publication replays and confirms this one
         /// value, never a second read of the range.
         commits: rewrite::Commits,
+        /// The fork base tip the approved cut no longer is, if it moved.
+        moved: Option<String>,
     },
 }
 
@@ -700,7 +704,10 @@ fn gates_impl(
     let ahead = compare["ahead_by"].as_u64().context("missing ahead_by")?;
     let behind = compare["behind_by"].as_u64().context("missing behind_by")?;
     hold!(ahead > 0, "already upstream (zero ahead)");
-    let fork_base = base_settled(client, repo, pull, introduced)?;
+    let Settled {
+        base: fork_base,
+        moved,
+    } = base_settled(client, config, repo, pull, introduced)?;
     let mut commits = match prior {
         Some(commits) => {
             hold!(
@@ -735,16 +742,29 @@ fn gates_impl(
     } else {
         String::new()
     };
+    let carry = moved.as_ref().map_or(String::new(), |tip| {
+        format!(
+            "; fork base moved to {tip} after the head was pushed: --apply carries the approval only if the approved commits rebase onto it with unchanged patch-ids"
+        )
+    });
     Ok(Gates::Ready {
         summary: dco.1,
-        detail: format!("{stack}; {}{rebase}", dco.0),
+        detail: format!("{stack}; {}{rebase}{carry}", dco.0),
         signoffs: dco.2,
         behind,
         fork_only,
         direct,
         tip,
         commits,
+        moved,
     })
+}
+
+/// The fork base the approved cut is at, and the live tip if it moved since.
+#[derive(Debug, PartialEq, Eq)]
+struct Settled {
+    base: String,
+    moved: Option<String>,
 }
 
 const BASE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number baseRefName baseRef{target{oid}} baseChange:timelineItems(last:1,itemTypes:[BASE_REF_CHANGED_EVENT]){nodes{... on BaseRefChangedEvent{createdAt}}}}}}";
@@ -754,13 +774,16 @@ const BASE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repos
 /// range. Approval times cannot bind it: a review submitted after a base move
 /// may come from a diff loaded before it. A later retarget or tip move holds
 /// for a new head rather than proving the PR's commits unchanged with a second
-/// derivation.
+/// derivation. With `promote.carryRebasedApproval`, a tip move instead keeps
+/// the cut at the tip the head was pushed on and reports the moved tip, onto
+/// which publication must rebase that cut with unchanged patch-ids.
 fn base_settled(
     client: &(impl Rest + Transport),
+    config: &Config,
     repo: &str,
     pull: &Value,
     introduced: OffsetDateTime,
-) -> Result<String> {
+) -> Result<Settled> {
     let branch = pull["base"]["ref"]
         .as_str()
         .context("missing base branch")?;
@@ -812,11 +835,50 @@ fn base_settled(
         );
     }
     let event = event.context("missing base activity")?;
+    if at(&event["timestamp"])? < introduced {
+        return Ok(Settled {
+            base: sha.to_owned(),
+            moved: None,
+        });
+    }
     hold!(
-        at(&event["timestamp"])? < introduced,
+        config
+            .promote
+            .as_ref()
+            .is_some_and(|p| p.carry_rebased_approval),
         "fork base {branch} moved after the PR's head was pushed; push a new head and approve it"
     );
-    Ok(sha.to_owned())
+    // The tip when the head was pushed is the cut no review of it predates.
+    let history = get(client, &format!("{activity}&per_page={PAGE_SIZE}"))?;
+    let history = history
+        .as_array()
+        .context("branch activity is not an array")?;
+    ensure!(history.len() <= PAGE_SIZE, "oversized branch activity");
+    let mut approved: Option<(OffsetDateTime, &str)> = None;
+    for event in history {
+        ensure!(event["ref"] == reference, "branch activity for another ref");
+        let time = at(&event["timestamp"])?;
+        hold!(
+            time != introduced,
+            "fork base {branch} moved in the second the PR's head was pushed; push a new head and approve it"
+        );
+        if time < introduced && approved.is_none_or(|(newest, _)| time > newest) {
+            let after = event["after"]
+                .as_str()
+                .filter(|s| oid(s))
+                .context("invalid branch activity commit")?;
+            approved = Some((time, after));
+        }
+    }
+    let (_, approved) = approved.ok_or_else(|| {
+        Held(format!(
+            "fork base {branch} moved more than {PAGE_SIZE} times after the PR's head was pushed; push a new head and approve it"
+        ))
+    })?;
+    Ok(Settled {
+        base: approved.to_owned(),
+        moved: (approved != sha).then(|| sha.to_owned()),
+    })
 }
 
 mod drafts;

@@ -24,6 +24,7 @@ opt-ins, not every optional key. The GitHub catalog consists of:
   `holds.needsYou`, `holds.approvalEvidence`, `holds.actNow`, `holds.passView`,
   `holds.today`, `holds.epicFocus`, `epics.close`, `epics.inWorkRepositories`,
   `sessions.apply`, `promote.onApproval`, `promote.followUpstream`, `promote.retryTransport`,
+  `promote.carryRebasedApproval`,
   `revisit.repairQuestions`, and the false-default boolean fields of the shared
   `PrOptions` metadata (including `pr.agentRecovery`). `pr.directionFirst` is
   excluded because it no longer changes a pass. Missing is unconfigured;

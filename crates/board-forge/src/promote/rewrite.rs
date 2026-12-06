@@ -218,6 +218,16 @@ pub(super) fn replayable(config: &Config, commits: &Commits) -> Result<()> {
     Ok(())
 }
 
+/// A replayed commit's three-way merge failed: a conflicting rebase.
+#[derive(Debug)]
+struct Conflict;
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("rebase conflict")
+    }
+}
+
 pub(super) trait Rewrite {
     fn prepare(
         &mut self,
@@ -236,6 +246,15 @@ pub(super) trait Rewrite {
         onto: &str,
         published: &[String],
     ) -> Result<()>;
+    /// Whether `commits`, rebased onto the fork's moved base tip `onto`, keep
+    /// their patch-ids; a conflicting rebase holds.
+    fn patch_unchanged(
+        &mut self,
+        config: &Config,
+        pull: &Value,
+        commits: &Commits,
+        onto: &str,
+    ) -> Result<bool>;
     fn publish(
         &mut self,
         repo: &str,
@@ -285,10 +304,24 @@ impl Git {
     }
 
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+        self.run_with_input(args, env, None)
+    }
+
+    /// [`Self::run`], reading standard input from `input` in the directory.
+    fn run_with_input(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&str>,
+    ) -> Result<String> {
         let directory = self
             .directory
             .as_ref()
             .context("promotion Git not initialized")?;
+        let stdin = match input {
+            Some(name) => Stdio::from(File::open(directory.join(name)).context("Git input")?),
+            None => Stdio::null(),
+        };
         let output = File::create(directory.join("command-output")).context("Git output")?;
         let mut command = Process::new("git");
         command
@@ -311,7 +344,7 @@ impl Git {
             ])
             .args(args)
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(output.try_clone()?)
             .stderr(Stdio::null());
         if let Some(auth) = &self.authorization {
@@ -400,6 +433,55 @@ impl Git {
         }
         Ok(())
     }
+
+    /// Replay `commits` onto `onto` and compare each commit's stable patch-id
+    /// with its replay's: the same change, only on a new base. A replay that
+    /// conflicts holds; other failures stay errors.
+    fn same_patches(
+        &self,
+        config: &Config,
+        pull: &Value,
+        commits: &Commits,
+        onto: &str,
+    ) -> Result<bool> {
+        let (rebased, _) = self.replay(config, pull, commits, onto).map_err(|error| {
+            if !error.is::<Conflict>() {
+                return error;
+            }
+            Held(format!(
+                "fork base moved to {onto} after the PR's head was pushed and the approved commits do not rebase cleanly onto it ({error:#}); push a new head and approve it"
+            ))
+            .into()
+        })?;
+        let replayed = self.run(
+            &["rev-list", "--reverse", &format!("{onto}..{rebased}")],
+            &[],
+        )?;
+        let approved = commits.shas();
+        ensure!(
+            replayed.lines().count() == approved.len(),
+            "incomplete rebase onto the moved fork base"
+        );
+        for (approved, replayed) in approved.into_iter().zip(replayed.lines()) {
+            if self.patch_id(approved)? != self.patch_id(replayed)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// `git patch-id --stable` of one commit's diff; empty for an empty diff.
+    fn patch_id(&self, sha: &str) -> Result<String> {
+        const INPUT: &str = "patch-id-input";
+        let diff = self.run(&["diff-tree", "-p", "--no-color", sha], &[])?;
+        let directory = self
+            .directory
+            .as_ref()
+            .context("promotion Git not initialized")?;
+        fs::write(directory.join(INPUT), format!("{diff}\n")).context("Git input")?;
+        let id = self.run_with_input(&["patch-id", "--stable"], &[], Some(INPUT))?;
+        Ok(id.split_whitespace().next().unwrap_or_default().to_owned())
+    }
 }
 
 impl Rewrite for Git {
@@ -442,6 +524,21 @@ impl Rewrite for Git {
         ])?;
         let (replayed, _) = git.replay(config, pull, commits, onto)?;
         git.compare_replay_trees(onto, &replayed, published)
+    }
+
+    fn patch_unchanged(
+        &mut self,
+        config: &Config,
+        pull: &Value,
+        commits: &Commits,
+        onto: &str,
+    ) -> Result<bool> {
+        let repo = pull["head"]["repo"]["full_name"]
+            .as_str()
+            .context("missing head repository")?;
+        let mut git = Self::default();
+        git.fetch(&[(repo, commits.head()), (repo, onto)])?;
+        git.same_patches(config, pull, commits, onto)
     }
 
     fn publish(
@@ -530,7 +627,9 @@ impl Git {
                 ],
                 &identity,
             )?;
-            let merged = self.run(&["merge-tree", "--write-tree", &synthetic, sha], &[])?;
+            let merged = self
+                .run(&["merge-tree", "--write-tree", &synthetic, sha], &[])
+                .context(Conflict)?;
             let tree = merged
                 .lines()
                 .next()
@@ -829,6 +928,58 @@ mod tests {
         // An upstream change to the PR's file still holds as a conflict.
         let conflicting = commit(&git, &[&ancestor], "shared", "upstream\n", "Upstream");
         assert!(git.replay(&config, &pull, &own, &conflicting).is_err());
+    }
+
+    /// agent-board#1345: a fork base move carries an approval only for the
+    /// same patch on the moved tip.
+    #[test]
+    fn rebased_patch_ids_decide_a_moved_fork_base() {
+        let config = config();
+        let mut git = Git::default();
+        git.init().unwrap();
+        let lines = |changed: usize, to: &str| {
+            (1..=9)
+                .map(|n| {
+                    if n == changed {
+                        format!("{to}\n")
+                    } else {
+                        format!("{n}\n")
+                    }
+                })
+                .collect::<String>()
+        };
+        let approved_base = commit(&git, &[], "file", &lines(0, ""), "Initial");
+        let approved = commit(&git, &[&approved_base], "file", &lines(6, "topic"), "PR");
+        let pull = json!({"head": {"sha": approved}});
+        let commits = Commits {
+            fork_base: approved_base.clone(),
+            parent: approved_base.clone(),
+            rows: vec![json!({"sha": approved, "parents": [{"sha": approved_base}],
+                "author": {"login": config.bot}, "commit": {"message": "PR"}})],
+            suffix: None,
+        };
+        for (case, path, content, expected) in [
+            ("elsewhere", "other", "other\n".to_owned(), Some(true)),
+            // A clean merge whose context differs is another patch.
+            ("context", "file", lines(3, "upstream"), Some(false)),
+            // A tip that already has the change leaves an empty replay: the
+            // reviewed diff is not what would be published.
+            ("contained", "file", lines(6, "topic"), Some(false)),
+            ("conflict", "file", lines(6, "upstream"), None),
+        ] {
+            let moved = commit(&git, &[&approved_base], path, &content, "Upstream");
+            match git.same_patches(&config, &pull, &commits, &moved) {
+                Ok(same) => assert_eq!(Some(same), expected, "{case}"),
+                Err(error) => {
+                    assert_eq!(expected, None, "{case}: {error:#}");
+                    assert!(error.is::<Held>(), "{case}");
+                    assert!(
+                        error.to_string().contains("do not rebase cleanly"),
+                        "{case}: {error:#}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

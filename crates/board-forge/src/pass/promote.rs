@@ -37,6 +37,13 @@ pub struct Promote {
     #[serde(default)]
     pub follow_upstream: bool,
 
+    /// When the fork base moved after the approved head was pushed, keep the
+    /// approved cut and carry the approval only if publication rebases those
+    /// commits onto the moved tip with unchanged patch-ids (agent-board#1345);
+    /// a conflict or a changed patch still asks for a new head. Off by default.
+    #[serde(default)]
+    pub carry_rebased_approval: bool,
+
     /// Exact former Git author emails for replay and sign-off of commits with
     /// no mapped author and an expected bot committer. Empty leaves this exception off.
     #[serde(default)]

@@ -245,6 +245,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "pr.baseFailures",
             "pr.recoverAutoMergeQueue",
             "pr.stopRepeatedEmpty",
+            "promote.carryRebasedApproval",
             "promote.retryTransport",
             "replanIndependentPr",
         ] {

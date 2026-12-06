@@ -409,7 +409,10 @@ draft-only publication below are unchanged by this.
   tip set and selected before the head was first pushed. That bounds the
   range; it is not proof that a given review showed it. A later retarget or tip
   move holds until a new head is pushed and approved: a review submitted after
-  the move may still come from a diff loaded before it. The upstream
+  the move may still come from a diff loaded before it. With
+  `promote.carryRebasedApproval` a tip move (not a retarget) keeps that cut
+  instead, and publication carries the approval only if the cut's commits
+  replay onto the moved tip with unchanged patch-ids (agent-board#1345). The upstream
   comparison may omit a prefix it already reaches; revalidation selects the remaining suffix from the original fork range.
   A head that is behind, or carries the fork's own commits, is
   reported ready after a publication rebase when its own commits form a linear
