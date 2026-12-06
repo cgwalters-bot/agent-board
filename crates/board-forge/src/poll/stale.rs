@@ -53,6 +53,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         // (agent-board#562): silence there is not leave to act.
         if days == 0
             || stop.missing_data_run.is_some()
+            || (self.config.policy.run_reports && stop.reported_run.is_some())
             || !stop.stopped
             || !labelled(pull)
             || is_held(pull)
