@@ -305,16 +305,41 @@ its `config` to `.github/agentic-job/hosted.toml` to provision Cargo for the
 decision diff. No live settings change here. The dispatch wrapper pin is
 separate from the event wrapper pin.
 
-Before rollout, verify broker and tailnet admission for the dispatch wrapper.
-In an isolated pilot, check that the poll counts a completed native verdict
-on the requested head and that dispatching a superseded head publishes none.
-Do not set Tracker's shared `pr.reviewPools` just for this pilot: the other
-followed repositories and ordinary review admission still need coordinated
-deployment. Stale-review selection, the supervisor's per-pass cap and the
-poll hold during a refresh are follow-up work under
-[#1258](https://github.com/cgwalters-forge/agent-board/issues/1258).
+Before enabling the supervisor cap, separately review and run an isolated
+caller pilot against a public bot-fork PR. Use an isolated poll config with
+only the pilot repository in `follow` and the configured pool in
+`pr.reviewPools`; do not set Tracker's shared `pr.reviewPools` for this test.
+Verify broker and tailnet admission, then dispatch the existing workflow on
+the default branch with `pr`, `head` and `pool`. Check that the poll counts the
+native verdict on that head, and that a dispatch naming a superseded head
+publishes none. Record the config revision and run links on
+[#1258](https://github.com/cgwalters-forge/agent-board/issues/1258). The local
+workflow tests and recorded poll tests do not verify live admission.
 
 [dispatch-wrapper]: https://github.com/cgwalters-forge/actions/pull/198
+
+### Refreshing stale changes-requested reviews
+
+The supervisor can [request one fresh review per head](../supervisor-requests.md#stale-review-requests).
+This replaces the proposed rerun of the original event: a rerun would reuse
+the old workflow instead of reading the current base-owned task. A comment is
+only accounting and coordination between controllers, not a workflow trigger.
+The poll dispatches the existing dedicated workflow on the default branch,
+using the ordinary priority order, dispatch cap, WIP, pool pacing and claim
+protocol. It never uses the general `dispatch.yml` intake route for a refresh.
+
+While an eligible request waits for admission or a review is active, the poll
+waits instead of taking the fix or stop that the stale verdict would cause. It
+checks the head, base, verdict, round marker and holds again before launch. A
+fresh verdict or changed head goes back through ordinary decisions; a completed
+run without a counted verdict does not get another dispatch. A request stops
+admitting starts after one day, but still prevents another supervisor request on
+that head. A replacement already running holds the stale decision until it ends.
+A claim or reservation without a visible run waits the ordinary ten minutes and
+then stops for inspection while the request is live. No approval is dismissed,
+no label is removed, and no check is made green by a request. GitHub does not provide an
+atomic precondition on dispatch; the workflow itself checks the exact head at
+admission and before publishing its verdict.
 
 ### Coordinated rollout
 

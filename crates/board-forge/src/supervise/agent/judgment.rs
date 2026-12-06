@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 mod infrastructure;
+mod review_refresh;
+
+use crate::poll::review_refresh::ACTION as REFRESH_REVIEW;
 
 pub const ACTIONS: &[&str] = &[
     "comment",
@@ -21,6 +24,7 @@ pub const ACTIONS: &[&str] = &[
     "clear_needs_human",
     "release_listed",
     "supervisor_hold",
+    REFRESH_REVIEW,
     "replace_state",
     "status_update",
 ];
@@ -218,6 +222,12 @@ pub enum Write {
         #[serde(default)]
         fix: Option<u64>,
     },
+    RefreshReview {
+        repository: String,
+        item: u64,
+        head: String,
+        run: u64,
+    },
     PlanEpic {
         epic: u64,
         reason: PlanReason,
@@ -369,9 +379,19 @@ pub fn parse_batch(source: &str, policy: &Policy) -> Result<Vec<Checked>> {
     validate_batch(&dispatch.join("\n"), policy)?;
     let mut epics = BTreeSet::new();
     let mut signatures = BTreeSet::new();
+    let mut refreshes = BTreeSet::new();
     for r in &requests {
         ensure!(cap(policy, r.action()) > 0, "Supervisor action is disabled");
         r.validate(policy)?;
+        if let Checked::Write(Write::RefreshReview {
+            repository, item, ..
+        }) = r
+        {
+            ensure!(
+                refreshes.insert((repository.to_ascii_lowercase(), item)),
+                "Duplicate fresh-review request"
+            );
+        }
         if let Checked::Write(Write::PlanEpic { epic, .. }) = r {
             ensure!(epics.insert(epic), "Duplicate epic planning request");
         }
@@ -488,6 +508,7 @@ impl Checked {
                 Write::ClearNeedsHuman { .. } => "clear_needs_human",
                 Write::ReleaseListed { .. } => "release_listed",
                 Write::SupervisorHold { .. } => "supervisor_hold",
+                Write::RefreshReview { .. } => REFRESH_REVIEW,
                 Write::ReplaceState { .. } => "replace_state",
                 Write::StatusUpdate { .. } => "status_update",
             },
@@ -509,6 +530,9 @@ impl Checked {
                 | Write::SupervisorHold {
                     repository, item, ..
                 }
+                | Write::RefreshReview {
+                    repository, item, ..
+                }
                 | Write::ClearNeedsHuman {
                     repository, item, ..
                 },
@@ -528,6 +552,25 @@ impl Checked {
                     ensure!(
                         crate::poll::our_space(&p.settings.dispatch_repo, &p.settings.bot, owner),
                         "Infrastructure bugs must stay in our space"
+                    );
+                }
+                Write::RefreshReview {
+                    repository,
+                    head,
+                    run,
+                    ..
+                } => {
+                    ensure!(
+                        crate::poll::review_refresh::sha(head) && *run > 0,
+                        "Fresh review needs an exact head and cited run ID"
+                    );
+                    ensure!(
+                        crate::poll::our_space(
+                            &p.settings.dispatch_repo,
+                            &p.settings.bot,
+                            repository
+                        ),
+                        "Fresh reviews must stay in our space"
                     );
                 }
                 Write::PlanEpic { epic, .. } => {
@@ -699,6 +742,16 @@ impl Checked {
 
     /// Checks the target as it is now; a status update reads its changes.
     pub fn preflight(&mut self, api: &dyn Api, p: &Policy, now: i64) -> Result<()> {
+        if let Self::Write(Write::RefreshReview {
+            repository,
+            item,
+            head,
+            run,
+        }) = self
+        {
+            review_refresh::prepare(api, p, (repository, *item, head, *run), now)?;
+            return Ok(());
+        }
         if let Self::Write(Write::SupervisorHold {
             repository,
             item,
@@ -866,6 +919,20 @@ impl Checked {
                 };
             }
             Self::Write(w) => match w {
+                Write::RefreshReview {
+                    repository,
+                    item,
+                    head,
+                    run,
+                } => {
+                    let body =
+                        review_refresh::prepare(api, p, (repository, *item, head, *run), ctx.now)?;
+                    (
+                        "POST",
+                        format!("/repos/{repository}/issues/{item}/comments"),
+                        json!({"body": body}),
+                    )
+                }
                 Write::SupervisorHold {
                     repository,
                     item,

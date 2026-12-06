@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 
 include!("reviews_tests.rs");
+include!("review_refresh_tests.rs");
 include!("drafts_tests.rs");
 include!("dependencies_tests.rs");
 include!("report_tests.rs");

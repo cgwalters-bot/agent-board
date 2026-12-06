@@ -268,11 +268,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let workflow =
             review_workflow(self.config, repo).context("review runs without a review workflow")?;
         let since = (self.now - time::Duration::days(1)).date();
-        let url = format!(
-            "{API_ROOT}repos/{repo}/actions/workflows/{workflow}/runs?event={DISPATCH_EVENT}&created=%3E%3D{since}&per_page={REVIEW_DISPATCH_READS}"
-        );
-        let (list, next) = self.get_url(&url, slim_runs, false)?;
-        let page = nodes(&list, "/workflow_runs");
+        let (page, whole) =
+            self.read_review_dispatches(repo, workflow, &format!("%3E%3D{since}"))?;
         let (path, title) = (
             format!("{WORKFLOWS_DIR}{workflow}"),
             format!("{REVIEW} {repo}#").to_ascii_lowercase(),
@@ -281,7 +278,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && Some(workflow) == self.config.policy.review_caller_workflow.as_deref()
             && self.config.policy.wip.is_some();
         let reserved = match self.reservations_counted() {
-            true => self.review_reservations(repo, page)?,
+            true => self.review_reservations(repo, &page)?,
             false => 0,
         };
         self.reviewing += reserved;
@@ -296,7 +293,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     && (text(r, "/display_title").to_ascii_lowercase()).starts_with(&title)
             })
             .count();
-        let runs = next.is_none().then(|| page.to_vec());
+        let runs = whole.then_some(page);
         if runs.is_none() {
             self.review_unread.get_or_insert(format!(
                 "the review job has more runs in {repo} since yesterday than the {REVIEW_DISPATCH_READS} read"
@@ -304,6 +301,31 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         self.review_runs.insert(repo.to_owned(), runs.clone());
         Ok(runs)
+    }
+
+    fn read_review_dispatches(
+        &mut self,
+        repo: &str,
+        workflow: &str,
+        created: &str,
+    ) -> Result<(Vec<Value>, bool)> {
+        let url = format!(
+            "{API_ROOT}repos/{repo}/actions/workflows/{workflow}/runs?event={DISPATCH_EVENT}&created={created}&per_page={REVIEW_DISPATCH_READS}"
+        );
+        let (list, next) = self.get_url(&url, slim_runs, false)?;
+        Ok((nodes(&list, "/workflow_runs").to_vec(), next.is_none()))
+    }
+
+    pub(super) fn review_dispatch_history(
+        &mut self,
+        repo: &str,
+        workflow: &str,
+        since: time::Date,
+        until: time::Date,
+    ) -> Result<Option<Vec<Value>>> {
+        let (runs, whole) =
+            self.read_review_dispatches(repo, workflow, &format!("{since}..{until}"))?;
+        Ok(whole.then_some(runs))
     }
 
     /// Whether reserved review starts are counted with their repository's
@@ -520,9 +542,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         let before = self.writes;
         let (repo, pull) = (review.repo.as_str(), &review.pull);
+        let refresh = pull["reviewRequest"]["refresh"] == true;
         let stack_guard =
             self.config.policy.stack_recovery && text(pull, "/author/login") == self.config.bot;
-        if stack_guard
+        if refresh
+            || stack_guard
             || ordinary_reviews(self.config, repo)
             || self.config.policy.hold_dependencies
         {
@@ -547,6 +571,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 && let Some(why) = self.dependency_work_hold(repo, &current)?
             {
                 return Ok((Some(format!("not started: {why}")), false));
+            }
+            if refresh && !self.refresh_current(repo, pull, &current)? {
+                return Ok((
+                    Some("not started: fresh-review evidence changed".into()),
+                    false,
+                ));
             }
         }
         let done = match &self.apply {

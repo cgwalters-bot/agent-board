@@ -924,8 +924,17 @@ fn prepare(
     }
     .validate()
     .context("No default branch to dispatch on")?;
-    for r in &mut requests {
-        r.preflight(api, policy, ctx.now)?;
+    for mut r in std::mem::take(&mut requests) {
+        match r.preflight(api, policy, ctx.now) {
+            Ok(()) => requests.push(r),
+            Err(error) if error.is::<judgment::Skipped>() => {
+                dropped.push(format!("- skipped {}: {error}", r.describe()));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if requests.is_empty() {
+        return Ok((requests, None));
     }
     if let Some(until) = ledger.as_ref().and_then(|l| l.blocked_until) {
         bail!(
@@ -1004,6 +1013,14 @@ pub fn execute(api: &dyn Api, policy: &Policy, ctx: &Run) -> Outcome {
         let link = r.link(policy, sent.as_ref().ok());
         match sent {
             Ok(_) => lines.push(format!("- {}: done, {link}", r.describe())),
+            Err(error)
+                if error.is::<judgment::Skipped>()
+                    && r.action() == crate::poll::review_refresh::ACTION =>
+            {
+                // No receipt was attempted. Like a preflight skip, this line
+                // is diagnostic and does not count in the legacy log.
+                lines.push(format!("- skipped {}: {error}", r.describe()));
+            }
             Err(error) if error.is::<judgment::Skipped>() => {
                 lines.push(format!("- {}: skipped ({error}), {link}", r.describe()));
             }

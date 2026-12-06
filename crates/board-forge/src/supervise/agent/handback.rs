@@ -204,14 +204,18 @@ impl Ledger {
     }
 
     /// Replaces the last reservations with the outcome lines of the same
-    /// requests, in order; one not attempted started nothing.
+    /// requests, in order; a skip before writing or an unattempted request
+    /// started nothing.
     pub(super) fn settle(&mut self, lines: &[String]) {
         let start = self.entries.len().saturating_sub(lines.len());
         for (entry, line) in self.entries[start..].iter_mut().zip(lines) {
             entry.line = one_line(line.strip_prefix("- ").unwrap_or(line));
         }
-        self.entries
-            .retain(|e| !e.line.ends_with(": not attempted"));
+        self.entries.retain(|e| {
+            !e.line.ends_with(": not attempted")
+                && !(e.action == crate::poll::review_refresh::ACTION
+                    && e.line.starts_with("skipped "))
+        });
     }
 }
 

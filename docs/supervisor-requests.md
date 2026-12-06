@@ -117,6 +117,29 @@ untouched. A closed bug alone is not proof of a landed fix. A concurrent re-hold
 with a different stop refuses. No credential, target bounds, spending, workflow
 permission or upstream posting authority is added.
 
+### Stale review requests
+
+`agent.dailyCaps.refresh_review` is off when absent or zero. A request names
+`repository`, `item` (PR number), `head` (full SHA), and `run` (the cited
+review run ID). It can target only a public PR from the bot's own fork to the
+default branch of a repository in our space followed by both controllers.
+The latest counted automated verdict must request changes on that head and be
+more than 24 hours old. Any operator verdict, explicit hold, incomplete facts,
+or unresolved round prevents replacement; a previous head's recorded round
+must be finished. Age since a change to the review task is not inferred.
+
+The concrete risk is charging the cap repeatedly or dispatching from stale
+evidence. The serialized executor checks the trusted `agent.passConfig` and
+the current PR, cited run and repository's existing `REVIEW_EXACT_HEAD_DISPATCH`
+opt-in. It records the exact head, base and stale verdict in a fixed bot
+comment; it accepts no task, pool or workflow from the agent. A receipt for
+that head skips subsequent requests before accounting, even after expiry.
+The usual ten-request batch and rolling daily ledger bound the requests; the
+[poll's separate admission limits](pass/reviews.md#refreshing-stale-changes-requested-reviews)
+bound actual starts. Leave the cap unset until the separately reviewed caller
+pilot proves the dedicated trigger. This needs Actions variable reads, not a
+new workflow or a new permission to remove labels or dismiss reviews.
+
 ### Triggering the agent
 
 `supervise trigger` decides whether the agent

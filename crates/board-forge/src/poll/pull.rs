@@ -808,6 +808,26 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             decision = step("wait", why).followed(None);
         }
+        if !merge_only
+            && !promoted
+            && !stack_step
+            && !queue_repair
+            && !self.config.policy.review_pools.is_empty()
+            && stale.is_none()
+            && answer.is_empty()
+            && matches!(
+                decision.action,
+                "fix" | "needs-human" | "triage" | "triage-grant"
+            )
+            && let Some(refresh) =
+                self.refresh_review(repo, &mut pull, &comments, review_run.as_ref())?
+        {
+            if review_only {
+                return Err(PrioritySkip("fresh review takes precedence over a fix round").into());
+            }
+            decision = refresh;
+        }
+        let head = text(&pull, "/headRefOid");
         // Repairs and their triage share the fix scope checks here. The caller
         // independently checks each dispatched kind against its own bounds.
         // A fork PR's hand-over asks the same of its upstream PR
@@ -1072,6 +1092,20 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
                 if let Some(hold) = review_hold(self.config, &p) {
                     return Ok(Some(hold.reason(&p, &marker)));
+                }
+                if matches!(
+                    decision.action,
+                    "fix" | "needs-human" | "triage" | "triage-grant"
+                ) && !review_refresh::requested(&comments, &self.config.bot, head)
+                    && p["headRefOid"] == head
+                    && review_refresh::verdict(self.config, repo, &p, self.now).is_some()
+                {
+                    let fresh = self.pull_comments(repo, number, &p)?;
+                    if review_refresh::current_request(self.config, repo, &p, &fresh, self.now)
+                        .is_some_and(|request| review_refresh::unexpired(&request, self.now))
+                    {
+                        return Ok(Some("a fresh review was requested during this pass".into()));
+                    }
                 }
                 if decision.action == "merge" && pull["autoMergeRequest"].is_object() {
                     // Same head alone would miss a withdrawn approval or
