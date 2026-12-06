@@ -1392,6 +1392,12 @@ merge queue entry is active, the operator's wait asks them to cancel it on
 GitHub first; the poll does not cancel it. The option is off by default and
 grants no new permission.
 
+When the poll rechecks a decision on a current stack, the base commit must
+still match. A move under the same branch name can change the diff before a
+timeline event is visible. A changed or unread base commit discards the
+decision; the next pass decides again. This check cannot tell a force-push
+from a fast-forward or prove which commits the upper PR inherited.
+
 ### Outage refunds
 
 `brokerOutage` (absent by default, which charges every failed run) keeps a

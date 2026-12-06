@@ -950,7 +950,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
 
     /// Recheck stack evidence on the same fresh read as other admission
     /// checks. A rewrite or a trip away and back can leave the base name
-    /// unchanged.
+    /// unchanged, and the timeline can lag behind a change to the base tip.
     pub(super) fn stack_admission(&self, decided: &Value, current: &Value) -> Option<String> {
         self.stack_hold(current).or_else(|| {
             if !self.config.policy.stack_recovery
@@ -961,9 +961,25 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             if stack_rewrites(current).ne(stack_rewrites(decided)) {
                 return Some("base force-push history changed after the decision".into());
             }
-            (current["baseRefName"] != decided["baseRefName"]
-                || current["stackChange"] != decided["stackChange"])
-                .then(|| "base retarget history changed after the decision".into())
+            if current["baseRefName"] != decided["baseRefName"]
+                || current["stackChange"] != decided["stackChange"]
+            {
+                return Some("base retarget history changed after the decision".into());
+            }
+            if stack_base(
+                text(decided, "/baseRefName"),
+                text(decided, "/baseRepository/defaultBranchRef/name"),
+            ) {
+                let before = text(decided, "/baseRefOid");
+                let after = text(current, "/baseRefOid");
+                if before.is_empty() || after.is_empty() {
+                    return Some("stack base commit is unread".into());
+                }
+                if before != after {
+                    return Some("stack base commit changed after the decision".into());
+                }
+            }
+            None
         })
     }
 
