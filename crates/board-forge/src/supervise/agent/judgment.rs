@@ -714,7 +714,7 @@ impl Checked {
     ) -> Result<()> {
         if let Self::Dispatch(r) = self {
             let issue = super::preflight(api, p, r)?;
-            r.choice = rules.map(|rules| rules.choose(p, r, &issue));
+            r.choice = rules.map(|rules| rules.choose(api, p, r, &issue));
             return Ok(());
         }
         if let Self::Write(Write::SupervisorHold {

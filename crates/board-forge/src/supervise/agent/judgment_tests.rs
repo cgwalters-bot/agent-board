@@ -2064,32 +2064,42 @@ fn dispatch_pass_rules_hold_an_implement_at_the_open_pr_cap() {
     };
     let plan = request(json!({"kind": "implement"}));
     let recovery = request(json!({"kind": "implement", "reason": "recurring-pass-failure"}));
-    let pulls = "/repos/example/project/pulls?state=open&per_page=100&page=1";
-    let open = |authors: &[&str]| -> Value {
+    let pulls = "/repos/example/project/pulls?state=open&per_page=100";
+    let open = |authors: &[&str], from: usize| -> Value {
         (authors.iter().enumerate())
-            .map(|(n, a)| json!({"number": n + 1, "user": {"login": a}}))
+            .map(|(n, a)| json!({"number": from + n, "user": {"login": a}}))
             .collect()
     };
-    let capped = json!([hold(Some("example/project#3"), "open-pr-cap", None)]);
+    let capped = json!([hold(Some("example/project#3"), "open-pr-cap")]);
     let project = Some("example/project");
-    let under = Some(open(&["worker", "someone", "other"]));
-    for (name, r, repo, holds, listed, dropped) in [
+    let under = vec![open(&["worker", "someone", "other"], 1)];
+    for (name, r, repo, holds, pages, dropped) in [
         ("under the cap", &plan, project, json!([]), under, None),
         (
             "at the cap",
             &plan,
             project,
             json!([]),
-            Some(open(&["worker", "Worker"])),
+            vec![open(&["worker", "Worker"], 1)],
             Some("held: open-pr-cap (2/2)"),
         ),
+        // Pages follow `Link`, as the pass reads them.
+        (
+            "at the cap over two pages",
+            &plan,
+            project,
+            json!([]),
+            vec![open(&["worker"], 1), open(&["worker"], 2)],
+            Some("held: open-pr-cap (2/2)"),
+        ),
+        // The read's error stays out of the public log.
         (
             "unreadable",
             &plan,
             project,
             json!([]),
-            None,
-            Some("held: open-pr-cap: GET /repos/example/project/pulls"),
+            vec![],
+            Some("held: open-pr-cap (unreadable)"),
         ),
         // Neither the count, its read nor the pass's hold keeps a pass
         // failure's fix off, and only in the pass code owner's repository.
@@ -2098,7 +2108,7 @@ fn dispatch_pass_rules_hold_an_implement_at_the_open_pr_cap() {
             &recovery,
             project,
             capped.clone(),
-            Some(open(&["worker"; 5])),
+            vec![open(&["worker"; 5], 1)],
             None,
         ),
         (
@@ -2106,8 +2116,8 @@ fn dispatch_pass_rules_hold_an_implement_at_the_open_pr_cap() {
             &recovery,
             Some("example/other"),
             capped,
-            None,
-            Some("held: open-pr-cap: why open-pr-cap"),
+            vec![],
+            Some("held: open-pr-cap"),
         ),
     ] {
         let mut s = recovering(repo);
@@ -2129,8 +2139,16 @@ fn dispatch_pass_rules_hold_an_implement_at_the_open_pr_cap() {
             "/repos/example/project/issues/3/comments?per_page=100&page=1".into(),
             json!([]),
         );
-        if let Some(listed) = listed {
-            fake.objects.insert(pulls.into(), listed);
+        for (n, page) in pages.iter().enumerate() {
+            let at = |n: usize| match n {
+                0 => pulls.to_owned(),
+                n => format!("{pulls}&page={}", n + 1),
+            };
+            if n + 1 < pages.len() {
+                let next = format!("<https://api.github.com{}>; rel=\"next\"", at(n + 1));
+                fake.objects.insert(format!("link {}", at(n)), next.into());
+            }
+            fake.objects.insert(at(n), page.clone());
         }
         let out = run(&fake, &s, RESULT_URL, 1);
         assert!(out.ok, "{name}: {out:?}");
@@ -2144,7 +2162,7 @@ fn dispatch_pass_rules_hold_an_implement_at_the_open_pr_cap() {
                 assert!(
                     out.lines[0]
                         .starts_with("- dropped `dispatch` example/project #3 (implement, large, ")
-                        && out.lines[0].contains(&format!(": {why}")),
+                        && out.lines[0].ends_with(&format!("): {why}")),
                     "{name}: {out:?}"
                 );
             }

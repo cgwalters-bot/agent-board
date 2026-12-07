@@ -31,7 +31,8 @@ pub(crate) fn cap_for(cap: Option<usize>, exempt: &BTreeSet<String>, repo: &str)
     cap.filter(|_| exempt.is_empty() || !exempt.contains(&repo.to_ascii_lowercase()))
 }
 
-fn count(client: &impl Rest, repo: &str, bot: &str) -> Result<usize> {
+/// `bot`'s open pull requests in `repo`, read in full by `Link`.
+pub(crate) fn count(client: &impl Rest, repo: &str, bot: &str) -> Result<usize> {
     let prefix = format!("{API_ROOT}repos/{repo}/pulls?");
     let mut next = Some(format!("{prefix}state=open&per_page=100"));
     let mut open = Vec::new();

@@ -3,12 +3,15 @@
 //! on a scarce pool (agent-board#1170). Reads only: it takes no lease and
 //! counts no shared WIP of its own; the pass's published snapshot is the
 //! record of what it holds.
+//!
+//! The snapshot and usage live in a private repository and the executor's
+//! log is public, so a refusal names only fixed text, a hold's kind, pool
+//! names and counts: never a hold's reason or a read's error.
 use super::{Choice, Policy, Request};
 use crate::pass::{self, holds::HoldKind, mix};
-use crate::supervise::Api;
-use crate::supervise::health::{USAGE_MARKER, issue_comments, own_comments, usage_snapshot};
-use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use crate::supervise::{Api, Reads};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 /// The holds on an item that keep a dispatch off it: a run or pull request
@@ -24,18 +27,25 @@ const ITEM_HOLDS: &[HoldKind] = &[
 /// The pass's holds of every new run.
 const PASS_HOLDS: &[HoldKind] = &[HoldKind::Wip, HoldKind::Pools, HoldKind::Budget];
 
-/// Pages of the usage issue's comments searched for the usage snapshot.
-const USAGE_PAGES: usize = 3;
+/// An issue's boards and its Priority on each, as the pass reads its Status
+/// for [`pass::board_item`].
+const PRIORITY_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!, $field: String!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    projectItems(first: 20) {
+      nodes {
+        project { number owner { ... on Organization { login } ... on User { login } } }
+        priority: fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+      }
+      totalCount
+    }
+  } }
+}"#;
 
-/// Pages of a repository's open pull requests counted against `openPrCap`,
-/// as the pass counts them; more refuses rather than undercounts.
-const OPEN_PR_PAGES: usize = 10;
-
-/// What one execute reads once: the pass's config, its hold snapshot (or
-/// why it could not be verified) and the usage snapshot, if any.
+/// What one execute reads once: the pass's config, its verified hold
+/// snapshot, if any, and its usage snapshot, if any.
 pub(super) struct Rules {
     config: pass::Config,
-    holds: std::result::Result<Value, String>,
+    holds: Option<Value>,
     usage: Option<Value>,
     now: OffsetDateTime,
 }
@@ -54,35 +64,22 @@ impl Rules {
             .context("agent.dispatchPassRules needs agent.passConfig")?;
         let text = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
         let config = pass::Config::parse(&text).with_context(|| path.to_owned())?;
-        let holds = match &config.holds {
-            Some(at) => crate::org_status::published_holds(
-                api,
-                (&at.repository, at.issue),
-                &config.bot,
-                now,
-            )
-            .and_then(|snapshot| {
-                ensure!(
-                    snapshot["truncated"].as_u64() == Some(0),
-                    "holds snapshot is truncated"
-                );
-                ensure!(snapshot["holds"].is_array(), "holds snapshot has no holds");
-                Ok(snapshot)
+        let holds = config
+            .holds
+            .as_ref()
+            .and_then(|at| {
+                crate::org_status::published_holds(
+                    api,
+                    (&at.repository, at.issue),
+                    &config.bot,
+                    now,
+                )
+                .ok()
             })
-            .map_err(|e| format!("{e:#}")),
-            None => Err("the pass config publishes no holds".into()),
-        };
-        // Missing usage keeps the ordinary pool, as it does in the pass.
-        let usage = policy.settings.usage.as_ref().and_then(|u| {
-            let comments =
-                issue_comments(api, &u.issue.repository, u.issue.issue, USAGE_PAGES).ok()?;
-            own_comments(&comments, &u.bot)
-                .into_iter()
-                .filter_map(|c| c["body"].as_str())
-                .find(|b| b.starts_with(USAGE_MARKER))
-                .and_then(usage_snapshot)
-        });
+            .filter(|s| s["truncated"].as_u64() == Some(0) && s["holds"].is_array());
         let now = OffsetDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000)?;
+        // From where the pass reads it; none holds every pool it paces.
+        let usage = pass::paced_usage(&Reads(api), &config, now).ok().flatten();
         Ok(Some(Self {
             config,
             holds,
@@ -97,55 +94,62 @@ impl Rules {
         if self.config.mix.contains_key(&r.pool) {
             return Some("Pool is a pass mix variant".into());
         }
-        let snapshot = match &self.holds {
-            Ok(snapshot) => snapshot,
-            Err(error) => return Some(format!("held: no verified holds snapshot ({error})")),
+        let Some(snapshot) = &self.holds else {
+            return Some("held: no verified holds snapshot".into());
         };
         // A pass failure's fix goes past the open-PR cap, as the pass's
         // `harness-repair` bugs do. Only a dispatch preflight checks as pass
         // recovery: the agent may give its reason to any request.
         let past_cap = super::recovery_target(policy, r);
         for hold in self.entries(snapshot) {
-            let Some(kind) = hold["kind"].as_str() else {
-                continue;
+            let named = |kinds: &[HoldKind]| {
+                kinds
+                    .iter()
+                    .find(|k| hold["kind"].as_str() == Some(k.name()))
+                    .copied()
             };
-            let named = |kinds: &[HoldKind]| kinds.iter().any(|k| k.name() == kind);
             let applies = if hold["item"].is_null() {
                 named(PASS_HOLDS)
             } else {
-                self.on(hold, r)
-                    && named(ITEM_HOLDS)
-                    && !(past_cap && kind == HoldKind::OpenPrCap.name())
+                named(ITEM_HOLDS)
+                    .filter(|k| self.on(hold, r) && !(past_cap && *k == HoldKind::OpenPrCap))
             };
-            if applies {
-                let reason = hold["reason"].as_str().unwrap_or_default();
-                return Some(format!("held: {kind}: {reason}"));
+            if let Some(kind) = applies {
+                return Some(format!("held: {}", kind.name()));
             }
+        }
+        // The pass holds a start on a pool it paces without room before any
+        // draw, even where another pool has room.
+        if let Some(settings) = self.config.pool(&r.pool)
+            && pass::room(self.usage.as_ref(), &r.pool, settings, self.now).is_err()
+        {
+            return Some(format!("held: pools ({})", r.pool));
         }
         let cap = self.config.open_pr_cap?;
         if r.kind != "implement" || past_cap {
             return None;
         }
-        match open_bot_pulls(api, &r.repository, &self.config.bot) {
+        match pass::pressure::count(&Reads(api), &r.repository, &self.config.bot) {
             Ok(open) if open < cap => None,
             Ok(open) => Some(format!("held: open-pr-cap ({open}/{cap})")),
-            Err(error) => Some(format!("held: open-pr-cap: {error:#}")),
+            Err(_) => Some("held: open-pr-cap (unreadable)".into()),
         }
     }
 
     /// The pool `r` starts on: its own, or a variant the pass's draw gives
-    /// for the item's `issue` labels and its board Priority in the snapshot,
+    /// for the item's `issue` labels and its Priority on the pass's board,
     /// where the pools file has it.
-    pub(super) fn choose(&self, policy: &Policy, r: &Request, issue: &Value) -> Choice {
+    pub(super) fn choose(
+        &self,
+        api: &dyn Api,
+        policy: &Policy,
+        r: &Request,
+        issue: &Value,
+    ) -> Choice {
         let labels: Option<Vec<String>> = issue["labels"].as_array().and_then(|ls| {
             ls.iter()
                 .map(|l| l["name"].as_str().map(str::to_owned))
                 .collect()
-        });
-        let priority = self.holds.as_ref().ok().and_then(|snapshot| {
-            self.entries(snapshot)
-                .filter(|h| self.on(h, r))
-                .find_map(|h| h["priority"].as_str())
         });
         let requested = Choice {
             pool: r.pool.clone(),
@@ -154,10 +158,11 @@ impl Rules {
         let Some(labels) = labels else {
             return requested;
         };
+        let priority = self.priority(api, r);
         match mix::sample(
             &self.config,
             self.usage.as_ref(),
-            (priority, &labels),
+            (priority.as_deref(), &labels),
             r.pool.clone(),
             self.now,
         ) {
@@ -167,6 +172,23 @@ impl Rules {
             },
             _ => requested,
         }
+    }
+
+    /// `r`'s item's Priority on the pass's board, where every board it is
+    /// on was read.
+    fn priority(&self, api: &dyn Api, r: &Request) -> Option<String> {
+        let board = self.config.github_board()?;
+        let (owner, name) = r.repository.split_once('/')?;
+        let variables = json!({"owner": owner, "name": name, "number": r.item,
+            "field": board.priority_field});
+        let data = api.graphql(PRIORITY_QUERY, variables).ok()?;
+        let items = &data["repository"]["issue"]["projectItems"];
+        let nodes = items["nodes"].as_array()?;
+        if items["totalCount"].as_u64() != Some(nodes.len() as u64) {
+            return None;
+        }
+        let item = pass::board_item(nodes, board)?;
+        item.pointer("/priority/name")?.as_str().map(str::to_owned)
     }
 
     fn entries<'a>(&self, snapshot: &'a Value) -> impl Iterator<Item = &'a Value> {
@@ -179,20 +201,4 @@ impl Rules {
             .as_str()
             .is_some_and(|i| i.eq_ignore_ascii_case(&format!("{}#{}", r.repository, r.item)))
     }
-}
-
-/// `bot`'s open pull requests in `repo`, read in full.
-fn open_bot_pulls(api: &dyn Api, repo: &str, bot: &str) -> Result<usize> {
-    let mut open = vec![];
-    for page in 1..=OPEN_PR_PAGES {
-        let pulls = api.get(&format!(
-            "/repos/{repo}/pulls?state=open&per_page=100&page={page}"
-        ))?;
-        let pulls = pulls.as_array().context("open PRs are not an array")?;
-        open.extend(pulls.iter().cloned());
-        if pulls.len() < 100 {
-            return pass::pressure::census(&open, bot);
-        }
-    }
-    anyhow::bail!("open PR count exceeds {OPEN_PR_PAGES} pages")
 }

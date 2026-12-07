@@ -2384,7 +2384,7 @@ impl Config {
         self.triage_pools.as_ref().unwrap_or(&self.plan_pools)
     }
 
-    fn pool(&self, name: &str) -> Option<&PoolSettings> {
+    pub(crate) fn pool(&self, name: &str) -> Option<&PoolSettings> {
         self.pools.0.iter().find(|(n, _)| n == name).map(|(_, s)| s)
     }
 
@@ -6014,6 +6014,17 @@ fn published_usage(client: &impl Rest, config: &Config) -> Result<Option<Value>>
     let on = (usage.repository.as_str(), usage.issue);
     let comment = bot_comment(client, &config.bot, on, (USAGE_MARKER, "usage snapshot"))?;
     Ok(comment.and_then(|c| usage_snapshot(text(&c, "/body"))))
+}
+
+/// [`published_usage`] as the pass's pool choices read it, adjusted by its
+/// resets and pace settings: for a caller outside the pass that starts runs
+/// by the pass's rules (the supervisor's `agent.dispatchPassRules`).
+pub(crate) fn paced_usage(
+    client: &impl Rest,
+    config: &Config,
+    now: OffsetDateTime,
+) -> Result<Option<Value>> {
+    Ok(published_usage(client, config)?.map(|s| resets::apply(config, s, now)))
 }
 
 /// `bot`'s comment on issue `on` (repository and number) that starts with

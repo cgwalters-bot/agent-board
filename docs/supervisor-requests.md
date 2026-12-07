@@ -394,32 +394,40 @@ the pass's rules for dispatches. It reads, once per execute:
   bot's comment, read as `status` reads it: every comment it is assembled from
   must be unedited by anyone else, published in the last day, and not
   `truncated`;
-- the usage snapshot `--usage-config` names, for the variant's account pace.
+- the usage snapshot where that config's `usage` publishes it, as the pass
+  reads and adjusts it, for pool pace.
 
-A request whose pool is a key of the pass config's `mix` is dropped with
-`Pool is a pass mix variant`; other pools keep the kind/tier check. A request
-whose item has an `open-pr-cap`, `overlap`, `in-flight`, `dispatched` or
-`pr-open` hold, or that meets a `wip`, `pools` or `budget` hold of every new
-run, is dropped with `held: KIND: REASON`, the snapshot's reason. An implement
-request also counts the bot's open pull requests in its repository (up to ten
-pages of 100) and is dropped at or above the pass's `openPrCap` with
-`held: open-pr-cap (N/CAP)`, or with the read's error. Unlike the pass, it
+The snapshots are in a private repository and the log is public, so a drop
+names only fixed text, a hold's kind, pool names and counts, never a hold's
+reason or a read's error. A request whose pool is a key of the pass config's
+`mix` is dropped with `Pool is a pass mix variant`; other pools keep the
+kind/tier check. A request whose item has an `open-pr-cap`, `overlap`,
+`in-flight`, `dispatched` or `pr-open` hold, or that meets a `wip`, `pools`
+or `budget` hold of every new run, is dropped with `held: KIND`. A request
+for a pool the pass config paces is dropped with `held: pools (POOL)` where
+the pass would find it no room (held, past its window, or without a current
+reading or usage snapshot), whatever the draw below would give, as the pass
+holds a start before it draws. An implement request also counts the bot's
+open pull requests in its repository as the pass does (following `Link`, up
+to ten pages of 100) and is dropped at or above the pass's `openPrCap` with
+`held: open-pr-cap (N/CAP)`, or `held: open-pr-cap (unreadable)`. Unlike the pass, it
 applies the cap to discovered midstream forks too and knows no plan's
 `past_cap`. A [pass failure recovery](#opt-in-pass-failure-recovery)
 dispatch (reason `recurring-pass-failure` on an implement in
 `passFailureRepository`) is exempt from both open-PR-cap checks, and only
 from them; the reason elsewhere exempts nothing. A snapshot that cannot be read or verified drops every dispatch of
-the batch with `held: no verified holds snapshot (WHY)`. These checks run
+the batch with `held: no verified holds snapshot`. These checks run
 before preflight; like cap overruns, a dropped request is named in the log and
 ledger and the batch's other requests go ahead. An unreadable pass config
 refuses the batch.
 
 An admitted dispatch then takes the pass's own `mix` draw for the item, from
-the issue's labels (read in preflight) and the board Priority on the item's
-entry in the snapshot. Its log line ends with the pool and why:
-`pool fable (mix: P0)`, or `pool claude (requested)` when the draw keeps the
-requested pool; a missing Priority, usage snapshot or room keeps it, as in the
-pass, and so does a variant the pools file does not have. The executor takes no lease and counts no WIP of its own: the snapshot
+the issue's labels (read in preflight) and its Priority on the pass config's
+`board`, read in preflight wherever every board it is on can be read. Its log
+line ends with the pool and why: `pool fable (mix: P0)`, or
+`pool claude (requested)` when the draw keeps the requested pool; a missing
+Priority or account room keeps it, as in the pass, and so does a variant the
+pools file does not have. The executor takes no lease and counts no WIP of its own: the snapshot
 is what the pass held at its last publication.
 
 ## Workflow steps

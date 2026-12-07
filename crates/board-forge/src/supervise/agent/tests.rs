@@ -383,6 +383,16 @@ impl Api for Fake {
                 );
             }
         }
+        // An issue's boards, for its Priority: none unless a test sets them,
+        // and all of them unless it sets more.
+        if query.contains("projectItems(") {
+            let nodes = self.objects.get("boards").cloned().unwrap_or(json!([]));
+            let count = (self.objects.get("boards total").cloned())
+                .unwrap_or(json!(nodes.as_array().unwrap().len()));
+            return Ok(
+                json!({"repository": {"issue": {"projectItems": {"nodes": nodes, "totalCount": count}}}}),
+            );
+        }
         let n = variables["number"].as_u64().unwrap();
         if query.contains("pullRequest(number:") {
             return Ok(
@@ -394,6 +404,19 @@ impl Api for Fake {
 
     fn download(&self, _: &str, _: u64) -> Result<Vec<u8>> {
         panic!("the executor downloads nothing")
+    }
+
+    /// A GET from `objects`, its `Link` header the object `link PATH`.
+    fn get_rest(&self, path: &str) -> Result<crate::poll::RestResponse> {
+        let path = format!("/{}", path.trim_start_matches('/'));
+        Ok(crate::poll::RestResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            link: (self.objects.get(&format!("link {path}")))
+                .and_then(|l| l.as_str().map(str::to_owned)),
+            body: self.get(&path)?,
+        })
     }
 
     fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
@@ -1047,17 +1070,19 @@ fn the_requests_comment_read_must_be_the_one_the_url_names() {
 
 /// `s` with `agent.dispatchPassRules` and a pass config written to `name`
 /// in the temporary directory: `fable` takes every P0 or review:deep item
-/// while claude has room, implements wait at two open bot PRs, and the
-/// holds are the bot's on example/ops#2.
+/// while claude has room, `large` is paced, implements wait at two open bot
+/// PRs, and the holds are the bot's on example/ops#2.
 fn with_pass_rules(mut s: Settings, name: &str) -> Settings {
     let path = std::env::temp_dir().join(format!(
         "supervise-rules-{}-{name}.json",
         std::process::id()
     ));
+    let pool = json!({"target": 0.95, "burst": 95});
     std::fs::write(
         &path,
         json!({"operator": "owner", "bot": "worker", "dispatchRepo": "example/control",
-            "dispatchWorkflow": "dispatch.yml", "pools": {"claude": {"target": 0.95, "burst": 95}},
+            "dispatchWorkflow": "dispatch.yml", "pools": {"claude": pool, "large": pool},
+            "board": {"owner": "example", "project": 1},
             "mix": {"fable": {"share": 1.0, "when": ["P0", "review:deep"]}},
             "usage": {"repository": "example/ops", "issue": 1},
             "holds": {"repository": "example/ops", "issue": 2}, "openPrCap": 2})
@@ -1071,13 +1096,24 @@ fn with_pass_rules(mut s: Settings, name: &str) -> Settings {
 }
 
 /// One hold entry of the snapshot, as the pass publishes it.
-fn hold(item: Option<&str>, kind: &str, priority: Option<&str>) -> Value {
+fn hold(item: Option<&str>, kind: &str) -> Value {
     json!({"item": item, "url": null, "epic": false, "kind": kind, "reason": format!("why {kind}"),
-        "operator": false, "priority": priority, "question": null, "since": NOW})
+        "operator": false, "priority": "P0", "question": null, "since": NOW})
+}
+
+/// The usage snapshot's comments on example/ops#1.
+const USAGE_COMMENTS: &str = "/repos/example/ops/issues/1/comments?per_page=100";
+
+/// Issue 3 at `priority` on the pass's board, and P0 on another.
+fn on_board(fake: &mut Fake, priority: &str) {
+    let item = |owner: &str, priority: &str| json!({"project": {"number": 1, "owner": {"login": owner}}, "priority": {"name": priority}});
+    let boards = json!([item("elsewhere", "P0"), item("Example", priority)]);
+    fake.objects.insert("boards".into(), boards);
 }
 
 /// The bot's hold snapshot of `holds` on example/ops#2, and its usage
-/// snapshot on example/ops#1 with claude under its pace, both current.
+/// snapshot on example/ops#1 with claude and large under their pace, both
+/// current.
 fn publish(fake: &mut Fake, holds: Value) {
     use crate::pass::holds::{HOLDS_MARKER, HOLDS_SCHEMA};
     use crate::supervise::health::{USAGE_MARKER, USAGE_SCHEMA};
@@ -1090,20 +1126,34 @@ fn publish(fake: &mut Fake, holds: Value) {
         2,
         comment(format!("{HOLDS_MARKER}\n```json\n{snapshot}\n```")),
     );
-    let usage = json!({"schema": USAGE_SCHEMA, "updated_at": NOW, "pools": {"claude": {
-        "hold": false, "used_percent": 0, "window_minutes": 1440,
-        "resets_at": "2026-10-17T00:00:00Z", "observed_at": NOW}}});
-    fake.issues
-        .insert(1, comment(format!("{USAGE_MARKER}\n```json\n{usage}\n```")));
+    let pool = |used: u64| {
+        json!({"hold": false, "used_percent": used, "window_minutes": 1440,
+            "resets_at": "2026-10-17T00:00:00Z", "observed_at": NOW})
+    };
+    let usage = json!({"schema": USAGE_SCHEMA, "updated_at": NOW,
+        "pools": {"claude": pool(0), "large": pool(1)}});
+    fake.objects.insert(
+        USAGE_COMMENTS.into(),
+        json!([{"user": {"login": "worker"},
+            "body": format!("{USAGE_MARKER}\n```json\n{usage}\n```")}]),
+    );
+}
+
+/// Replaces `from` with `to` in the usage snapshot.
+fn edit_usage(fake: &mut Fake, from: &str, to: &str) {
+    let comment = &mut fake.objects.get_mut(USAGE_COMMENTS).unwrap()[0];
+    let body = comment["body"].as_str().unwrap().replace(from, to);
+    comment["body"] = body.into();
 }
 
 #[test]
 fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
     let on = with_pass_rules(settings(), "pools-and-holds");
     let item = Some("example/project#3");
+    // Only the kind: a hold's reason is private.
     let held = |kind: &str| {
         Some(format!(
-            "- dropped `dispatch` example/project #3 (research, large, no-plan): held: {kind}: why {kind}"
+            "- dropped `dispatch` example/project #3 (research, large, no-plan): held: {kind}"
         ))
     };
     type Edit = fn(&mut Fake);
@@ -1113,43 +1163,54 @@ fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
     let none: Edit = |_| {};
     let cases: Vec<Case> = vec![
         ("requested", json!({}), json!([]), none, Some("large (requested)"), None),
-        // A hold that does not keep a dispatch off still carries the Priority.
-        ("mix P0", json!({}), json!([hold(item, "triage-cooldown", Some("P0"))]), none,
-            Some("fable (mix: P0)"), None),
+        // The board's Priority, on an item the pass holds nothing on.
+        ("mix P0", json!({}), json!([]), |f| on_board(f, "P0"), Some("fable (mix: P0)"), None),
         ("mix review:deep", json!({}), json!([]),
             |f| f.issue(3, json!({"rest": {"labels": [{"name": "review:deep"}]}})),
             Some("fable (mix: review:deep)"), None),
-        ("no priority", json!({}), json!([hold(item, "triage-cooldown", None)]), none,
+        // Not the snapshot's, nor another board's.
+        ("board P2", json!({}), json!([hold(item, "triage-cooldown")]), |f| on_board(f, "P2"),
             Some("large (requested)"), None),
-        ("another item's priority", json!({}),
-            json!([hold(Some("example/project#4"), "triage-cooldown", Some("P0"))]), none,
-            Some("large (requested)"), None),
-        ("no pace", json!({}), json!([hold(item, "triage-cooldown", Some("P0"))]),
-            |f| { f.issues.remove(&1); },
-            Some("large (requested)"), None),
-        ("no room", json!({}), json!([hold(item, "triage-cooldown", Some("P0"))]),
+        ("incomplete boards", json!({}), json!([]),
             |f| {
-                let node = &mut f.issues.get_mut(&1).unwrap()["comments"]["nodes"][0];
-                let body = node["body"].as_str().unwrap().replace("\"used_percent\":0", "\"used_percent\":99");
-                node["body"] = body.into();
+                on_board(f, "P0");
+                f.objects.insert("boards total".into(), json!(3));
             },
             Some("large (requested)"), None),
+        ("no room", json!({}), json!([]),
+            |f| {
+                on_board(f, "P0");
+                edit_usage(f, "\"used_percent\":0", "\"used_percent\":99");
+            },
+            Some("large (requested)"), None),
+        // The pass holds a paced pool without room, or without a reading,
+        // whatever the draw would give.
+        ("pool held", json!({}), json!([]),
+            |f| {
+                on_board(f, "P0");
+                edit_usage(f, "\"used_percent\":1", "\"used_percent\":100");
+            },
+            None, held("pools (large)")),
+        ("no usage", json!({}), json!([]), |f| { f.objects.remove(USAGE_COMMENTS); },
+            None, held("pools (large)")),
+        ("unpaced pool", json!({"kind": "triage", "pool": "small"}), json!([]), |f| { f.objects.remove(USAGE_COMMENTS); },
+            Some("small (requested)"), None),
         ("variant", json!({"pool": "fable"}), json!([]), none, None,
             Some("- dropped `dispatch` example/project #3 (research, fable, no-plan): Pool is a pass mix variant".into())),
-        ("open-pr-cap", json!({}), json!([hold(item, "open-pr-cap", None)]), none, None, held("open-pr-cap")),
-        ("overlap", json!({}), json!([hold(item, "overlap", None)]), none, None, held("overlap")),
-        ("in-flight", json!({}), json!([hold(item, "in-flight", None)]), none, None, held("in-flight")),
-        ("dispatched", json!({}), json!([hold(item, "dispatched", None)]), none, None, held("dispatched")),
-        ("pr-open", json!({}), json!([hold(item, "pr-open", None)]), none, None, held("pr-open")),
-        ("wip", json!({}), json!([hold(None, "wip", None)]), none, None, held("wip")),
-        ("pools", json!({}), json!([hold(None, "pools", None)]), none, None, held("pools")),
-        ("budget", json!({}), json!([hold(None, "budget", None)]), none, None, held("budget")),
-        ("another item's hold", json!({}), json!([hold(Some("example/project#4"), "in-flight", None)]),
+        ("open-pr-cap", json!({}), json!([hold(item, "open-pr-cap")]), none, None, held("open-pr-cap")),
+        ("overlap", json!({}), json!([hold(item, "overlap")]), none, None, held("overlap")),
+        ("in-flight", json!({}), json!([hold(item, "in-flight")]), none, None, held("in-flight")),
+        ("dispatched", json!({}), json!([hold(item, "dispatched")]), none, None, held("dispatched")),
+        ("pr-open", json!({}), json!([hold(item, "pr-open")]), none, None, held("pr-open")),
+        ("wip", json!({}), json!([hold(None, "wip")]), none, None, held("wip")),
+        ("pools", json!({}), json!([hold(None, "pools")]), none, None, held("pools")),
+        ("budget", json!({}), json!([hold(None, "budget")]), none, None, held("budget")),
+        ("another item's hold", json!({}), json!([hold(Some("example/project#4"), "in-flight")]),
             none, Some("large (requested)"), None),
         // The reason alone, outside pass recovery, goes past no cap.
         ("recurring-pass-failure outside recovery", json!({"reason": "recurring-pass-failure"}),
-            json!([hold(item, "open-pr-cap", None)]), none, None,
-            Some("- dropped `dispatch` example/project #3 (research, large, recurring-pass-failure): held: open-pr-cap: why open-pr-cap".into())),
+            json!([hold(item, "open-pr-cap")]), none, None,
+            Some("- dropped `dispatch` example/project #3 (research, large, recurring-pass-failure): held: open-pr-cap".into())),
     ];
     let pools = json!({"large": {}, "small": {}, "fable": {}});
     for (name, fields, holds, edit, pool, dropped) in cases {
@@ -1185,10 +1246,8 @@ fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
 
     // A variant the pools file does not have keeps the requested pool.
     let mut fake = Fake::new(&block(&[request(json!({}))]));
-    publish(
-        &mut fake,
-        json!([hold(item, "triage-cooldown", Some("P0"))]),
-    );
+    publish(&mut fake, json!([]));
+    on_board(&mut fake, "P0");
     let outcome = execute(&fake, &policy(&on), &ctx(RESULT_URL));
     assert!(
         outcome.lines[0].contains(", pool large (requested): done"),
@@ -1232,7 +1291,7 @@ fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
         assert_eq!(outcome.lines.len(), 2, "{name}: {outcome:?}");
         assert!(
             (outcome.lines.iter()).all(|l| l.starts_with("- dropped `dispatch`")
-                && l.contains(": held: no verified holds snapshot (")),
+                && l.ends_with(": held: no verified holds snapshot")),
             "{name}: {outcome:?}"
         );
         assert_eq!(fake.writes().len(), 1, "{name}: only the log record");
@@ -1240,7 +1299,7 @@ fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
 
     // Off, the default, nothing is read and the line is as before.
     let mut fake = Fake::new(&block(&[request(json!({}))]));
-    publish(&mut fake, json!([hold(None, "wip", None)]));
+    publish(&mut fake, json!([hold(None, "wip")]));
     let outcome = run(&fake, &settings(), RESULT_URL, 1);
     assert_eq!(
         outcome.lines,
@@ -1248,12 +1307,10 @@ fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
             "- `dispatch` example/project #3 (research, large, no-plan): done, https://github.com/example/project/issues/3"
         ]
     );
-    assert!(
-        !fake
-            .calls
-            .borrow()
-            .iter()
-            .any(|(m, _, v)| m == "GRAPHQL" && v["number"].as_u64().is_some_and(|n| n < 3))
-    );
+    assert!(!fake.calls.borrow().iter().any(|(m, p, v)| {
+        let graphql = m == "GRAPHQL"
+            && (v["number"].as_u64().is_some_and(|n| n < 3) || v.get("field").is_some());
+        graphql || p.starts_with("/repos/example/ops/")
+    }));
     std::fs::remove_file(on.agent.unwrap().pass_config.unwrap()).unwrap();
 }
