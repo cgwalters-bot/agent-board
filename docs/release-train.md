@@ -58,7 +58,10 @@ The steps of a train, each a pass:
    wrappers' tag); pins or versions that disagree stall the train. A commit
    pin with no version, as a wrapper fix needing unreleased code marks
    "`# from main`", moves with the others if the release tag's commit
-   descends from it; otherwise the train stalls naming it.
+   descends from it; otherwise the train stalls naming it. It also stalls
+   naming the commit where it cannot move it: a pin with more on its line
+   than the commit and "`# from main`", or the commit anywhere but such a pin
+   or a link into the release repository (`REPO/blob/SHA`).
    With `secureHost` configured, also move secure-host action references on
    `uses:` lines of the configured wrapper files (strings in a test file are
    left alone) directly to `cgwalters-forge/actions/secure-host`

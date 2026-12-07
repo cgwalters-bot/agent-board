@@ -3817,34 +3817,21 @@ fn unreleased_ancestor_pins_move_with_the_release() {
         ),
         (
             "o/actions",
-            [
-                uses(&old, " # tool v0.5.1"),
-                uses(&new, " # from main, for X"),
-            ],
-            uses(&old, " # tool v0.5.1, for X"),
+            [uses(&old, " # tool v0.5.1"), uses(&new, " # from main")],
+            uses(&old, " # tool v0.5.1"),
         ),
-        // The comment goes outside a quoted ref, named, as pins_in reads it.
-        (
-            "o/tool",
-            [
-                uses(&old, " # v0.5.1"),
-                uses(&format!("{new}\""), " # from main").replace("o/tool/", "\"o/tool/"),
-            ],
-            uses(&format!("{old}\""), " # tool v0.5.1").replace("o/tool/", "\"o/tool/"),
-        ),
-        // A fork at the same commit is not the release's to move; a link to
-        // the commit is.
+        // A link to the commit moves with it.
         (
             "o/tool",
             [
                 uses(&old, " # v0.5.1"),
                 format!(
-                    "{}uses: fork/tool/.github/workflows/a.yml@{new}\nsee o/tool/blob/{new}\n",
+                    "{}see https://x/o/tool/blob/{new}/a and o/tool/tree/{new}\n",
                     uses(&new, " # from main")
                 ),
             ],
             format!(
-                "{}uses: fork/tool/.github/workflows/a.yml@{new}\nsee o/tool/blob/{old}\n",
+                "{}see https://x/o/tool/blob/{old}/a and o/tool/tree/{old}\n",
                 uses(&old, " # v0.5.1")
             ),
         ),
@@ -3868,6 +3855,26 @@ fn unreleased_ancestor_pins_move_with_the_release() {
         })
         .unwrap();
         assert_eq!(adopted, files);
+    }
+    // Any other form of the commit stalls naming it rather than be moved
+    // in a way that breaks its YAML, or left behind its pin.
+    let from_main = uses(&new, " # from main");
+    for other in [
+        uses(&new, " # from main, for X"),
+        uses(&format!("{new}\""), " # from main").replace("o/tool/", "\"o/tool/"),
+        format!("call: {{uses: o/tool/.github/workflows/a.yml@{new}, secrets: inherit}}\n"),
+        format!("{from_main}uses: fork/tool/.github/workflows/a.yml@{new}\n"),
+        format!("{from_main}[[ $REPO == o/tool && $SHA == {new} ]]\n"),
+        format!("{from_main}repository: o/tool\nref: {new}\n"),
+        format!("{from_main}see xo/tool/blob/{new}\n"),
+    ] {
+        let files = [uses(&old, " # v0.5.1"), other].map(|t| ("f".to_owned(), t));
+        let stalled = adopt_unreleased(&files, "o/tool", "tool", |_| Ok(())).unwrap_err();
+        assert_eq!(
+            stalled.to_string(),
+            format!("f has o/tool@{new} where the train cannot move it"),
+            "{files:?}"
+        );
     }
 }
 
