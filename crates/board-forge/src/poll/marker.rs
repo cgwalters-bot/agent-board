@@ -1038,29 +1038,41 @@ pub(super) fn toil_finding(finding: &str) -> bool {
         })
 }
 
-pub(super) fn reviewed_head_line(line: &str, head: &str) -> bool {
-    let Some(rest) = line
+/// Read the full commit ID separately from any prose on the same line.
+pub(super) fn reviewed_head_line(line: &str) -> Option<(&str, &str)> {
+    let rest = line
         .strip_prefix("Reviewed admitted head")
-        .or_else(|| line.strip_prefix("Reviewed head"))
-    else {
-        return false;
-    };
-    let rest = rest.strip_prefix(':').unwrap_or(rest).trim_start();
-    let quoted = rest.starts_with('`');
-    let Some(rest) = rest.trim_start_matches('`').strip_prefix(head) else {
-        return false;
-    };
-    let rest = if quoted {
-        let Some(rest) = rest.strip_prefix('`') else {
-            return false;
-        };
-        rest
+        .or_else(|| line.strip_prefix("Reviewed head"))?;
+    let rest = rest
+        .strip_prefix(':')
+        .or_else(|| rest.starts_with(char::is_whitespace).then_some(rest))?
+        .trim_start();
+    let (oid, suffix) = if let Some(quoted) = rest.strip_prefix('`') {
+        quoted.split_once('`')?
     } else {
-        rest
+        let end = rest
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        rest.split_at(end)
     };
+    (oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit())).then_some((oid, suffix))
+}
+
+/// Only metadata can be skipped when classifying toil. The rest of a reviewed
+/// head line may itself contain a substantive finding.
+fn head_metadata_only(line: &str, head: &str) -> bool {
+    let Some((oid, rest)) = reviewed_head_line(line) else {
+        return false;
+    };
+    if oid != head {
+        return false;
+    }
     let rest = rest.strip_suffix('.').unwrap_or(rest);
     if rest.is_empty() {
-        return head.len() == 40;
+        return true;
+    }
+    if let Some(base) = rest.strip_prefix(" against merge base ") {
+        return merge_base_oid(base);
     }
     let Some(rest) = rest.strip_prefix(" (").and_then(|s| s.strip_suffix(')')) else {
         return false;
@@ -1073,17 +1085,19 @@ pub(super) fn reviewed_head_line(line: &str, head: &str) -> bool {
         .split_once(" on ")
         .or_else(|| rest.split_once(", "))
         .unwrap_or(("", ""));
-    let oid = oid
-        .strip_prefix('`')
-        .and_then(|s| s.strip_suffix('`'))
-        .unwrap_or(oid);
-    head.len() == 40
-        && (7..=40).contains(&oid.len())
-        && oid.bytes().all(|b| b.is_ascii_hexdigit())
+    merge_base_oid(oid)
         && !branch.is_empty()
         && branch
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
+}
+
+fn merge_base_oid(oid: &str) -> bool {
+    let oid = oid
+        .strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .unwrap_or(oid);
+    (7..=40).contains(&oid.len()) && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub(super) fn toil_only(pull: &Value, checks: &Checks, review: Option<(Review, &str)>) -> bool {
@@ -1120,7 +1134,7 @@ pub(super) fn toil_only(pull: &Value, checks: &Checks, review: Option<(Review, &
             continue;
         }
         let head = text(pull, "/headRefOid");
-        if reviewed_head_line(line, head) {
+        if head_metadata_only(line, head) {
             continue;
         }
         let finding = line

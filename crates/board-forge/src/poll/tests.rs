@@ -2476,6 +2476,145 @@ fn only_the_actions_bot_by_id_is_the_job() {
     );
 }
 
+#[test]
+fn prose_after_the_reviewed_head_does_not_change_its_identity() {
+    for (state, verdict, line, expected) in [
+        (
+            "CHANGES_REQUESTED",
+            Review::ChangesRequested,
+            format!(
+                "Reviewed head `{HEAD}` against merge base `df1da18b8ea9444fb71800bea5f0a7a29ab645eb`. No earlier verdict or review-history IDs were available."
+            ),
+            " against merge base",
+        ),
+        (
+            "APPROVED",
+            Review::Approved,
+            format!(
+                "Reviewed head: `{HEAD}`. The three pins match upstream `v2.90.10`; the action entry point, installer, and checksum-pinned `just@1.58.0` manifest are unchanged."
+            ),
+            ". The three pins",
+        ),
+    ] {
+        let body = format!("VERDICT: {state}\n\n{line}");
+        let (oid, suffix) = body.lines().find_map(reviewed_head_line).unwrap();
+        assert_eq!(oid, HEAD);
+        assert!(suffix.starts_with(expected), "{suffix}");
+        let p = pull(
+            "pull-470",
+            json!({"reviews": {"nodes": [review(state, job(), HEAD, &body)]}}),
+        );
+        assert_eq!(
+            review_at_head(&p, &config(), review_run(&p).as_ref()),
+            Some(verdict)
+        );
+        let old = "a".repeat(40);
+        for (attached, names_head, other_comment) in [
+            (old.as_str(), true, false),
+            ("", true, false),
+            (old.as_str(), false, false),
+            (old.as_str(), true, true),
+        ] {
+            let body = if names_head {
+                body.clone()
+            } else {
+                body.replace(HEAD, &old)
+            };
+            let mut r = review(state, job(), attached, &body);
+            if attached.is_empty() {
+                r["commit"] = Value::Null;
+            }
+            let mut reviews = vec![r];
+            if other_comment {
+                reviews.push(review(
+                    "COMMENTED",
+                    user("another-user"),
+                    HEAD,
+                    "A comment.",
+                ));
+            }
+            let mut fake = github();
+            fake.pulls.insert(
+                470,
+                pull("pull-470", json!({"reviews": {"nodes": reviews}})),
+            );
+            let outcome = run(
+                &fake,
+                &fake,
+                &config(),
+                State::default(),
+                &[],
+                &[REPO.into()],
+                None,
+                now(),
+            )
+            .unwrap();
+            assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+            let wait = format!("wait: {NO_REVIEW}");
+            let why = " [head review not counted: review body names this head but GitHub did not attach it to this commit]";
+            let expected = if names_head {
+                format!("{wait}{why}")
+            } else {
+                wait
+            };
+            assert!(
+                outcome.lines.iter().any(|line| line.ends_with(&expected)),
+                "{:?}",
+                outcome.lines
+            );
+        }
+    }
+    assert_eq!(
+        reviewed_head_line(&format!(
+            "Reviewed admitted head {HEAD} (diff against merge-base abcdef0 on main)"
+        ))
+        .map(|(oid, _)| oid == HEAD),
+        Some(true)
+    );
+    for malformed in [
+        format!("Reviewed head: {HEAD}a. Too long."),
+        format!("Reviewed head: `{HEAD}. No closing backtick."),
+        format!("Reviewed head: `{}`. Abbreviated.", &HEAD[..7]),
+    ] {
+        assert_eq!(reviewed_head_line(&malformed), None, "{malformed}");
+    }
+}
+
+#[test]
+fn poll_logs_why_a_head_review_was_not_counted() {
+    let mut fake = github();
+    let mut r = review("CHANGES_REQUESTED", job(), HEAD, "VERDICT: CHANGES");
+    r["body"] =
+        format!("VERDICT: CHANGES\nReviewed head `{HEAD}`. Do not echo this review body.").into();
+    fake.pulls
+        .insert(470, pull("pull-470", json!({"reviews": {"nodes": [r]}})));
+    let outcome = run(
+        &fake,
+        &fake,
+        &config(),
+        State::default(),
+        &[],
+        &[REPO.into()],
+        None,
+        now(),
+    )
+    .unwrap();
+    assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+    assert!(
+        outcome.lines.iter().any(|line| line.contains(&format!(
+            "wait: {NO_REVIEW} [head review not counted: no unambiguous run citation]"
+        ))),
+        "{:?}",
+        outcome.lines
+    );
+    assert!(
+        !outcome
+            .lines
+            .iter()
+            .any(|line| line.contains("Do not echo"))
+    );
+}
+
 /// The Actions bot's approval of a green head merges only as the review
 /// workflow's own run, on `pull_request_target`, of a dispatch pull request
 /// from the bot's fork into a public repository. Every other workflow of
@@ -2688,6 +2827,11 @@ fn the_job_verdict_needs_its_runs_provenance() {
             now(),
         );
         assert_eq!(got.action, action, "{name}: {}", got.reason);
+        assert_eq!(
+            uncounted_head_review(&p, run.as_ref(), &config).is_some(),
+            action != "merge",
+            "{name}"
+        );
     }
     // The bot's pull request from a branch of the base repository gets no
     // fix round, so neither the job's verdict nor its absence is waited

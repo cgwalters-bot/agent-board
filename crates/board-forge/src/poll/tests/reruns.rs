@@ -1570,7 +1570,8 @@ fn failed_runs_are_re_run_once() {
             // Re-run, it would run the old base's workflow.
             ("a run from before the base changed is not", true, json!({}),
                 json!({"baseChange": {"nodes": [{"createdAt": "2026-10-12T01:30:00Z"}]}}), wait.clone(), vec![]),
-            ("a run that reviewed the head is not", true, json!({}), json!({"reviews": commented}), wait, vec![]),
+             ("a run that reviewed the head is not", true, json!({}), json!({"reviews": commented}),
+                 format!("{wait} [head review not counted: no submitted verdict from the operator or configured review job]"), vec![]),
             // `unstall` (a pull request change here) re-runs it too, and
             // stops one too old to re-run rather than wait unseen (#666).
             ("unstall re-runs a failed review run", false, json!({}), json!({"unstall": true}), ended("failure", RE_RUN), vec![rerun.clone()]),
@@ -2731,7 +2732,7 @@ fn apply_takes_the_step_the_preview_prints() {
             none.clone(),
             vec![],
             vec![],
-            "wait: no approving review of the head yet",
+            "wait: no approving review of the head yet [head review not counted: cited run does not match the configured workflow and head]",
             vec![],
             0,
         ),
@@ -2741,7 +2742,7 @@ fn apply_takes_the_step_the_preview_prints() {
             none.clone(),
             vec![],
             vec![],
-            "wait: no approving review of the head yet",
+            "wait: no approving review of the head yet [head review not counted: cited run does not match the configured workflow and head]",
             vec![],
             0,
         ),

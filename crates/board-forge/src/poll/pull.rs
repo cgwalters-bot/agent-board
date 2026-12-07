@@ -1474,7 +1474,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             .flatten()
             .map(|note| format!(" [{note}]"))
             .unwrap_or_default();
-        let done = format!("{note}{done}");
+        let review_note = (action == "wait" && reason.starts_with(NO_REVIEW))
+            .then(|| uncounted_head_review(&pull, review_run.as_ref(), self.config))
+            .flatten()
+            .map(|why| format!(" [head review not counted: {why}]"))
+            .unwrap_or_default();
+        let done = format!("{review_note}{note}{done}");
         // A rerun's line leads with it, `review rerun OWNER/REPO#N …`.
         let line = if action == "merge" && reason.starts_with("approved by the operator at ") {
             format!("merge {repo}#{number}: {reason}{done}")
