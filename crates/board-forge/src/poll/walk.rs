@@ -452,6 +452,22 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         body: Value,
         allowed: u16,
     ) -> Result<(u16, Value)> {
+        self.send_with(client, method, path, body, allowed, R::send)
+    }
+
+    pub(super) fn patch_once(&mut self, path: &str, body: Value) -> Result<(u16, Value)> {
+        self.send_with(self.rest, "PATCH", path, body, 0, R::send_once)
+    }
+
+    fn send_with(
+        &mut self,
+        client: &R,
+        method: &str,
+        path: &str,
+        body: Value,
+        allowed: u16,
+        send: impl FnOnce(&R, &str, &str, &Value) -> Result<(u16, Value)>,
+    ) -> Result<(u16, Value)> {
         client.check_request_admission()?;
         self.writable(path)?;
         if self.intaking
@@ -465,7 +481,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         self.spend_write()?;
         self.previous.clear();
         self.used.clear();
-        let (status, response) = client.send(method, &format!("{API_ROOT}{path}"), &body)?;
+        let (status, response) = send(client, method, &format!("{API_ROOT}{path}"), &body)?;
         if !((200..300).contains(&status) || status == allowed) {
             let message = format!(
                 "{method} {path}: GitHub HTTP status {status}: {}",

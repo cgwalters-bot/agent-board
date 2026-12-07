@@ -114,6 +114,10 @@ impl<C: Rest> Rest for Guarded<'_, C> {
         self.blocking(|| self.inner.send(method, url, body))
     }
 
+    fn send_once(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.blocking(|| self.inner.send_once(method, url, body))
+    }
+
     fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
         self.blocking(|| self.inner.download(url, limit))
     }

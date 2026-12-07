@@ -8,6 +8,8 @@ const RESULT_FENCE: &str = "```agent-board-pr-triage\n";
 const RESULT_LIMIT: usize = 4096;
 const TRIAGE_LIMIT: u64 = 2;
 
+pub(super) const RELEASED_CLAIM: &str = "<!-- agent-board-triage-released -->\nAgent triage reservation released: GitHub refused the dispatch.";
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recovery {
@@ -406,12 +408,11 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         });
         let run = match run {
             Err(error) if rejected => {
-                let cleanup = self.send(
-                    self.rest,
-                    "DELETE",
+                // Keep the comment in place: deleting it can shift a competing
+                // claim onto a page an overlapping pass has already read.
+                let cleanup = self.patch_once(
                     &format!("repos/{repo}/issues/comments/{claim}"),
-                    Value::Null,
-                    0,
+                    json!({"body": format!("{RELEASED_CLAIM}\n\n{}", self.config.policy.footer)}),
                 );
                 return match cleanup {
                     Ok(_) => Err(error),

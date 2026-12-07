@@ -4394,6 +4394,28 @@ impl<C: Rest> Rest for Budget<'_, C> {
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.send_with(method, url, body, C::send)
+    }
+
+    fn send_once(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.send_with(method, url, body, C::send_once)
+    }
+
+    fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        self.check_request_admission()?;
+        self.spend(false, DOWNLOAD_CLASS)?;
+        self.observe(self.inner.download(url, limit))
+    }
+}
+
+impl<C: Rest> Budget<'_, C> {
+    fn send_with(
+        &self,
+        method: &str,
+        url: &str,
+        body: &Value,
+        send: impl FnOnce(&C, &str, &str, &Value) -> Result<(u16, Value)>,
+    ) -> Result<(u16, Value)> {
         self.check_request_admission()?;
         let class = endpoint_class(url);
         self.spend(method != "GET", &class)?;
@@ -4415,7 +4437,7 @@ impl<C: Rest> Rest for Budget<'_, C> {
             .as_ref()
             .map(|w| (w.method, w.url.as_str(), &w.body))
             .unwrap_or((method, url, body));
-        let response = self.observe(self.inner.send(method, url, body));
+        let response = self.observe(send(self.inner, method, url, body));
         if method == "POST"
             && url.ends_with("/dispatches")
             && let Some(pool) = body["inputs"]["pool"].as_str()
@@ -4485,12 +4507,6 @@ impl<C: Rest> Rest for Budget<'_, C> {
             }
         }
         Ok(response)
-    }
-
-    fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
-        self.check_request_admission()?;
-        self.spend(false, DOWNLOAD_CLASS)?;
-        self.observe(self.inner.download(url, limit))
     }
 }
 

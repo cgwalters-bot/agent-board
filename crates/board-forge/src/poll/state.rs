@@ -128,6 +128,13 @@ pub trait Rest {
     /// A write, or a GET whose 404 is an answer; any status comes back,
     /// for the caller to judge.
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)>;
+
+    /// A single attempt, including on an explicit rate-limit refusal.
+    /// Transports with retries must override this for single-attempt writes.
+    fn send_once(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.send(method, url, body)
+    }
+
     /// The bytes of a GET the API answers with a redirect off itself, such
     /// as an artifact's zip, at most `limit`; only the live client has it.
     fn download(&self, url: &str, _limit: u64) -> Result<Vec<u8>> {

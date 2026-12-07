@@ -1485,34 +1485,14 @@ impl crate::pass::Broker for Client {
     }
 }
 
-impl crate::poll::Rest for Client {
-    fn token_expiration(&self) -> Option<OffsetDateTime> {
-        self.api.expiration.get().copied().flatten()
-    }
-
-    fn network_requests(&self) -> Option<usize> {
-        use std::sync::atomic::Ordering;
-        Some(self.requests.load(Ordering::Relaxed) + self.api.requests.load(Ordering::Relaxed))
-    }
-
-    fn cache_context(&self) -> Option<String> {
-        use sha2::{Digest, Sha256};
-        // Rotation and permission-context changes must never reuse another
-        // credential's representation. Only the digest leaves this client.
-        Some(format!(
-            "{:x}",
-            Sha256::digest(format!(
-                "{API_ROOT}\0application/vnd.github+json\02022-11-28\0{}",
-                self.token
-            ))
-        ))
-    }
-
-    fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
-        Client::download(self, url, limit)
-    }
-
-    fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+impl Client {
+    fn send_rest(
+        &self,
+        method: &str,
+        url: &str,
+        body: &Value,
+        retry: bool,
+    ) -> Result<(u16, Value)> {
         ensure!(
             url.starts_with(API_ROOT),
             "refusing to send the token outside {API_ROOT}"
@@ -1570,8 +1550,15 @@ impl crate::poll::Rest for Client {
             let wait = rate_limited(status, &limits, &body, SystemTime::now());
             Ok(((status, body), wait))
         };
-        let ((status, body), gave_up) =
-            retrying(self.backoff(method == "GET"), send, std::thread::sleep)?;
+        let ((status, body), gave_up) = if retry {
+            retrying(self.backoff(method == "GET"), send, std::thread::sleep)?
+        } else {
+            let (answer, wait) = send()?;
+            (
+                answer,
+                wait.map(|_| "GitHub rate limit: request not retried".into()),
+            )
+        };
         if let Some(why) = gave_up {
             let message = body["message"].as_str().unwrap_or("message unavailable");
             return Err(
@@ -1580,6 +1567,42 @@ impl crate::poll::Rest for Client {
             );
         }
         Ok((status, body))
+    }
+}
+
+impl crate::poll::Rest for Client {
+    fn token_expiration(&self) -> Option<OffsetDateTime> {
+        self.api.expiration.get().copied().flatten()
+    }
+
+    fn network_requests(&self) -> Option<usize> {
+        use std::sync::atomic::Ordering;
+        Some(self.requests.load(Ordering::Relaxed) + self.api.requests.load(Ordering::Relaxed))
+    }
+
+    fn cache_context(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        // Rotation and permission-context changes must never reuse another
+        // credential's representation. Only the digest leaves this client.
+        Some(format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "{API_ROOT}\0application/vnd.github+json\02022-11-28\0{}",
+                self.token
+            ))
+        ))
+    }
+
+    fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        Client::download(self, url, limit)
+    }
+
+    fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.send_rest(method, url, body, true)
+    }
+
+    fn send_once(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.send_rest(method, url, body, false)
     }
 
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<crate::poll::RestResponse> {

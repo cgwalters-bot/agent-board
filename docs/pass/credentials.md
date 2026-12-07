@@ -41,11 +41,13 @@ Tracker enablement and outcome handling are tracked in
 
 Pull recovery checks dispatch admission before reserving triage. With or
 without the pass-wide stop, a confirmed HTTP 401 on the dispatch releases
-only that pass's reservation, so a later pass can recheck and admit the work
-after credentials are restored. If cleanup fails (for example, the same
-rejected credential is needed to write the comment), the pass reports the
-failure separately and doesn't assume the reservation was removed. An
-ambiguous dispatch stays held and is never replayed.
+only that pass's reservation by editing its comment in place. This keeps
+other comments on the same pages for overlapping passes. The previous marker
+stays in force, so a later pass can recheck and admit the work after credentials
+are restored. If cleanup fails (for example, the same rejected credential is
+needed to write the comment), the pass reports the failure separately and
+doesn't assume the reservation was released. An ambiguous dispatch stays held
+and is never replayed.
 
 ## PAT expiry and manual rotation
 
