@@ -424,10 +424,12 @@ refuses the batch.
 An admitted dispatch then takes the pass's own `mix` draw for the item, from
 the issue's labels (read in preflight) and its Priority on the pass config's
 `board`, read in preflight wherever every board it is on can be read. Its log
-line ends with the pool and why: `pool fable (mix: P0)`, or
-`pool claude (requested)` when the draw keeps the requested pool; a missing
-Priority or account room keeps it, as in the pass, and so does a variant the
-pools file does not have. The executor takes no lease and counts no WIP of its own: the snapshot
+line ends with the pool and why: `pool fable (mix)`, or
+`pool claude (requested)` when the draw keeps the requested pool. It does not
+name the `mix` condition, which may be a private board's Priority. A missing
+Priority or account room keeps the requested pool, as in the pass, and so
+does a variant the request's kind could not ask for itself: one outside the
+pools file or the tier `kindPools` fixes for it. The executor takes no lease and counts no WIP of its own: the snapshot
 is what the pass held at its last publication.
 
 ## Workflow steps

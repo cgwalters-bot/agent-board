@@ -154,6 +154,18 @@ impl<'a> Policy<'a> {
             .filter(|k| DISPATCH_KINDS.contains(k))
             .collect()
     }
+
+    /// Whether a run of `kind` may start on `pool`: one in the pools file
+    /// and, where `kindPools` fixes the kind, its pool or an automatic pool
+    /// of its tier. A hand-dispatch pool of that tier stays outside it.
+    fn allows(&self, kind: &str, pool: &str) -> bool {
+        let fixed = self
+            .settings
+            .kind_pools
+            .get(kind)
+            .map(|p| expand(&self.tiers, std::slice::from_ref(p)));
+        self.pools.iter().any(|p| p == pool) && fixed.is_none_or(|p| p.iter().any(|p| p == pool))
+    }
 }
 
 /// Whether the agent runs on this pass, and why.
@@ -320,7 +332,8 @@ pub struct Request {
     pub choice: Option<Choice>,
 }
 
-/// The pool a dispatch starts on and why: `requested`, or `mix: P0`.
+/// The pool a dispatch starts on and why: `requested` or `mix`. Not the
+/// mix condition: a Priority on a private board is not the public log's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {
     pub pool: String,
@@ -433,17 +446,8 @@ pub fn validate_batch(source: &str, policy: &Policy) -> Result<Vec<Request>> {
             ensure!(!own, "The supervisor's own issues are not targets");
             let kind = request["kind"].as_str().unwrap_or_default();
             let pool = request["pool"].as_str().unwrap_or_default();
-            // A kind's tier lets the agent pick among its automatic pools;
-            // a hand-dispatch pool of that tier stays outside it.
-            let fixed = policy
-                .settings
-                .kind_pools
-                .get(kind)
-                .map(|p| expand(&policy.tiers, std::slice::from_ref(p)));
             ensure!(
-                policy.kinds().contains(&kind)
-                    && policy.pools.iter().any(|p| p == pool)
-                    && fixed.is_none_or(|p| p.iter().any(|p| p == pool)),
+                policy.kinds().contains(&kind) && policy.allows(kind, pool),
                 "Kind or pool outside supervisor policy"
             );
             let reason = request["reason"].as_str().unwrap_or_default();

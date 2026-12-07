@@ -1148,7 +1148,8 @@ fn edit_usage(fake: &mut Fake, from: &str, to: &str) {
 
 #[test]
 fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
-    let on = with_pass_rules(settings(), "pools-and-holds");
+    let mut on = with_pass_rules(settings(), "pools-and-holds");
+    on.kind_pools.insert("triage".into(), "small".into());
     let item = Some("example/project#3");
     // Only the kind: a hold's reason is private.
     let held = |kind: &str| {
@@ -1164,10 +1165,15 @@ fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
     let cases: Vec<Case> = vec![
         ("requested", json!({}), json!([]), none, Some("large (requested)"), None),
         // The board's Priority, on an item the pass holds nothing on.
-        ("mix P0", json!({}), json!([]), |f| on_board(f, "P0"), Some("fable (mix: P0)"), None),
+        // Not which condition: a private board's Priority stays off the log.
+        ("mix P0", json!({}), json!([]), |f| on_board(f, "P0"), Some("fable (mix)"), None),
         ("mix review:deep", json!({}), json!([]),
             |f| f.issue(3, json!({"rest": {"labels": [{"name": "review:deep"}]}})),
-            Some("fable (mix: review:deep)"), None),
+            Some("fable (mix)"), None),
+        // A kind `kindPools` fixes keeps its pool: the draw is no way onto
+        // a pool its tier does not give it.
+        ("fixed kind pool", json!({"kind": "triage", "pool": "small"}), json!([]),
+            |f| on_board(f, "P0"), Some("small (requested)"), None),
         // Not the snapshot's, nor another board's.
         ("board P2", json!({}), json!([hold(item, "triage-cooldown")]), |f| on_board(f, "P2"),
             Some("large (requested)"), None),

@@ -138,7 +138,7 @@ impl Rules {
 
     /// The pool `r` starts on: its own, or a variant the pass's draw gives
     /// for the item's `issue` labels and its Priority on the pass's board,
-    /// where the pools file has it.
+    /// where `r`'s kind may start on it.
     pub(super) fn choose(
         &self,
         api: &dyn Api,
@@ -159,18 +159,20 @@ impl Rules {
             return requested;
         };
         let priority = self.priority(api, r);
-        match mix::sample(
+        let pool = mix::sample(
             &self.config,
             self.usage.as_ref(),
             (priority.as_deref(), &labels),
             r.pool.clone(),
             self.now,
-        ) {
-            (pool, Some(condition)) if policy.pools.contains(&pool) => Choice {
+        );
+        // The draw is held to the request's own pool authorization.
+        match pool != r.pool && policy.allows(&r.kind, &pool) {
+            true => Choice {
                 pool,
-                why: format!("mix: {condition}"),
+                why: "mix".into(),
             },
-            _ => requested,
+            false => requested,
         }
     }
 
