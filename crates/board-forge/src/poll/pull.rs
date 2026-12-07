@@ -795,21 +795,32 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             if !matches!(
                 otherwise.action,
                 "fix" | "needs-human" | "triage" | "triage-grant" | "rebase"
-            ) && let Some(failures) = self.failing_on_base(repo, &pull, &checks.failed)?
-            {
-                let said: Vec<String> = failures
-                    .iter()
-                    .map(|(check, at)| format!("{} ({})", plain(check), plain(at)))
-                    .collect();
-                decision = Decision {
-                    queue: decision.queue.take(),
-                    ..step(
-                        "wait",
-                        format!("{}{}", base_failures::PRE_EXISTING, said.join(", ")),
-                    )
-                    // The poll decides it again each pass; the head needs no one.
-                    .followed(None)
+            ) {
+                let failures = match self.failing_on_base(repo, &pull, &checks.failed) {
+                    Ok(failures) => failures,
+                    Err(err) => {
+                        eprintln!(
+                            "{repo}#{number}: base failure evidence unavailable: {}",
+                            plain(&err.to_string())
+                        );
+                        None
+                    }
                 };
+                if let Some(failures) = failures {
+                    let said: Vec<String> = failures
+                        .iter()
+                        .map(|(check, at)| format!("{} ({})", plain(check), plain(at)))
+                        .collect();
+                    decision = Decision {
+                        queue: decision.queue.take(),
+                        ..step(
+                            "wait",
+                            format!("{}{}", base_failures::PRE_EXISTING, said.join(", ")),
+                        )
+                        // The poll decides it again each pass; the head needs no one.
+                        .followed(None)
+                    };
+                }
             }
         }
         // Recovery can replace an exhausted fix with a fresh decision. Keep

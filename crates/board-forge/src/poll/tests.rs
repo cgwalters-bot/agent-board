@@ -3588,6 +3588,8 @@ struct Fake {
     /// null one, and the branches it was asked for.
     base_ref: Option<Value>,
     base_check_reads: RefCell<Vec<Value>>,
+    base_check_error: bool,
+    share_after_base_check: Option<usize>,
     /// The pull requests from a stacked pull request's base branch, as
     /// `LOWER_QUERY` gives them, and the branches it was asked for.
     lower: Vec<Value>,
@@ -3646,6 +3648,12 @@ impl Fake {
 }
 
 impl Rest for Fake {
+    fn share_left(&self) -> Option<usize> {
+        (!self.base_check_reads.borrow().is_empty())
+            .then_some(self.share_after_base_check)
+            .flatten()
+    }
+
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
         self.sent
             .borrow_mut()
@@ -3809,6 +3817,7 @@ impl Transport for Fake {
             self.base_check_reads
                 .borrow_mut()
                 .push(variables["branch"].clone());
+            ensure!(!self.base_check_error, "base rollup unavailable");
             return Ok(json!({"repository": {"ref": self.base_ref}}));
         }
         if query == STOP_REQUEST_QUERY {

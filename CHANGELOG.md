@@ -38,7 +38,9 @@ Since the workspace started at 0.1.0 it has gained:
 - With `pr.baseFailures`, a pull request whose failed checks all fail as the
   same checks at the tip of its base branch waits, logging `pre-existing failure
   on base: CHECK (BASE RUN)`, instead of taking a fix round or a stop
-  (agent-board#1312).
+  (agent-board#1312), but only where each such Actions job fails at a step of
+  the same name with matching error-bearing output in its step log. If that
+  evidence differs or cannot be read, the usual decision stands (agent-board#1353).
 
 - With `changeSweepHours`, a narrowed walk also revisits a pull request
   waiting behind a merge-queue entry, or with `pr.actionFirst` an auto-merge

@@ -289,21 +289,45 @@ alone (nothing else, such as a conflict, a review asking for changes, a stack
 step or an operator answer, would), and no check is pending, the poll reads the
 check rollup of its base branch's tip once a pass for each base. If every
 failed check of the head is also failing there as the same check with the same
-conclusion, the head waits with `pre-existing failure on base: CHECK (BASE RUN)`
-instead, also on the head a round left unchanged: no round, label or stop. With
-`checkReruns` or `reruns`, the failed jobs still run once more first. A check
-run is the same check only by its name, app and workflow, a status by its
-context; the base's newest run of it, whatever its event, counts, a cancelled
-run is no failure to share, a check run without an app matches nothing, and a
-base rollup past one page matches nothing. A failure the base does not
-share or a merge-group failure keeps the usual decision. A head's failure of a
-check the base fails too is taken as the base's, even where the head broke it
-another way or set out to fix it; the wait says so each pass, and once the
-base's check passes, the next pass decides as before. A fix run's report that
-says the same carries no reason code, so its prose decides nothing here.
+conclusion, and fails the same way (below), the head waits with
+`pre-existing failure on base: CHECK (BASE RUN)` instead, also on the head a
+round left unchanged: no round, label or stop. With `checkReruns` or `reruns`,
+the failed jobs still run once more first. A check run is the same check only
+by its name, app and workflow, a status by its context; the base's newest run
+of it, whatever its event, counts, a cancelled run is no failure to share, a
+check run without an app matches nothing, and a base rollup past one page
+matches nothing. A failure the base does not share or a merge-group failure
+keeps the usual decision. The wait says so each pass, and once the base's check
+passes, the next pass decides as before. A fix run's report that says the same
+carries no reason code, so its prose decides nothing here.
+
+The same check can fail for a different reason on the head. Both checks must
+come from GitHub Actions jobs in the repository, and each job must point back
+to its check run. The poll compares the failed step's name and its output from
+the first specific error onward, skipping generic exits and test summaries.
+Only a tool's own error line starts that output: an action's `##[error]`
+annotation or a line reporting a process's exit, such as a task runner's
+failed recipe, can follow different tool output, so it alone is no evidence.
+It normalizes hosted checkout paths and their source line and column numbers,
+but preserves error codes. It reads the numbered step file from the exact
+workflow attempt's log archive, so preceding steps and cleanup do not
+contribute evidence.
+
+The poll reads one record per compared job and shares one job list and log
+download per attempt within the comparison. It needs a complete attempt job
+list on one page, an unambiguous job and step file, an archive of at most 4 MiB,
+and a step log of at most 512 KiB. The available request budget, not a fixed job
+count, bounds the comparison. It leaves the normal decision's request margin
+intact. A different or unreadable failure leaves that decision in place and
+logs a diagnostic; GitHub backoff and normal write checks still apply.
+
+A pass recording stores the full attempt archive as base64 so it can replay
+the same decision. The archive can contain other jobs' logs. Unpack and inspect
+these archives as well as the visible JSON before sharing a recording.
 
 Deployment requires tracker `.github/pass.json` key `pr.baseFailures` set to
-`true`; no caller configuration is changed here.
+`true` and Actions read access in the followed repositories; no caller
+configuration is changed here.
 
 ### Declared PR dependencies (first slice of #936)
 

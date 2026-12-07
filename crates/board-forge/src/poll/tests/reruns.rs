@@ -1940,30 +1940,70 @@ fn a_failed_review_run_alone_is_re_run_not_fixed() {
 /// checks all fail at the base's tip too waits for its base rather than
 /// taking a fix round or a stop. A failure of its own, another workflow's
 /// check of that name, a base not read whole, a conflict or a review
-/// asking for changes keep the round.
+/// asking for changes keep the round, and so does a failure the jobs'
+/// failed step and its diagnostic output do not show shared (agent-board#1353).
 #[test]
 fn a_check_failing_on_base_too_takes_no_round_or_stop() {
     let head = text(&fixture("pull-470"), "/headRefOid").to_owned();
     let short_head = short(&head);
-    let failed = json!({"status": "COMPLETED", "conclusion": "FAILURE"});
+    let suite = |workflow: u64| {
+        json!({"app": {"databaseId": GITHUB_ACTIONS_APP_ID},
+        "workflowRun": {"workflow": {"databaseId": workflow}}})
+    };
+    let url = |id| format!("https://github.com/{REPO}/actions/runs/{id}/job/{id}");
+    let failed = json!({"status": "COMPLETED", "conclusion": "FAILURE", "databaseId": 2,
+        "detailsUrl": url(2), "checkSuite": suite(7)});
     let base_check = |name: &str, workflow: Option<u64>, conclusion: &str| {
         json!({"__typename": "CheckRun", "databaseId": 1, "name": name, "status": "COMPLETED",
-                "conclusion": conclusion, "detailsUrl": format!("https://github.com/{REPO}/runs/1"),
-                "checkSuite": {"app": {"databaseId": 15368},
-                    "workflowRun": workflow.map(|w| json!({"workflow": {"databaseId": w}}))}})
+                "conclusion": conclusion, "detailsUrl": url(1), "checkSuite": workflow.map(suite)})
     };
     // The base's `ref`: its tip's checks, and whether more are unread.
     let tip = |checks: Vec<Value>, more: bool| {
         json!({"target": {"oid": "b".repeat(40), "statusCheckRollup": {"contexts": {
                 "nodes": checks, "pageInfo": {"hasNextPage": more}}}}})
     };
-    let red = || tip(vec![base_check("rust", None, "FAILURE")], false);
+    let red = || tip(vec![base_check("rust", Some(7), "FAILURE")], false);
+    let with_app = |mut check: Value| {
+        check["checkSuite"]["app"]["databaseId"] = json!(1);
+        check
+    };
     let waits = format!(
-        "{REPO}#470 {short_head} wait: {}rust (https://github.com/{REPO}/runs/1)",
-        base_failures::PRE_EXISTING
+        "{REPO}#470 {short_head} wait: {}rust ({})",
+        base_failures::PRE_EXISTING,
+        url(1)
     );
     let fix = format!("{REPO}#470 {short_head} fix:");
     let stop = format!("{REPO}#470 {short_head} needs-human:");
+    let matrix: Vec<_> = (0..4)
+        .map(|i| (format!("rust ({i})"), 10 + 2 * i))
+        .collect();
+    let matrix_head: Vec<_> = matrix
+        .iter()
+        .map(|(name, id)| {
+            let mut check = failed.clone();
+            check["__typename"] = json!("CheckRun");
+            check["name"] = json!(name);
+            check["databaseId"] = json!(id + 1);
+            check["detailsUrl"] = json!(url(id + 1));
+            check
+        })
+        .collect();
+    let matrix_base = tip(
+        matrix
+            .iter()
+            .map(|(name, id)| {
+                let mut check = base_check(name, Some(7), "FAILURE");
+                check["databaseId"] = json!(id);
+                check["detailsUrl"] = json!(url(*id));
+                check
+            })
+            .collect(),
+        false,
+    );
+    let matrix_wait = format!(
+        "{REPO}#470 {short_head} wait: {}",
+        base_failures::PRE_EXISTING
+    );
     // Name, whether enabled, the head's failed checks, the base's `ref`
     // (null: deleted), the pull request's other changes, the start of the
     // step's line and whether the base was read.
@@ -1971,19 +2011,42 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
     #[rustfmt::skip]
         let cases: Vec<Case> = vec![
             ("off by default it takes a fix round", false, json!({"rust": failed}), red(), json!({}), &fix, false),
+            ("same-second preceding errors do not change a wait", true, json!({"rust": failed}), red(), json!({}), &waits, true),
+            ("four matching matrix jobs wait with room", true, json!({"rust": null}), matrix_base,
+                json!({"rounds": FIX_ROUNDS}), &matrix_wait, true),
             ("the same check failing on base waits", true, json!({"rust": failed}), red(), json!({}), &waits, true),
             ("a head out of fix rounds waits rather than stops", true, json!({"rust": failed}), red(),
                 json!({"rounds": FIX_ROUNDS}), &waits, true),
+            ("the same error at another source location waits", true, json!({"rust": failed}), red(), json!({}), &waits, true),
+            ("different HTTP error codes take a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("same compiler headline with different details takes a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("different exit status in diagnostic details takes a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("the same test panic waits", true, json!({"rust": failed}), red(), json!({}), &waits, true),
+            ("generic exits and cleanup output take a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("another app's job URL takes a fix round", true, json!({"rust": with_app(failed.clone())}),
+                tip(vec![with_app(base_check("rust", Some(7), "FAILURE"))], false), json!({}), &fix, true),
+            ("wrong check-run ID takes a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("a failed base lookup takes a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("an unreadable job log takes a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("an unreadable job log stops after the last round", true, json!({"rust": failed}), red(),
+                json!({"rounds": FIX_ROUNDS}), &stop, true),
+            ("another first error takes a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("different tool errors before the same annotation take a fix round", true, json!({"rust": failed}), red(),
+                json!({}), &fix, true),
+            ("different output before the same recipe failure takes a fix round", true, json!({"rust": failed}), red(),
+                json!({}), &fix, true),
+            ("another failed step takes a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
+            ("no request room for evidence takes a fix round", true, json!({"rust": failed}), red(), json!({}), &fix, true),
             ("off by default a head out of fix rounds stops", false, json!({"rust": failed}), red(),
                 json!({"rounds": FIX_ROUNDS}), &stop, false),
             ("passing on base takes a fix round", true, json!({"rust": failed}),
-                tip(vec![base_check("rust", None, "SUCCESS")], false), json!({}), &fix, true),
+                tip(vec![base_check("rust", Some(7), "SUCCESS")], false), json!({}), &fix, true),
             ("absent on base takes a fix round", true, json!({"rust": failed}), tip(vec![], false), json!({}), &fix, true),
             ("a deleted base branch takes a fix round", true, json!({"rust": failed}), Value::Null, json!({}), &fix, true),
             ("a base read in part takes a fix round", true, json!({"rust": failed}),
-                tip(vec![base_check("rust", None, "FAILURE")], true), json!({}), &fix, true),
+                tip(vec![base_check("rust", Some(7), "FAILURE")], true), json!({}), &fix, true),
             ("another workflow's check on base takes a fix round", true, json!({"rust": failed}),
-                tip(vec![base_check("rust", Some(7), "FAILURE")], false), json!({}), &fix, true),
+                tip(vec![base_check("rust", Some(8), "FAILURE")], false), json!({}), &fix, true),
             ("a failure of its own too takes a fix round", true, json!({"rust": failed, "docs": failed}), red(),
                 json!({}), &fix, true),
             ("a check still pending reads no base", true,
@@ -1993,9 +2056,143 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
             ("a review asking for changes takes a fix round", true, json!({"rust": failed}), red(),
                 json!({"reviews": {"nodes": [review("CHANGES_REQUESTED", job(), &head, "VERDICT: CHANGES")]}}), &fix, false),
         ];
+    // Use numbered files like an Actions attempt archive. All three steps
+    // share a wall-clock second; neither neighboring error is evidence.
+    type JobFixture<'a> = (u64, &'a str, &'a str, Option<&'a str>);
+    let populate_attempt = |fake: &mut Fake, run: u64, jobs: &[JobFixture<'_>], case: &str| {
+        use std::io::{Cursor, Write};
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        let mut listed = Vec::new();
+        let same_second = "2026-10-12T00:00:10Z";
+        for &(id, name, step, error) in jobs {
+            let check_id = if case == "wrong check-run ID takes a fix round" {
+                id + 1
+            } else {
+                id
+            };
+            fake.page(
+                &format!("repos/{REPO}/actions/jobs/{id}"), None, None,
+                json!({"id": id, "name": name, "run_id": run, "run_attempt": 2,
+                    "check_run_url": format!("{API_ROOT}repos/{REPO}/check-runs/{check_id}"),
+                    "status": "completed", "conclusion": "failure", "steps": [
+                    {"name": "Tolerated", "number": 1, "conclusion": "success", "completed_at": same_second},
+                    {"name": step, "number": 2, "conclusion": "failure", "started_at": same_second, "completed_at": same_second},
+                    {"name": "Post cleanup", "number": 3, "conclusion": "success", "started_at": same_second}
+                ]}),
+            );
+            listed.push(json!({"id": id, "name": name}));
+            if let Some(error) = error {
+                for (n, contents) in [
+                    (
+                        "1_Tolerated",
+                        format!("2026-10-12T00:00:10.1Z ##[error]Tolerated error job-{id}\n"),
+                    ),
+                    (
+                        "2_Failed",
+                        format!(
+                            "\u{feff}2026-10-12T00:00:10.2Z {error}\n2026-10-12T00:00:10.3Z ##[error]Process completed with exit code 1.\n"
+                        ),
+                    ),
+                    (
+                        "3_Post cleanup",
+                        "2026-10-12T00:00:10.4Z ##[error]Shared cleanup output\n".to_owned(),
+                    ),
+                ] {
+                    archive
+                        .start_file(format!("{name}/{n}.txt"), options)
+                        .unwrap();
+                    archive.write_all(contents.as_bytes()).unwrap();
+                }
+            }
+        }
+        let path = format!("repos/{REPO}/actions/runs/{run}/attempts/2");
+        fake.page(
+            &format!("{path}/jobs?per_page=100"),
+            None,
+            None,
+            json!({"total_count": listed.len(), "jobs": listed}),
+        );
+        if jobs.iter().any(|(_, _, _, error)| error.is_some()) {
+            fake.downloads.insert(
+                format!("{API_ROOT}{path}/logs"),
+                archive.finish().unwrap().into_inner(),
+            );
+        }
+    };
+    let repo_name = REPO.split_once('/').unwrap().1;
+    let error =
+        format!("error: HTTP 401 at /home/runner/work/{repo_name}/{repo_name}/src/main.rs:12");
+    let different_location = error.replace(":12", ":13:2");
     for (name, enabled, contexts, base, change, line, read) in cases {
         for apply in [false, true] {
             let mut fake = github();
+            fake.base_check_error = name == "a failed base lookup takes a fix round";
+            if name == "no request room for evidence takes a fix round" {
+                fake.share_after_base_check = Some(PULL_SHARE_MARGIN);
+            }
+            let codes = error.replace("401", "402");
+            let generic = "##[error]Process completed with exit code 1.";
+            let compiler_case =
+                name == "same compiler headline with different details takes a fix round";
+            let base_error = match name {
+                "generic exits and cleanup output take a fix round" => generic,
+                "the same test panic waits" => {
+                    "thread 'a_test' panicked at src/lib.rs:12:5:\nassertion failed\ntest result: FAILED. 0 passed; 1 failed; finished in 0.05s"
+                }
+                "different tool errors before the same annotation take a fix round" => {
+                    "npm ERR! code E401\n##[error]Install failed"
+                }
+                "different output before the same recipe failure takes a fix round" => {
+                    "Diff in src/a.rs\nerror: Recipe `check` failed on line 7 with exit code 1"
+                }
+                "different exit status in diagnostic details takes a fix round" => {
+                    "error: migration failed\nmigration subprocess: exit status: 2"
+                }
+                _ if compiler_case => "error[E0308]: mismatched types\nexpected bool, found usize",
+                _ => &error,
+            };
+            let other = match name {
+                "the same error at another source location waits" => {
+                    Some(different_location.as_str())
+                }
+                "different HTTP error codes take a fix round" => Some(codes.as_str()),
+                "an unreadable job log takes a fix round"
+                | "an unreadable job log stops after the last round" => None,
+                "another first error takes a fix round" => Some("error: DNS failure"),
+                "different tool errors before the same annotation take a fix round" => {
+                    Some("npm ERR! code E404\n##[error]Install failed")
+                }
+                "different output before the same recipe failure takes a fix round" => Some(
+                    "FAILED tests/test_b.py::test_b\nerror: Recipe `check` failed on line 7 with exit code 1",
+                ),
+                "the same test panic waits" => Some(
+                    "thread 'a_test' panicked at src/lib.rs:12:5:\nassertion failed\ntest result: FAILED. 0 passed; 1 failed; finished in 0.12s",
+                ),
+                "different exit status in diagnostic details takes a fix round" => {
+                    Some("error: migration failed\nmigration subprocess: exit status: 3")
+                }
+                _ if compiler_case => {
+                    Some("error[E0308]: mismatched types\nexpected u8, found u16")
+                }
+                _ => Some(base_error),
+            };
+            let step = if name == "another failed step takes a fix round" {
+                "Build"
+            } else {
+                "Test"
+            };
+            populate_attempt(&mut fake, 1, &[(1, "rust", "Test", Some(base_error))], name);
+            populate_attempt(&mut fake, 2, &[(2, "rust", step, other)], name);
+            if name == "four matching matrix jobs wait with room" {
+                for side in 0..2 {
+                    let jobs: Vec<JobFixture<'_>> = matrix
+                        .iter()
+                        .map(|(n, id)| (id + side, n.as_str(), "Test", Some(error.as_str())))
+                        .collect();
+                    populate_attempt(&mut fake, side + 1, &jobs, name);
+                }
+            }
             let mut change = change.clone();
             if let Some(rounds) = change.as_object_mut().unwrap().remove("rounds") {
                 let marker = json!({"rounds": rounds, "sha": "e".repeat(40)});
@@ -2010,7 +2207,14 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
             if change.get("reviews").is_none() {
                 change["reviews"] = json!({"nodes": []});
             }
-            fake.pulls.insert(470, pull("pull-470", change));
+            let mut p = pull("pull-470", change);
+            if line == &matrix_wait {
+                p.pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
+                    .and_then(Value::as_array_mut)
+                    .unwrap()
+                    .extend(matrix_head.iter().cloned());
+            }
+            fake.pulls.insert(470, p);
             fake.base_ref = (!base.is_null()).then(|| base.clone());
             fake.answers.borrow_mut().insert(
                 format!("{API_ROOT}repos/{REPO}/labels"),
@@ -2031,6 +2235,7 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
                 now(),
             )
             .unwrap();
+            assert_eq!(outcome.errors, 0, "{name}: {:?}", outcome.lines);
             let got = outcome.lines.last().unwrap();
             assert!(
                 got.starts_with(line.as_str()),
@@ -2043,9 +2248,82 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
                 vec![]
             };
             assert_eq!(*reads, expected, "{name} (apply {apply})");
-            if apply && *line == waits {
+            let label = format!("POST {API_ROOT}repos/{REPO}/issues/470/labels");
+            assert_eq!(
+                fake.writes.borrow().iter().any(|(w, _)| *w == label),
+                apply && line == &stop,
+                "{name} (apply {apply})"
+            );
+            assert_eq!(
+                !dispatcher.writes.borrow().is_empty(),
+                apply && line == &fix,
+                "{name} (apply {apply})"
+            );
+            if matches!(
+                name,
+                "no request room for evidence takes a fix round"
+                    | "another app's job URL takes a fix round"
+            ) {
+                assert!(
+                    !fake
+                        .sent
+                        .borrow()
+                        .iter()
+                        .any(|(url, _)| url.contains("/actions/jobs/"))
+                );
+            }
+            let evidence_reads = fake.sent.borrow();
+            let downloads = evidence_reads
+                .iter()
+                .filter(|(url, _)| url.contains("/attempts/") && url.ends_with("/logs"))
+                .count();
+            if name == "wrong check-run ID takes a fix round" {
+                assert_eq!(downloads, 0);
+            } else if name == "four matching matrix jobs wait with room" {
+                assert_eq!(downloads, 2, "one archive per attempt");
+            }
+            if apply && (line == &waits || line == &matrix_wait) {
                 assert_eq!(written(&fake.writes), Vec::<String>::new(), "{name}");
                 assert_eq!(written(&dispatcher.writes), Vec::<String>::new(), "{name}");
+            }
+            drop(evidence_reads);
+            drop(reads);
+            if !apply && line == &matrix_wait {
+                let recorder = crate::pass::Recorder::new(&fake);
+                let recorded = run_capped(
+                    &recorder,
+                    &recorder,
+                    &cfg,
+                    State::default(),
+                    (&[], &follow),
+                    None,
+                    None,
+                    now(),
+                )
+                .unwrap();
+                let replay = crate::pass::Replay::from_json(
+                    &serde_json::from_str(&recorder.fixture(now()).unwrap()).unwrap(),
+                )
+                .unwrap();
+                let replayed = run_capped(
+                    &replay,
+                    &replay,
+                    &cfg,
+                    State::default(),
+                    (&[], &follow),
+                    None,
+                    None,
+                    replay.now,
+                )
+                .unwrap();
+                assert_eq!(replayed.lines, recorded.lines);
+                assert!(
+                    replayed
+                        .lines
+                        .last()
+                        .unwrap()
+                        .starts_with(matrix_wait.as_str())
+                );
             }
         }
     }
@@ -2054,9 +2332,17 @@ fn a_check_failing_on_base_too_takes_no_round_or_stop() {
     for check_reruns in [true, false] {
         let mut fake = failed_check_github();
         let p = fake.pulls.get_mut(&470).unwrap();
-        p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0]["checkSuite"] =
-            json!({"app": {"databaseId": 15368}});
-        fake.base_ref = Some(tip(vec![base_check("ci", None, "FAILURE")], false));
+        let check =
+            &mut p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0];
+        check["checkSuite"] = suite(7);
+        if !check_reruns {
+            check["databaseId"] = 2.into();
+            check["detailsUrl"] = url(2).into();
+        }
+        fake.base_ref = Some(tip(vec![base_check("ci", Some(7), "FAILURE")], false));
+        for id in [1, 2] {
+            populate_attempt(&mut fake, id, &[(id, "ci", "Test", Some(&error))], "");
+        }
         let mut cfg = config();
         cfg.policy.base_failures = true;
         cfg.policy.check_reruns = check_reruns;

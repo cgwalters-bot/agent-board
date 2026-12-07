@@ -12212,11 +12212,15 @@ impl<C: Rest> Rest for Recorder<'_, C> {
         bail!("a recorded pass is a preview, and does not {method} {url}")
     }
 
-    /// Kept as text, as the pass downloads only job logs.
+    /// Keep text readable and preserve binary downloads byte for byte.
     fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
         let bytes = self.inner.download(url, limit)?;
-        let text = String::from_utf8_lossy(&bytes);
-        self.keep(download_key(url), json!({"text": text}));
+        let answer = match std::str::from_utf8(&bytes) {
+            Ok(text) => json!({"text": text}),
+            Err(_) => json!({"base64": STANDARD.encode(&bytes)}),
+        };
+        self.keep(download_key(url), answer);
         Ok(bytes)
     }
 }
@@ -12416,7 +12420,25 @@ impl Rest for Replay {
     }
 
     fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
         let answer = self.answer(&download_key(url))?;
+        if let Some(encoded) = answer.get("base64") {
+            let encoded = encoded
+                .as_str()
+                .context("recorded download base64 string")?;
+            ensure!(
+                encoded.len() as u64 <= limit.div_ceil(3).saturating_mul(4),
+                "GET {url}: body over {limit} bytes"
+            );
+            let bytes = STANDARD
+                .decode(encoded)
+                .context("decode recorded download")?;
+            ensure!(
+                bytes.len() as u64 <= limit,
+                "GET {url}: body over {limit} bytes"
+            );
+            return Ok(bytes);
+        }
         let text = answer["text"].as_str().context("recorded download text")?;
         ensure!(
             text.len() as u64 <= limit,

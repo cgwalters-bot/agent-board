@@ -258,6 +258,8 @@ impl Reader<'_> {
     }
 }
 
+pub(crate) const PROCESS_EXIT_SUMMARY: &str = "process completed with exit code";
+
 /// First error, not a trailing process exit annotation. Preserve digits/SHAs:
 /// different error codes and test names must not acquire the same identity.
 fn first_error(log: &str) -> Option<(String, String)> {
@@ -278,7 +280,7 @@ fn first_error(log: &str) -> Option<(String, String)> {
             || lower.starts_with("error:")
             || lower.starts_with("error[")
             || lower.contains(" panicked at "))
-            && !lower.contains("process completed with exit code")
+            && !lower.contains(PROCESS_EXIT_SUMMARY)
         {
             return Some((test, line.split_whitespace().collect::<Vec<_>>().join(" ")));
         }

@@ -466,7 +466,8 @@ pub struct PollPolicy {
     /// The pass's `pr.baseFailures` (agent-board#1312): where every failed
     /// check of a head that would take a fix round or stop for them alone
     /// also fails, as the same app's and workflow's check, at the tip of its
-    /// base branch, the head waits instead ([`base_failures`]). Off by default.
+    /// base branch, at a step of the same name with matching error-bearing
+    /// output in its step log, the head waits instead ([`base_failures`]). Off by default.
     pub base_failures: bool,
     /// The caller's dispatch workflow, including during previews.
     pub fix_caller_workflow: Option<String>,
