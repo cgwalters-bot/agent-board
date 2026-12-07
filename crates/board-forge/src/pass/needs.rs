@@ -34,9 +34,17 @@ const LABEL_LIMIT: usize = 50;
 /// its write, and a comment read's pages.
 pub(super) const NEEDS_READS: usize = WRITE_RESERVE + HOLDS_READS + plan::PLAN_COMMENT_PAGES;
 /// Who wrote and last edited the comment of a REST `node_id`.
-pub(super) const EDITS_QUERY: &str = r#"query($id: ID!) {
+pub(crate) const EDITS_QUERY: &str = r#"query($id: ID!) {
   node(id: $id) { ... on IssueComment { author { login } lastEditedAt editor { login } } }
 }"#;
+
+/// Whether [`EDITS_QUERY`]'s `node` is `bot`'s comment as it last edited
+/// it: an edit by an account GitHub cannot name counts as another's.
+pub(crate) fn bot_last_edited(node: &Value, bot: &str) -> bool {
+    let login = |field: &str| node[field]["login"].as_str();
+    let edited = !node["lastEditedAt"].is_null() || login("editor").is_some();
+    is(login("author"), &[bot]) && (!edited || is(login("editor"), &[bot]))
+}
 /// What each digest group asks, and the text field its entry recommends by.
 const DIGEST_ASKS: &[(&str, &str, &str, RefKind)] = &[
     (
@@ -631,15 +639,10 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             )),
         };
         let why = match read {
-            Ok(data) => {
-                let (node, bot) = (&data["node"], [self.config.bot.as_str()]);
-                let login = |field: &str| node[field]["login"].as_str();
-                let edited = !node["lastEditedAt"].is_null() || login("editor").is_some();
-                match is(login("author"), &bot) && (!edited || is(login("editor"), &bot)) {
-                    true => return true,
-                    false => "it is not the bot's as last edited".to_owned(),
-                }
-            }
+            Ok(data) => match bot_last_edited(&data["node"], &self.config.bot) {
+                true => return true,
+                false => "it is not the bot's as last edited".to_owned(),
+            },
             Err(error) => format!("{error:#}"),
         };
         self.line(format!(

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod diagnostics;
 mod signatures;
+pub(crate) use signatures::verified_holds;
 
 /// Each check, in report order, with what to do when it fails.
 pub const CHECKS: &[(&str, &str)] = &[

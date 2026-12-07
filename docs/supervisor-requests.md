@@ -355,7 +355,9 @@ for that open bug is refused even after a failed/ambiguous dispatch or completed
 run; an operator must investigate before removing a reservation. Executors must
 remain serialized. Pools come from the current kind/tier eligibility, not a
 default provider. The executor's dispatches never wait on the pass's
-[`openPrCap`](pass/pr-backpressure.md#repository-pr-backpressure). It files pass-code bugs
+[`openPrCap`](pass/pr-backpressure.md#repository-pr-backpressure), and
+[the pass's rules](#dispatches-by-the-passs-rules-opt-in) hold them only to
+their pools. It files pass-code bugs
 labelled `harness-repair`, creating the label if it is missing, so that an
 implementation the pass starts from such a bug's plan goes past that cap too.
 If the label cannot be set up, the bug is filed without it.
@@ -563,6 +565,56 @@ ten requests and 32 KiB total. Every line has `"type":"supervisor_action"`.
 Unknown actions, unknown fields and incomplete evidence refuse the whole batch
 before any write, including its reservation in the log. No request can select an
 API endpoint, configuration file, credential, assignee or arbitrary label.
+
+### Dispatches by the pass's rules (opt-in)
+
+Without this option, a dispatch the agent asks for runs on any pool of the
+pools file that its kind admits. That includes a pass [`mix`](pass/configuration.md)
+variant such as `fable`, and its target may be an item the pass is holding.
+On 2026-11-21 and 22, 11 of 14 `fable` runs came from the executor, among them
+routine triage and an implement the pass held at its open PR cap
+(agent-board#1170). With `agent.dispatchPassRules` true, the executor applies
+the pass's rules to each dispatch after its preflight. Before any write, it
+reads the pass config `agent.passConfig` names, and the pass bot's comments
+on that config's `holds` and `usage` issues. A dispatch is dropped, its log
+line naming why, as the daily cap drops one past it:
+
+- `held: KIND` where the pass's published holds hold its item
+  (`open-pr-cap`, `overlap`, `in-flight`, `dispatched`, `pr-open`) or the
+  whole pass (`wip`, `pools`, `budget`).
+- `Pool is a pass mix variant` where it asks for one of the pass config's
+  `mix` pools. Only the pass's draw picks those.
+- `held: pace` where its pool is one the pass config paces and the usage
+  snapshot gives it no room.
+- `held: the pass's config, holds or usage could not be verified` for every
+  dispatch of the batch where the config does not read, or the holds snapshot
+  is missing, truncated, stale by more than a day or from the future, or the
+  config sets `usage` and its snapshot is missing or unreadable, or a comment
+  used (the holds header, each part it assembles, the usage snapshot) is not
+  the pass bot's as the bot last edited it. Anyone who may edit those comments
+  could otherwise veto or steer dispatches; the pass checks the comments it
+  carries over the same way. Only a fixed stage name goes to
+  stderr, which is as public as the log.
+
+These are fixed codes: the holds and usage issues may be private and the log
+public, so the log quotes neither a hold's reason nor the usage snapshot.
+
+A [pass recovery](#opt-in-pass-failure-recovery), an implement with reason
+`recurring-pass-failure` in `passFailureRepository`, repairs the pass that
+publishes this state. Only the mix variant refusal applies to it, and it keeps
+its pool. The reason alone, on another kind or repository, exempts nothing.
+
+An admitted dispatch then takes the pass's mix draw, from its issue's labels
+and the Priority the holds publish for it. An item the pass has not held has
+no published Priority, so it never draws on `P0`. Its log line names the pool and
+why: `(research, fable (mix), no-plan)` or `(research, claude (requested),
+no-plan)`. A variant missing from the pools file, or outside the kind's
+`kindPools` pool or tier, keeps the requested pool.
+Other writes in the batch are unaffected. The option takes no lease and adds
+no write. The executor does not count open pull requests itself, so an item
+the pass has not considered since it reached the cap is not held. Off, the
+default, nothing here is read and the log lines are unchanged. The option
+needs `agent.passConfig`.
 
 ## Configuration
 
@@ -781,7 +833,8 @@ while it is left out, so a dropped or misspelled key is seen:
   (the pools file's pool the agent's run uses) and `agent.cooldownHours` (how
   long after an agent run a failing check may start another, a positive number) are
   required. The cooldown applies outside the daily pass. `kinds`, `maxDispatchesPerPass`, `maxDispatchesPerDay`,
-  `dailyCaps`, `tracker`, `state`, `project`, `passConfig` and `releaseList` are described below;
+  `dailyCaps`, `tracker`, `state`, `project`, `passConfig` and `releaseList` are described below,
+  `dispatchPassRules` under [the pass's rules](#dispatches-by-the-passs-rules-opt-in);
   `profile` and `skipUnchangedFailures` under [workflow steps](#workflow-steps).
   The health pass reads `passConfig` too: the `held` check leaves out a draft
   pull request whose base repository is in its `pr.noMerge`, the operator's

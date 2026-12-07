@@ -51,6 +51,8 @@ fn accepts_only_a_triage_or_research_dispatch_inside_the_policy() {
             kind: "research".into(),
             pool: "large".into(),
             reason: "no-plan".into(),
+            labels: vec![],
+            chosen: None,
         }]
     );
     // A kind with a configured pool runs only there.
@@ -351,6 +353,15 @@ impl Api for Fake {
         // search of each covered repository.
         if query.contains("viewer{") {
             return Ok(json!({"viewer": {"login": "worker"}}));
+        }
+        // Who wrote and last edited a comment: the bot, unedited, unless a
+        // test sets it.
+        if query == crate::pass::needs::EDITS_QUERY {
+            let key = format!("edits {}", variables["id"].as_str().unwrap());
+            let node = (self.objects.get(&key).cloned()).unwrap_or(
+                json!({"author": {"login": "worker"}, "lastEditedAt": null, "editor": null}),
+            );
+            return Ok(json!({"node": node}));
         }
         // The Priority options, P0 to P3 unless a test sets them.
         if query.contains("field(name:") {
@@ -770,6 +781,467 @@ fn stops_at_the_first_failed_dispatch() {
     assert!(outcome.lines[1].ends_with(": not attempted"));
     assert_eq!(fake.writes().len(), 2, "the record and one dispatch");
 }
+
+/// `agent.dispatchPassRules` (agent-board#1170): a dispatch the pass's
+/// published holds hold is dropped, naming the hold, and the rest take their
+/// pools by the pass's rules: never a mix variant asked for, a paced pool
+/// only with room, and the mix's draw only for its `when` set.
+#[test]
+fn the_pass_rules_hold_dispatches_and_pick_their_pools() {
+    use crate::pass::holds::{HOLDS_MARKER, HOLDS_SCHEMA, split};
+    let path = std::env::temp_dir().join(format!("supervise-rules-{}.json", std::process::id()));
+    // A share of one always draws the variant, so the draw is not random.
+    std::fs::write(
+        &path,
+        json!({"operator": "owner", "bot": "worker", "dispatchRepo": "example/control",
+            "dispatchWorkflow": "dispatch.yml", "usage": {"repository": "example/ops", "issue": 1},
+            "holds": {"repository": "example/ops", "issue": 1},
+            "pools": {"claude": {"target": 1.0}},
+            "mix": {"fable": {"share": 1.0, "when": ["P0", "review:deep"]}}})
+        .to_string(),
+    )
+    .unwrap();
+    let pools = json!({"large": {}, "small": {}, "claude": {}, "fable": {}});
+    let hold = |item: Value, kind: &str, priority: Value| json!({"item": item, "kind": kind, "reason": "r", "priority": priority});
+    let on = |kind: &str| hold(json!("Example/Project#3"), kind, Value::Null);
+    let claude = |hold: bool| {
+        json!({"observed_at": "2026-10-16T11:59:00Z", "hold": hold, "used_percent": 0,
+            "window_minutes": 10080, "resets_at": "2026-10-17T12:00:00Z"})
+    };
+    let usage = |claude: Value| {
+        json!({"user": {"login": "worker"}, "node_id": "IC_usage", "body": format!("<!-- bot-usage v1 -->\n```json\n{}\n```",
+            json!({"schema": "bot-usage/v1", "updated_at": "2026-10-16T11:59:00Z", "pools": {"claude": claude}}))})
+    };
+    let body = |at: &str, truncated: u64, holds: Vec<Value>| {
+        let snap =
+            json!({"schema": HOLDS_SCHEMA, "at": at, "truncated": truncated, "holds": holds});
+        format!("{HOLDS_MARKER}\nHolds.\n\n```json\n{snap}\n```\n")
+    };
+    let snapshot = |at: &str, truncated: u64, holds: Vec<Value>| {
+        json!({"user": {"login": "worker"}, "updated_at": at, "node_id": "IC_holds",
+            "body": body(at, truncated, holds)})
+    };
+    let fresh = |holds: Vec<Value>| snapshot("2026-10-16T11:50:00Z", 0, holds);
+    // The fresh snapshot compressed across a header and its parts.
+    let parted = |holds: Vec<Value>| {
+        let at = "2026-10-16T11:50:00Z";
+        let comments = split(&body(at, 0, holds), at, 100).unwrap();
+        assert!(comments.len() > 1, "{comments:?}");
+        let comments = comments.into_iter().enumerate().map(|(n, body)| {
+            json!({"user": {"login": "worker"}, "updated_at": at,
+                "node_id": format!("IC_part{n}"), "body": body})
+        });
+        comments.collect::<Vec<_>>()
+    };
+    // A comment as another account last edited it.
+    let foreign = |mut comment: Value| {
+        comment["edit"] = json!({"author": {"login": "worker"}, "lastEditedAt": NOW, "editor": {"login": "visitor"}});
+        comment
+    };
+    let unverified = "held: the pass's config, holds or usage could not be verified";
+    // Each case: the request, the issue's labels, the usage issue's
+    // comments, whether the option is on, and the dispatched pool and log
+    // line, or the reason it was dropped.
+    let cases: Vec<RulesCase> = vec![
+        (
+            "requested",
+            json!({}),
+            json!([]),
+            vec![fresh(vec![]), usage(claude(false))],
+            true,
+            Ok("claude (requested)"),
+        ),
+        (
+            "mix for review:deep",
+            json!({}),
+            json!([{"name": "review:deep"}]),
+            vec![fresh(vec![]), usage(claude(false))],
+            true,
+            Ok("fable (mix)"),
+        ),
+        (
+            "mix for a held item's P0",
+            json!({}),
+            json!([]),
+            vec![
+                fresh(vec![hold(
+                    json!("example/project#3"),
+                    "needs-design",
+                    json!("P0"),
+                )]),
+                usage(claude(false)),
+            ],
+            true,
+            Ok("fable (mix)"),
+        ),
+        (
+            "no mix without its parent's room",
+            json!({"pool": "large"}),
+            json!([{"name": "review:deep"}]),
+            vec![fresh(vec![]), usage(claude(true))],
+            true,
+            Ok("large (requested)"),
+        ),
+        (
+            "a requested variant",
+            json!({"pool": "fable"}),
+            json!([]),
+            vec![fresh(vec![]), usage(claude(false))],
+            true,
+            Err("Pool is a pass mix variant"),
+        ),
+        (
+            "a paced pool without room",
+            json!({}),
+            json!([]),
+            vec![fresh(vec![]), usage(claude(true))],
+            true,
+            Err("held: pace"),
+        ),
+        (
+            "no usage snapshot",
+            json!({"pool": "large"}),
+            json!([]),
+            vec![fresh(vec![])],
+            true,
+            Err(unverified),
+        ),
+        (
+            "a usage snapshot another edited",
+            json!({}),
+            json!([]),
+            vec![fresh(vec![]), foreign(usage(claude(false)))],
+            true,
+            Err(unverified),
+        ),
+        (
+            "a holds snapshot another edited",
+            json!({}),
+            json!([]),
+            vec![foreign(fresh(vec![])), usage(claude(false))],
+            true,
+            Err(unverified),
+        ),
+        (
+            "a snapshot across parts",
+            json!({}),
+            json!([]),
+            [parted(vec![on("open-pr-cap")]), vec![usage(claude(false))]].concat(),
+            true,
+            Err("held: open-pr-cap"),
+        ),
+        (
+            "a part another edited",
+            json!({}),
+            json!([]),
+            {
+                let mut comments = parted(vec![]);
+                comments[1] = foreign(comments[1].clone());
+                [comments, vec![usage(claude(false))]].concat()
+            },
+            true,
+            Err(unverified),
+        ),
+        (
+            "open-pr-cap",
+            json!({}),
+            json!([]),
+            vec![fresh(vec![on("open-pr-cap")]), usage(claude(false))],
+            true,
+            Err("held: open-pr-cap"),
+        ),
+        (
+            "overlap",
+            json!({}),
+            json!([]),
+            vec![fresh(vec![on("overlap")]), usage(claude(false))],
+            true,
+            Err("held: overlap"),
+        ),
+        (
+            "in-flight",
+            json!({}),
+            json!([]),
+            vec![fresh(vec![on("in-flight")]), usage(claude(false))],
+            true,
+            Err("held: in-flight"),
+        ),
+        (
+            "dispatched",
+            json!({}),
+            json!([]),
+            vec![fresh(vec![on("dispatched")]), usage(claude(false))],
+            true,
+            Err("held: dispatched"),
+        ),
+        (
+            "pr-open",
+            json!({}),
+            json!([]),
+            vec![fresh(vec![on("pr-open")]), usage(claude(false))],
+            true,
+            Err("held: pr-open"),
+        ),
+        (
+            "another item's hold",
+            json!({}),
+            json!([]),
+            vec![
+                fresh(vec![hold(
+                    json!("example/project#4"),
+                    "open-pr-cap",
+                    Value::Null,
+                )]),
+                usage(claude(false)),
+            ],
+            true,
+            Ok("claude (requested)"),
+        ),
+        (
+            "wip",
+            json!({}),
+            json!([]),
+            vec![
+                fresh(vec![hold(Value::Null, "wip", Value::Null)]),
+                usage(claude(false)),
+            ],
+            true,
+            Err("held: wip"),
+        ),
+        (
+            "pools",
+            json!({}),
+            json!([]),
+            vec![
+                fresh(vec![hold(Value::Null, "pools", Value::Null)]),
+                usage(claude(false)),
+            ],
+            true,
+            Err("held: pools"),
+        ),
+        (
+            "budget",
+            json!({}),
+            json!([]),
+            vec![
+                fresh(vec![hold(Value::Null, "budget", Value::Null)]),
+                usage(claude(false)),
+            ],
+            true,
+            Err("held: budget"),
+        ),
+        // The pass-repair reason alone is no pass recovery: those are
+        // implements in passFailureRepository (judgment_tests).
+        (
+            "the pass-repair reason on open-pr-cap",
+            json!({"reason": "recurring-pass-failure"}),
+            json!([]),
+            vec![fresh(vec![on("open-pr-cap")]), usage(claude(false))],
+            true,
+            Err("held: open-pr-cap"),
+        ),
+        (
+            "the pass-repair reason without the pass's state",
+            json!({"reason": "recurring-pass-failure"}),
+            json!([]),
+            vec![],
+            true,
+            Err(unverified),
+        ),
+        (
+            "the pass-repair reason on a variant",
+            json!({"reason": "recurring-pass-failure", "pool": "fable"}),
+            json!([]),
+            vec![],
+            true,
+            Err("Pool is a pass mix variant"),
+        ),
+        (
+            "no snapshot",
+            json!({}),
+            json!([]),
+            vec![usage(claude(false))],
+            true,
+            Err(unverified),
+        ),
+        (
+            "a stale snapshot",
+            json!({}),
+            json!([]),
+            vec![
+                snapshot("2026-10-15T11:00:00Z", 0, vec![]),
+                usage(claude(false)),
+            ],
+            true,
+            Err(unverified),
+        ),
+        (
+            "a snapshot from the future",
+            json!({}),
+            json!([]),
+            vec![
+                snapshot("2026-10-16T12:30:00Z", 0, vec![]),
+                usage(claude(false)),
+            ],
+            true,
+            Err(unverified),
+        ),
+        (
+            "a truncated snapshot",
+            json!({}),
+            json!([]),
+            vec![
+                snapshot("2026-10-16T11:50:00Z", 1, vec![]),
+                usage(claude(false)),
+            ],
+            true,
+            Err(unverified),
+        ),
+        // Off, nothing is read and the variant runs as asked.
+        (
+            "off",
+            json!({"pool": "fable"}),
+            json!([]),
+            vec![fresh(vec![on("open-pr-cap")])],
+            false,
+            Ok("fable"),
+        ),
+    ];
+    let execute_with_kind_pool = |kind_pool: Option<&str>,
+                                  on: bool,
+                                  pools: &Value,
+                                  requests: &[Value],
+                                  labels: Value,
+                                  comments: &[Value]| {
+        let mut s = settings();
+        if let Some(pool) = kind_pool {
+            s.kind_pools.insert("research".into(), pool.into());
+        }
+        let agent = s.agent.as_mut().unwrap();
+        agent.pass_config = Some(path.to_str().unwrap().to_owned());
+        agent.dispatch_pass_rules = on;
+        let p = Policy::new(&s, pools).unwrap().unwrap();
+        let mut fake = Fake::new(&block(requests));
+        fake.issue(3, json!({"rest": {"labels": labels}}));
+        fake.objects.insert(
+            "/repos/example/ops/issues/1/comments?per_page=100&page=1".into(),
+            json!(comments),
+        );
+        for comment in comments.iter().filter(|c| c.get("edit").is_some()) {
+            let key = format!("edits {}", comment["node_id"].as_str().unwrap());
+            fake.objects.insert(key, comment["edit"].clone());
+        }
+        let outcome = execute(&fake, &p, &ctx(RESULT_URL));
+        let dispatches: Vec<Value> = (fake.writes().into_iter())
+            .filter(|(_, path, _)| path.ends_with("/dispatches"))
+            .map(|(_, _, body)| body["inputs"]["pool"].clone())
+            .collect();
+        (outcome, dispatches)
+    };
+    let execute_with = |on, pools: &Value, requests: &[Value], labels, comments: &[Value]| {
+        execute_with_kind_pool(None, on, pools, requests, labels, comments)
+    };
+    for (name, overrides, labels, comments, on, expected) in cases {
+        let mut asked = request(json!({"pool": "claude"}));
+        for (k, v) in overrides.as_object().unwrap() {
+            asked[k] = v.clone();
+        }
+        let (outcome, dispatches) = execute_with(on, &pools, &[asked], labels, &comments);
+        assert!(outcome.ok, "{name}: {outcome:?}");
+        let reason = overrides["reason"].as_str().unwrap_or("no-plan");
+        match expected {
+            Ok(pool) => {
+                let name_only = pool.split(' ').next().unwrap();
+                assert_eq!(dispatches, [json!(name_only)], "{name}");
+                assert_eq!(
+                    outcome.lines,
+                    [format!(
+                        "- `dispatch` example/project #3 (research, {pool}, {reason}): done, https://github.com/example/project/issues/3"
+                    )],
+                    "{name}"
+                );
+            }
+            Err(why) => {
+                assert_eq!(dispatches, Vec::<Value>::new(), "{name}");
+                let pool = overrides["pool"].as_str().unwrap_or("claude");
+                assert_eq!(
+                    outcome.lines,
+                    [format!(
+                        "- dropped `dispatch` example/project #3 (research, {pool}, {reason}): {why}"
+                    )],
+                    "{name}"
+                );
+            }
+        }
+    }
+    // Per request: one held dispatch is dropped while another goes ahead.
+    // A drawn variant the pools file lacks leaves the requested pool.
+    let (outcome, dispatches) = execute_with(
+        true,
+        &json!({"large": {}, "small": {}, "claude": {}}),
+        &[
+            request(json!({"pool": "claude"})),
+            request(json!({"pool": "claude", "item": 4})),
+        ],
+        json!([{"name": "review:deep"}]),
+        &[
+            fresh(vec![hold(
+                json!("example/project#4"),
+                "overlap",
+                Value::Null,
+            )]),
+            usage(claude(false)),
+        ],
+    );
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(dispatches, [json!("claude")]);
+    assert_eq!(
+        outcome.lines,
+        [
+            "- `dispatch` example/project #3 (research, claude (requested), no-plan): done, https://github.com/example/project/issues/3",
+            "- dropped `dispatch` example/project #4 (research, claude, no-plan): held: overlap",
+        ]
+    );
+    // The draw keeps to the kind's `kindPools`, as validation does: a fixed
+    // pool, or its tier's automatic pools.
+    let tiered = |fable: Value| json!({"large": {"tier": 2}, "small": {"tier": 2}, "claude": {"tier": 1}, "fable": fable});
+    for (kind_pool, pools, expected) in [
+        (
+            "claude",
+            json!({"large": {}, "small": {}, "claude": {}, "fable": {}}),
+            "claude",
+        ),
+        ("tier-1", tiered(json!({"tier": 1})), "fable"),
+        (
+            "tier-1",
+            tiered(json!({"tier": 1, "auto": false})),
+            "claude",
+        ),
+        ("tier-1", tiered(json!({"tier": 2})), "claude"),
+    ] {
+        let (outcome, dispatches) = execute_with_kind_pool(
+            Some(kind_pool),
+            true,
+            &pools,
+            &[request(json!({"pool": "claude"}))],
+            json!([{"name": "review:deep"}]),
+            &[fresh(vec![]), usage(claude(false))],
+        );
+        assert!(outcome.ok, "{kind_pool} {pools}: {outcome:?}");
+        assert_eq!(dispatches, [json!(expected)], "{kind_pool} {pools}");
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// A case of [`the_pass_rules_hold_dispatches_and_pick_their_pools`].
+type RulesCase = (
+    &'static str,
+    Value,
+    Value,
+    Vec<Value>,
+    bool,
+    Result<&'static str, &'static str>,
+);
 
 #[test]
 fn a_comment_without_a_block_asks_for_nothing() {

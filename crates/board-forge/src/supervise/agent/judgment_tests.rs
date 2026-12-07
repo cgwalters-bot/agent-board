@@ -2053,6 +2053,42 @@ fn pass_recovery_is_opt_in_reserves_once_and_never_trusts_issue_prose() {
             );
         }
     }
+    // With the pass's rules, a recovery does not wait on the failing pass's
+    // published state, here none at all, and keeps its pool.
+    let path = std::env::temp_dir().join(format!("supervise-recovery-{}.json", std::process::id()));
+    std::fs::write(
+        &path,
+        json!({"operator": "owner", "bot": "worker", "dispatchRepo": "example/control",
+            "dispatchWorkflow": "dispatch.yml", "holds": {"repository": "example/ops", "issue": 1},
+            "pools": {"claude": {}}, "usage": {"repository": "example/ops", "issue": 1},
+            "mix": {"fable": {"share": 1.0, "when": ["P0"]}}})
+        .to_string(),
+    )
+    .unwrap();
+    let agent = s.agent.as_mut().unwrap();
+    agent.pass_config = Some(path.to_str().unwrap().to_owned());
+    agent.dispatch_pass_rules = true;
+    let r =
+        request(json!({"kind":"implement", "reason":"recurring-pass-failure", "pool": "small"}));
+    let mut fake = Fake::new(&block(std::slice::from_ref(&r)));
+    fake.issue(
+        3,
+        json!({"rest":{"user":{"login":"worker"}, "body":
+        format!("<!-- agent-board-failure-signature: {} -->", "a".repeat(64))}}),
+    );
+    for page in [
+        "/repos/example/project/issues/3/comments?per_page=100&page=1",
+        "/repos/example/ops/issues/1/comments?per_page=100&page=1",
+    ] {
+        fake.objects.insert(page.into(), json!([]));
+    }
+    let out = run(&fake, &s, RESULT_URL, 1);
+    assert!(out.ok, "{out:?}");
+    assert!(
+        out.lines[0].contains("(implement, small (requested), recurring-pass-failure): done"),
+        "{out:?}"
+    );
+    std::fs::remove_file(&path).unwrap();
 }
 
 fn release_events(fake: &mut Fake, n: u64) {

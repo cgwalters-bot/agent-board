@@ -11,6 +11,12 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With the supervisor's `agent.dispatchPassRules`, the executor drops a
+  dispatch the pass's published holds hold (`held: KIND`), one asking
+  for a pass `mix` variant, or one whose paced pool has no room. It gives the
+  others the pass's mix draw and logs each pool with why it was chosen
+  (agent-board#1170).
+
 - With `pr.stopLapses` and `assignHolds`, a pass stop whose review request
   still holds a pull request after its head moved lapses: the pass removes its
   own request, unless someone else renewed it or the operator commented or
