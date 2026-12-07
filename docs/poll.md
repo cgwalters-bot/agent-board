@@ -247,13 +247,15 @@ it is off by default, needs `reviewWorkflow` and is refused with `reviewPools`,
 whose review runs from the default branch and are not among the head's checks.
 
 It applies to the bot's pull request from its fork that would wait for its
-review but for failed checks, with no round of its own at that head. Every
-failed check must be attributed to the review workflow's run by the head's
-rollup: the check's suite must name the exact newest `pull_request_target` run
-of the configured workflow file for this head, matching its repository and
-run ID as well as its workflow ID and event. Missing run IDs, failures from
-older runs, and failures split across runs keep the usual decision. A check's
-name, link or title is never evidence. A name another
+review but for failed checks, with no round of its own at that head. Attribution
+considers only current checks, after the usual supersession rules have dropped
+older entries. Every remaining failed check must be attributed to the review
+workflow's run by the head's rollup: the check's suite must name the exact newest
+`pull_request_target` run of the configured workflow file for this head, matching
+its repository and run ID as well as its workflow ID and event. Missing run IDs,
+repository mismatches, current failures from older runs, and current failures
+split across runs keep the usual decision. A check's name, link or title is never
+evidence of attribution. A name another current
 check also failed under, a status context, a merge-group entry or a check
 pending past `redChecks`, an operator approval, a conflict, any branch CI
 failure, and any check still pending keep the usual fix or stop decision, so a

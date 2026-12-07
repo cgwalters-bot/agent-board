@@ -2919,6 +2919,92 @@ fn a_fix_run_carries_the_review_and_its_marker_the_run() {
 }
 
 #[test]
+fn a_fix_without_a_recorded_run_is_not_dispatched_again_after_timeout() {
+    for (status, body, errors) in [(500, json!({"message": "boom"}), 1), (204, Value::Null, 0)] {
+        let failing = pull(
+            "pull-470",
+            json!({"contexts": {"review": {"state": "FAILURE"}}}),
+        );
+        let mut first = github();
+        first.pulls.insert(470, failing.clone());
+        // After the ambiguous 500, leave only the starting marker: the
+        // attempt to put the PR on hold fails before any stop is written.
+        first.answers.borrow_mut().insert(
+            format!("{API_ROOT}repos/{REPO}/labels"),
+            vec![(403, json!({"message": "cannot create label"}))],
+        );
+        let dispatcher = Fake::default();
+        dispatcher
+            .answers
+            .borrow_mut()
+            .insert(DISPATCHES.into(), vec![(status, body)]);
+        let outcome = applied(&first, &dispatcher);
+        assert_eq!(outcome.errors, errors, "{status}: {:?}", outcome.lines);
+        assert_eq!(dispatcher.writes.borrow().len(), 1, "{status}");
+
+        let writes = first.writes.borrow();
+        let mut expected = vec![
+            format!("POST {API_ROOT}repos/{REPO}/issues/470/comments"),
+            format!("PATCH {API_ROOT}repos/{REPO}/issues/comments/99"),
+        ];
+        if status == 500 {
+            expected.push(format!("POST {API_ROOT}repos/{REPO}/labels"));
+        }
+        assert_eq!(
+            writes.iter().map(|(path, _)| path).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>(),
+            "{status}"
+        );
+        let patch = &writes[1].1;
+        let comments = [json!({"id": 99, "user": {"login": BOT}, "body": patch["body"]})];
+        let marker = find_marker(&comments, BOT);
+        assert_eq!(
+            (
+                marker.rounds,
+                marker.sha.as_deref(),
+                marker.run,
+                marker.stopped
+            ),
+            (1, Some(HEAD), None, false),
+            "{status}"
+        );
+
+        // A fresh pass sees the same head and only the persisted comment.
+        // There is budget for another round, but timeout must stop instead.
+        let mut second = github();
+        second.pulls.insert(470, failing);
+        second.page(
+            &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+            None,
+            None,
+            json!(comments),
+        );
+        let outcome = run(
+            &second,
+            &second,
+            &config(),
+            State::default(),
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            now() + time::Duration::seconds(FIX_RUN_TIMEOUT_SECONDS + 1),
+        )
+        .unwrap();
+        assert_eq!(outcome.errors, 0, "{status}: {:?}", outcome.lines);
+        let line = outcome.lines.last().unwrap();
+        assert!(
+            line.contains("needs-human: the run of fix round 1"),
+            "{status}: {line}"
+        );
+        assert!(
+            line.ends_with("-> labelled needs-human"),
+            "{status}: {line}"
+        );
+        assert_eq!(dispatcher.writes.borrow().len(), 1, "{status}: {line}");
+    }
+}
+
+#[test]
 fn late_run_result_cannot_roll_back_a_newer_round() {
     let comments = format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100");
     let failing = pull(
