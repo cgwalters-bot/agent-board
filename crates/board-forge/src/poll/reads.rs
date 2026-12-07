@@ -649,6 +649,88 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         )
     }
 
+    /// The stop for a counted round ([`next_round`]) whose run succeeded and
+    /// left the head unchanged, and whose checked hand-back says why
+    /// ([`PollPolicy::run_reports`]), with that reason; `None` keeps the
+    /// round. The report is the exact recorded run's, read as
+    /// [`Self::empty_fix_reason`] reads it, never a comment or the PR body:
+    /// it only withholds a round, and routes, releases or grants nothing.
+    pub(super) fn reported_empty_round(
+        &mut self,
+        marker: &Marker,
+        fix_run: Option<&Value>,
+        head: &str,
+        decision: &Decision,
+    ) -> Result<Option<(Decision, String)>> {
+        let (Some(id), Some(run)) = (marker.run, fix_run) else {
+            return Ok(None);
+        };
+        if !self.config.policy.run_reports
+            || !decision.counted
+            || marker.sha.as_deref() != Some(head)
+            || run["conclusion"] != "success"
+        {
+            return Ok(None);
+        }
+        let Some(message) = self.empty_fix_reason(id, run)? else {
+            return Ok(None);
+        };
+        let stop = step(
+            "needs-human",
+            format!(
+                "{} reported nothing it could fix: its run https://github.com/{}/actions/runs/{id} pushed no new head for {}, so no further round starts on it",
+                marker.round_name(),
+                self.config.dispatch_repo,
+                short(head)
+            ),
+        )
+        .empty_round(self.config, marker)
+        .empty_run();
+        Ok(Some((stop, message)))
+    }
+
+    /// The wait for a step that would start a round again on the head whose
+    /// stop quoted its run's report ([`Marker::reported_run`]), once that
+    /// stop's label or review request is off; `None` keeps the step. Only
+    /// the operator's answer (read while labelled), their review of the head
+    /// since the stop, or a new head starts it again; nothing is read for it.
+    /// A rebase round is not held: it is for the base, and leaves a new head.
+    pub(super) fn reported_head(
+        &self,
+        pull: &Value,
+        (marker, comments): (&Marker, &[Value]),
+        decision: &Decision,
+    ) -> Option<String> {
+        let run = marker.reported_run?;
+        let head = text(pull, "/headRefOid");
+        if !self.config.policy.run_reports
+            || !marker.stopped
+            || labelled(pull)
+            || !is_harness(pull, self.config)
+            || marker.sha.as_deref() != Some(head)
+            || !matches!(decision.action, "fix" | "continue" | RUN_RERUN)
+        {
+            return None;
+        }
+        // A stop whose time is unread is released by no review.
+        let stopped = stale::stopped_at(marker, comments);
+        let reviewed = reviews_at_head(pull).iter().any(|review| {
+            text(review, "/author/__typename") != "Bot"
+                && text(review, "/author/login").eq_ignore_ascii_case(&self.config.operator)
+                && stopped
+                    .zip(timestamp(review["submittedAt"].as_str()))
+                    .is_some_and(|(stopped, at)| at > stopped)
+        });
+        (!reviewed).then(|| {
+            format!(
+                "run https://github.com/{}/actions/runs/{run} reported nothing it could fix on {} before its stop was released; waiting for a new head, or {}'s answer or review of this one",
+                self.config.dispatch_repo,
+                short(head),
+                self.config.operator
+            )
+        })
+    }
+
     /// Two bounded fresh reads, only for an unchanged head's recorded failed
     /// run. The bot-owned marker binds the PR head to the caller run; its
     /// workflow SHA is the caller's, not the PR's. No comment text is evidence.
@@ -997,7 +1079,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
 
     /// Recheck stack evidence on the same fresh read as other admission
     /// checks. A rewrite or a trip away and back can leave the base name
-    /// unchanged.
+    /// unchanged, and the base tip can move between the decision's read and
+    /// this one before the timeline shows it.
     pub(super) fn stack_admission(&self, decided: &Value, current: &Value) -> Option<String> {
         self.stack_hold(current).or_else(|| {
             if !self.config.policy.stack_recovery
@@ -1008,9 +1091,26 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             if stack_rewrites(current).ne(stack_rewrites(decided)) {
                 return Some("base force-push history changed after the decision".into());
             }
-            (current["baseRefName"] != decided["baseRefName"]
-                || current["stackChange"] != decided["stackChange"])
-                .then(|| "base retarget history changed after the decision".into())
+            if current["baseRefName"] != decided["baseRefName"]
+                || current["stackChange"] != decided["stackChange"]
+            {
+                return Some("base retarget history changed after the decision".into());
+            }
+            if ![decided, current].into_iter().any(|pull| {
+                stack_base(
+                    text(pull, "/baseRefName"),
+                    text(pull, "/baseRepository/defaultBranchRef/name"),
+                )
+            }) {
+                return None;
+            }
+            // GitHub retains baseRefOid even when the live ref has been deleted.
+            let before = text(decided, "/baseRef/target/oid");
+            let after = text(current, "/baseRef/target/oid");
+            if before.is_empty() || after.is_empty() {
+                return Some("stack base commit is unread".into());
+            }
+            (before != after).then(|| "stack base commit changed after the decision".into())
         })
     }
 
@@ -1630,7 +1730,96 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
 
     pub(super) fn head_checks(&self, pull: &Value, required: &[Value], queued: bool) -> Checks {
         let timeout = self.check_timeout(pull);
-        judge_checks(pull, required, !queued, timeout.map(|red| (red, self.now)))
+        judge_checks(
+            pull,
+            required,
+            !queued,
+            timeout.map(|red| (red, self.now)),
+            &BTreeSet::new(),
+        )
+    }
+
+    /// A cancellation by itself says nothing about the availability of runners.
+    /// Corroborate the exact scheduler diagnostic with the same Actions job:
+    /// a workflow can write annotations of its own once it has a runner.
+    pub(super) fn runner_timeouts(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        failed: &[(String, Option<String>)],
+    ) -> Result<BTreeSet<u64>> {
+        let mut confirmed = BTreeSet::new();
+        if !self.config.policy.wait_runner_timeouts
+            || failed.is_empty()
+            || !self.config.ours(repo)
+            || !is_harness(pull, self.config)
+            || labelled(pull)
+            || !truncated(pull).is_empty()
+        {
+            return Ok(confirmed);
+        }
+        let candidates = current_check_contexts(pull).filter_map(|check| {
+            (check["__typename"] == "CheckRun"
+                && check["status"] == "COMPLETED"
+                && check["conclusion"] == "CANCELLED"
+                && check
+                    .pointer("/checkSuite/app/databaseId")
+                    .and_then(Value::as_u64)
+                    == Some(GITHUB_ACTIONS_APP_ID)
+                && failed.iter().any(|(name, url)| {
+                    check["name"] == *name && check["detailsUrl"].as_str() == url.as_deref()
+                }))
+            .then(|| {
+                Some((
+                    check["databaseId"].as_u64().filter(|&id| id > 0)?,
+                    job_id(repo, check["detailsUrl"].as_str()?).filter(|&id| id > 0)?,
+                ))
+            })
+            .flatten()
+        });
+        for (check, id) in candidates.take(RUNNER_TIMEOUT_CHECK_LIMIT) {
+            let job = self.runner_timeout_evidence(&format!("repos/{repo}/actions/jobs/{id}"))?;
+            if job["id"].as_u64() != Some(id)
+                || check_run_id(repo, &job) != Some(check)
+                || job["head_sha"] != pull["headRefOid"]
+                || job["status"] != "completed"
+                || job["conclusion"] != "cancelled"
+                || job["runner_id"].as_u64() != Some(0)
+                || !job["steps"].as_array().is_some_and(Vec::is_empty)
+            {
+                continue;
+            }
+            let annotations = self.runner_timeout_evidence(&format!(
+                "repos/{repo}/check-runs/{check}/annotations?per_page=1"
+            ))?;
+            if annotations
+                .as_array()
+                .and_then(|a| a.first())
+                .is_some_and(|a| {
+                    a["annotation_level"] == "failure" && a["message"] == RUNNER_TIMEOUT_ANNOTATION
+                })
+            {
+                confirmed.insert(check);
+            }
+        }
+        Ok(confirmed)
+    }
+
+    /// Missing evidence leaves the cancellation red. Preserve the poll's
+    /// deferral on exhausted transport retries and its other read stops.
+    fn runner_timeout_evidence(&mut self, path: &str) -> Result<Value> {
+        match self.get(path) {
+            Err(e)
+                if !e.is::<crate::pass::ShareSpent>()
+                    && !e.is::<crate::github::RateLimited>()
+                    && !e.is::<crate::github::RestExhausted>()
+                    && !e.is::<ReadTransportExhausted>()
+                    && !e.is::<crate::github::AuthenticationRequired>() =>
+            {
+                Ok(Value::Null)
+            }
+            result => result,
+        }
     }
 
     /// Why a fix started for an earlier head may still be running: it can

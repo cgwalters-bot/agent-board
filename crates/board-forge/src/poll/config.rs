@@ -107,6 +107,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "queueOnlyRepository",
     "recoverAutoMergeQueue",
     "checkReruns",
+    "waitRunnerTimeouts",
     "unstall",
     "directionFirst",
     "ownerBranches",
@@ -128,6 +129,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "agentRecovery",
     "holdMissingData",
     "stopReasons",
+    "runReports",
     "reviewFailureReruns",
     "baseFailures",
     "stackRecovery",
@@ -138,6 +140,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stopRepeatedEmpty",
     "landableFirst",
     "stopLapses",
+    "fixRecommendations",
     "stopRetries",
 ];
 
@@ -346,6 +349,10 @@ pub struct PollPolicy {
     /// so that the PR is followed again ([`Pass::stop_lapse`]). 0 (the
     /// default) keeps every such stop.
     pub stop_lapses: usize,
+    /// `fixRecommendations` (agent-board#1189): a bot PR's decision line
+    /// reports the recommendation its recorded fix run left for the head
+    /// ([`super::recommendations`]). Report only; off by default.
+    pub fix_recommendations: bool,
     /// `stopRetries` (agent-board#1356): with `assignHolds`, the most of the
     /// pass's own stops on the current head for a mechanical reason one pass
     /// retries after their backoff, its rounds counted on ([`Pass::stop_lapse`]).
@@ -431,6 +438,8 @@ pub struct PollPolicy {
     /// The pass's `pr.checkReruns`: only the pre-fix check retry and its
     /// recovery wait. Off by default; legacy `reruns` also enables this path.
     pub check_reruns: bool,
+    /// `waitRunnerTimeouts`: treat confirmed Actions runner-queue timeouts as pending.
+    pub wait_runner_timeouts: bool,
     /// The pass's `pr.unstall` (agent-board#666): a pull request that would
     /// sit unseen moves or is surfaced. The review job's failed run is re-run
     /// once as with [`Self::reruns`], and one too old to re-run is a stop; a
@@ -445,6 +454,15 @@ pub struct PollPolicy {
     /// completed run left unchanged quotes that run's checked reason, which
     /// decides nothing. Off by default.
     pub stop_reasons: bool,
+    /// The pass's `pr.runReports` (agent-board#1301): a fix round the poll
+    /// started whose run succeeded, pushed no new head and reported in its
+    /// checked hand-back why it had nothing to fix stops on that head, with
+    /// that reason, instead of counting toward the next round
+    /// ([`Pass::reported_empty_round`]). A plain stop that quotes its run's
+    /// reason records that run, and its head is not started again when the
+    /// stop's label or review request comes off ([`Pass::reported_head`]).
+    /// Off by default.
+    pub run_reports: bool,
     /// The pass's `pr.reviewFailureReruns` (agent-board#1119): where every
     /// failed check of the bot's unreviewed head is a job of the review
     /// workflow's `pull_request_target` run, that run is re-run once as
@@ -802,6 +820,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub stop_reasons: bool,
     #[serde(default)]
+    pub run_reports: bool,
+    #[serde(default)]
     pub review_failure_reruns: bool,
     #[serde(default)]
     pub base_failures: bool,
@@ -824,6 +844,8 @@ pub struct PrOptions {
     pub quiet_waits: Option<bool>,
     #[serde(default)]
     pub check_reruns: bool,
+    #[serde(default)]
+    pub wait_runner_timeouts: bool,
     #[serde(default)]
     pub unstall: bool,
     #[serde(default)]
@@ -864,6 +886,8 @@ pub struct PrOptions {
     pub landable_first: bool,
     #[serde(default)]
     pub stop_lapses: usize,
+    #[serde(default)]
+    pub fix_recommendations: bool,
     #[serde(default)]
     pub stop_retries: usize,
 }
@@ -915,6 +939,9 @@ impl std::fmt::Debug for PrOptions {
         if self.base_failures {
             options.field("base_failures", &true);
         }
+        if self.run_reports {
+            options.field("run_reports", &true);
+        }
         if self.stop_repeated_empty {
             options.field("stop_repeated_empty", &true);
         }
@@ -924,9 +951,14 @@ impl std::fmt::Debug for PrOptions {
         if self.stop_lapses > 0 {
             options.field("stop_lapses", &self.stop_lapses);
         }
+        if self.wait_runner_timeouts {
+            options.field("wait_runner_timeouts", &true);
+        }
         if self.stop_retries > 0 {
             options.field("stop_retries", &self.stop_retries);
         }
+        // fix_recommendations only adds to a decision line, so it is left
+        // out: turning it on decides nothing differently.
         options.finish()
     }
 }
@@ -1111,6 +1143,7 @@ impl PrOptions {
             recover_auto_merge_queue,
             hold_missing_data,
             stop_reasons,
+            run_reports,
             review_failure_reruns,
             base_failures,
             stack_recovery,
@@ -1121,6 +1154,7 @@ impl PrOptions {
             review_turn,
             quiet_waits,
             check_reruns,
+            wait_runner_timeouts,
             unstall,
             direction_first,
             operator_review_fixes,
@@ -1142,6 +1176,7 @@ impl PrOptions {
             stop_repeated_empty,
             landable_first,
             stop_lapses,
+            fix_recommendations,
             stop_retries,
         } = self.clone();
         policy.maintainers = maintainers
@@ -1154,6 +1189,7 @@ impl PrOptions {
         policy.hold_dependencies = hold_dependencies;
         policy.hold_missing_data = hold_missing_data;
         policy.stop_reasons = stop_reasons;
+        policy.run_reports = run_reports;
         policy.review_failure_reruns = review_failure_reruns;
         policy.base_failures = base_failures;
         policy.stack_recovery = stack_recovery;
@@ -1163,6 +1199,7 @@ impl PrOptions {
         policy.quiet_waits = quiet_waits.unwrap_or(true);
         policy.supervisor_holds = supervisor_holds;
         policy.check_reruns = check_reruns;
+        policy.wait_runner_timeouts = wait_runner_timeouts;
         policy.unstall = unstall;
         policy.direction_first = direction_first;
         policy.operator_review_fixes = operator_review_fixes;
@@ -1184,6 +1221,7 @@ impl PrOptions {
         policy.stop_repeated_empty = stop_repeated_empty;
         policy.landable_first = landable_first;
         policy.stop_lapses = stop_lapses;
+        policy.fix_recommendations = fix_recommendations;
         policy.stop_retries = stop_retries;
     }
 }
@@ -1358,11 +1396,14 @@ impl PollPolicy {
             stop_repeated_empty: false,
             landable_first: false,
             stop_lapses: 0,
+            fix_recommendations: false,
             stop_retries: 0,
             check_reruns: false,
+            wait_runner_timeouts: false,
             unstall: false,
             hold_missing_data: false,
             stop_reasons: false,
+            run_reports: false,
             review_failure_reruns: false,
             base_failures: false,
             stack_recovery: false,

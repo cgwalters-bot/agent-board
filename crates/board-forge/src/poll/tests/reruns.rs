@@ -1,5 +1,8 @@
 use super::*;
 
+const STACK_BASE_OID: &str = "1111111111111111111111111111111111111111";
+const MOVED_STACK_BASE_OID: &str = "2222222222222222222222222222222222222222";
+
 #[test]
 fn stacked_pull_request_deferred_review_rechecks_base_history() {
     const LOWER: &str = "dispatch/469";
@@ -28,39 +31,92 @@ fn stacked_pull_request_deferred_review_rechecks_base_history() {
                 "pageInfo": {"hasPreviousPage": false}}}),
             "base force-push history changed after the decision",
         ),
+        // The base moved under the same name before any timeline event.
+        (
+            LOWER,
+            json!({"baseRef": {"target": {"oid": MOVED_STACK_BASE_OID}}}),
+            "stack base commit changed after the decision",
+        ),
+        (
+            LOWER,
+            // GitHub still reports baseRefOid after the ref is deleted.
+            json!({"baseRef": null}),
+            "stack base commit is unread",
+        ),
     ] {
         for (action, apply) in [REVIEW, REVIEW_RERUN]
             .into_iter()
             .flat_map(|action| [(action, false), (action, true)])
         {
             let mut fake = github();
-            fake.pulls
-                .insert(470, pull("pull-470", json!({"baseRefName": base})));
+            fake.pulls.insert(
+                470,
+                pull(
+                    "pull-470",
+                    json!({"reviews": {"nodes": []}, "baseRefName": base, "baseRefOid": STACK_BASE_OID,
+                        "baseRef": {"target": {"oid": STACK_BASE_OID}}}),
+                ),
+            );
+            fake.lower = vec![
+                json!({"number": 469, "state": "OPEN", "baseRefName": "main",
+                "author": {"login": BOT}, "isCrossRepository": false}),
+            ];
+            for path in ["rules/branches", "branches"] {
+                let main = fake.rest[&format!("{API_ROOT}repos/{REPO}/{path}/main")].clone();
+                fake.rest.insert(
+                    format!("{API_ROOT}repos/{REPO}/{path}/dispatch%2F469"),
+                    main,
+                );
+            }
+            let listed = if action == REVIEW_RERUN {
+                json!([{"id": 77, "path": ".github/workflows/review.yml", "event": "workflow_dispatch",
+                    "head_sha": "a".repeat(40), "head_branch": "main",
+                    "display_title": format!("review {REPO}#470 {HEAD} (claude)"),
+                    "status": "completed", "conclusion": "failure", "run_attempt": 1,
+                    "created_at": "2026-10-12T01:00:00Z", "updated_at": "2026-10-12T01:30:00Z",
+                    "repository": {"full_name": REPO}}])
+            } else {
+                json!([])
+            };
+            fake.page(
+                &format!("repos/{REPO}/actions/workflows/review.yml/runs?event=workflow_dispatch&created=%3E%3D2026-10-11&per_page={REVIEW_DISPATCH_READS}"),
+                None, None, json!({"workflow_runs": listed}),
+            );
             fake.late_pull_fields = Some(fields.clone());
             let mut cfg = config();
             cfg.policy.stack_recovery = true;
+            cfg.policy.review_pools = vec!["claude".into()];
+            cfg.policy.reruns = action == REVIEW_RERUN;
             let dispatcher = Fake::default();
-            let mut pass = Pass::new(&fake, &fake, &cfg, now());
-            pass.apply = if apply { applying(&dispatcher) } else { None };
-            let (owner, name) = REPO.split_once('/').unwrap();
-            let pull = pass.read_pull(owner, name, 470).unwrap();
-            let review = Deferred {
-                rank: 0,
-                repo: REPO.into(),
-                number: 470,
-                pull,
-                marker: Marker::default(),
-                comments: vec![],
-                action,
-                run: Some((7, None)),
-                line: String::new(),
-                at: (0, None),
-            };
-            let (done, ran) = pass.take_review(&review).unwrap();
-            assert!(!ran, "{reason}, {action}, apply={apply}: {done:?}");
+            let out = run(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                &[],
+                &[REPO.into()],
+                if apply { applying(&dispatcher) } else { None },
+                now(),
+            )
+            .unwrap();
+            let step = out
+                .steps
+                .iter()
+                .find(|step| step.number == 470)
+                .unwrap_or_else(|| panic!("{action}, apply={apply}: {:?}", out.lines));
+            assert_eq!(out.errors, 0, "{:?}", out.lines);
+            assert_eq!(step.action, action, "{:?}", out.lines);
             assert!(
-                done.as_deref().is_some_and(|line| line.contains(reason)),
-                "{action}, apply={apply}: {done:?}"
+                !step.ran,
+                "{reason}, {action}, apply={apply}: {:?}",
+                out.lines
+            );
+            assert!(
+                out.lines
+                    .iter()
+                    .any(|line| line.contains(&format!("not started: {reason}"))),
+                "{action}, apply={apply}: {:?}",
+                out.lines
             );
             assert!(fake.writes.borrow().is_empty());
             assert!(dispatcher.writes.borrow().is_empty());
@@ -113,16 +169,41 @@ fn stacked_pull_requests_are_retargeted_and_never_queued() {
             ("someone else's merged", vec![lower("someone", "MERGED", "main")], broken.clone(), labelled.clone(), None),
             ("the fork's branch of that name merged", vec![forked], broken, labelled, None),
         ];
-    // Stack recovery leaves a current stack to this path unchanged.
-    for ((name, pulls, line, writes, onto), recovery) in cases
-        .into_iter()
-        .flat_map(|case| [(case.clone(), false), (case, true)])
+    // Stack recovery follows the normal path while the observed base is stable.
+    for ((name, pulls, line, writes, onto), recovery, late_base) in
+        cases.into_iter().flat_map(|case| {
+            let mut runs = vec![(case.clone(), false, None), (case.clone(), true, None)];
+            if case.4 == Some("main") {
+                runs.extend([
+                    (
+                        case.clone(),
+                        false,
+                        Some(json!({"target": {"oid": MOVED_STACK_BASE_OID}})),
+                    ),
+                    (
+                        case.clone(),
+                        true,
+                        Some(json!({"target": {"oid": MOVED_STACK_BASE_OID}})),
+                    ),
+                    (case, true, Some(Value::Null)),
+                ]);
+            }
+            runs
+        })
     {
         let mut fake = github();
         fake.pulls.insert(
             470,
-            pull("pull-470", json!({"baseRefName": "dispatch/469"})),
+            pull(
+                "pull-470",
+                json!({"baseRefName": "dispatch/469", "baseRefOid": STACK_BASE_OID,
+                    "baseRef": {"target": {"oid": STACK_BASE_OID}}}),
+            ),
         );
+        if let Some(base_ref) = &late_base {
+            // The same ref name, head, and timeline are returned at admission.
+            fake.late_pull_fields = Some(json!({"baseRef": base_ref}));
+        }
         fake.lower = pulls;
         for path in ["rules/branches", "branches"] {
             let main = fake.rest[&format!("{API_ROOT}repos/{REPO}/{path}/main")].clone();
@@ -149,6 +230,16 @@ fn stacked_pull_requests_are_retargeted_and_never_queued() {
         )
         .unwrap();
         let got = outcome.lines.last().unwrap();
+        if recovery && let Some(oid) = &late_base {
+            let reason = if oid.is_null() {
+                "stack base commit is unread"
+            } else {
+                "stack base commit changed after the decision"
+            };
+            assert!(got.ends_with(&format!("not taken: {reason}")), "{got}");
+            assert!(fake.writes.borrow().is_empty(), "{got}");
+            continue;
+        }
         assert!(got.ends_with(&line), "{name} {recovery}: {got}");
         assert_eq!(written(&fake.writes), writes, "{name} {recovery}");
         assert_eq!(
@@ -439,6 +530,173 @@ pub(super) fn failed_check_github() -> Fake {
         }),
     );
     fake
+}
+
+#[test]
+fn runner_queue_timeouts_wait_without_fixing_or_parking() {
+    for (case, enabled, action, reason) in [
+        ("disabled", false, "fix", "ci"),
+        (
+            "confirmed",
+            true,
+            "wait",
+            "checks timed out waiting for a runner: ci",
+        ),
+        (
+            "exhausted",
+            true,
+            "wait",
+            "checks timed out waiting for a runner: ci",
+        ),
+        (
+            "draft",
+            true,
+            "wait",
+            "checks timed out waiting for a runner: ci",
+        ),
+        ("ordinary cancellation", true, "fix", "ci"),
+        ("wrong app", true, "fix", "ci"),
+        ("assigned runner", true, "fix", "ci"),
+        ("wrong head", true, "fix", "ci"),
+        ("mixed", true, "fix", "unit"),
+        ("unavailable", true, "fix", "unit"),
+        ("transport exhausted", true, "skipped", "try next pass"),
+        ("unreviewed", true, "wait", NO_REVIEW),
+        ("bounded", true, "fix", "extra"),
+        (
+            "retry receipt",
+            true,
+            "wait",
+            "checks timed out waiting for a runner: ci",
+        ),
+    ] {
+        const CHECK: u64 = 143_907_619_510;
+        const JOB: u64 = CHECK + 1;
+        let mut fake = github();
+        let pull = fake.pulls.get_mut(&470).unwrap();
+        pull["isDraft"] = json!(case == "draft");
+        if case == "unreviewed" {
+            pull["reviews"]["nodes"] = json!([]);
+        }
+        let mut check = check_run(Some(CHECK), "ci", "CANCELLED");
+        check["detailsUrl"] = json!(format!(
+            "https://github.com/{REPO}/actions/runs/77/job/{JOB}"
+        ));
+        check["isRequired"] = json!(true);
+        if case == "wrong app" {
+            check["checkSuite"]["app"]["databaseId"] = json!(99);
+        }
+        let mut contexts = vec![check];
+        if matches!(case, "mixed" | "unavailable") {
+            contexts.push(check_run(Some(89), "unit", "FAILURE"));
+        }
+        if case == "bounded" {
+            for id in 1..=RUNNER_TIMEOUT_CHECK_LIMIT as u64 {
+                let mut extra = check_run(Some(id), &format!("extra {id}"), "CANCELLED");
+                extra["detailsUrl"] = json!(format!(
+                    "https://github.com/{REPO}/actions/runs/77/job/{id}"
+                ));
+                contexts.push(extra);
+            }
+        }
+        pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] =
+            json!(contexts);
+        let annotations = format!("repos/{REPO}/check-runs/{CHECK}/annotations?per_page=1");
+        if enabled && case != "wrong app" {
+            let message = if case == "ordinary cancellation" {
+                "The operation was canceled."
+            } else {
+                RUNNER_TIMEOUT_ANNOTATION
+            };
+            fake.page(
+                &annotations,
+                None,
+                None,
+                json!([
+                    {"annotation_level": "failure", "message": message}
+                ]),
+            );
+            fake.page(&format!("repos/{REPO}/actions/jobs/{JOB}"), None, None, json!({
+                "id": JOB, "check_run_url": format!("{API_ROOT}repos/{REPO}/check-runs/{CHECK}"),
+                "head_sha": if case == "wrong head" { "old" } else { HEAD },
+                "status": "completed", "conclusion": "cancelled", "steps": [],
+                "runner_id": if case == "assigned runner" { 42 } else { 0 },
+            }));
+            if case == "unavailable" {
+                fake.failing.push(format!("{API_ROOT}{annotations}"));
+            }
+            if case == "transport exhausted" {
+                fake.exhausted_read = Some(format!("{API_ROOT}{annotations}"));
+            }
+        }
+        if matches!(case, "exhausted" | "retry receipt") {
+            let marker = if case == "exhausted" {
+                json!({"rounds": FIX_ROUNDS, "sha": "e".repeat(40)})
+            } else {
+                json!({"checks_rerun": HEAD})
+            };
+            fake.page(
+                &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+                None,
+                None,
+                json!([{"id": 1, "user": {"login": BOT}, "body": marker_body(
+                    &marker, "Previously attempted."
+                )}]),
+            );
+        }
+        let mut cfg = config();
+        cfg.policy = PollPolicy::from_json(&if enabled {
+            json!({"waitRunnerTimeouts": true})
+        } else {
+            json!({})
+        })
+        .unwrap();
+        cfg.policy.check_reruns = case == "retry receipt";
+        if case == "draft" {
+            cfg.policy.no_merge.push(REPO.to_owned());
+        }
+        let dispatcher = Fake::default();
+        let outcome = run_capped(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            (&[], &[REPO.to_owned()]),
+            if matches!(action, "wait" | "skipped") {
+                applying(&dispatcher)
+            } else {
+                None
+            },
+            None,
+            now(),
+        )
+        .unwrap();
+        let line = outcome.lines.last().unwrap();
+        assert!(
+            line.contains(&format!(" {action}: ")) && line.contains(reason),
+            "{case}: {line}"
+        );
+        if case == "mixed" {
+            assert!(!line.contains("`ci`"), "{case}: {line}");
+        }
+        let jobs_read = fake
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(url, _)| url.contains("/actions/jobs/"))
+            .count();
+        assert_eq!(
+            jobs_read,
+            match case {
+                "bounded" => RUNNER_TIMEOUT_CHECK_LIMIT,
+                "disabled" | "wrong app" => 0,
+                _ => 1,
+            },
+            "{case}"
+        );
+        assert!(fake.writes.borrow().is_empty(), "{case}");
+        assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+    }
 }
 
 #[test]
@@ -1312,7 +1570,8 @@ fn failed_runs_are_re_run_once() {
             // Re-run, it would run the old base's workflow.
             ("a run from before the base changed is not", true, json!({}),
                 json!({"baseChange": {"nodes": [{"createdAt": "2026-10-12T01:30:00Z"}]}}), wait.clone(), vec![]),
-            ("a run that reviewed the head is not", true, json!({}), json!({"reviews": commented}), wait, vec![]),
+             ("a run that reviewed the head is not", true, json!({}), json!({"reviews": commented}),
+                 format!("{wait} [head review not counted: no submitted verdict from the operator or configured review job]"), vec![]),
             // `unstall` (a pull request change here) re-runs it too, and
             // stops one too old to re-run rather than wait unseen (#666).
             ("unstall re-runs a failed review run", false, json!({}), json!({"unstall": true}), ended("failure", RE_RUN), vec![rerun.clone()]),
@@ -2473,7 +2732,7 @@ fn apply_takes_the_step_the_preview_prints() {
             none.clone(),
             vec![],
             vec![],
-            "wait: no approving review of the head yet",
+            "wait: no approving review of the head yet [head review not counted: cited run does not match the configured workflow and head]",
             vec![],
             0,
         ),
@@ -2483,7 +2742,7 @@ fn apply_takes_the_step_the_preview_prints() {
             none.clone(),
             vec![],
             vec![],
-            "wait: no approving review of the head yet",
+            "wait: no approving review of the head yet [head review not counted: cited run does not match the configured workflow and head]",
             vec![],
             0,
         ),

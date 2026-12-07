@@ -401,7 +401,8 @@ impl GitHub<'_> {
     }
 
     /// Send the request with `send`, which takes the path and body and
-    /// answers the status and body; its `Err` is a lost answer. `admit` is
+    /// answers the status and body; its `Err` is a lost answer unless the
+    /// pass knows the credential was rejected or already stopped. `admit` is
     /// asked before each request, and its `Err` starts nothing.
     pub fn start(
         &self,
@@ -433,6 +434,9 @@ impl GitHub<'_> {
             }
             let (status, answer) = match send(&path, &body) {
                 Ok(sent) => sent,
+                Err(error) if error.is::<crate::pass::Degradation>() => {
+                    return StartOutcome::NotStarted(error);
+                }
                 Err(error) => return StartOutcome::Ambiguous(error),
             };
             if (200..300).contains(&status) {

@@ -297,6 +297,20 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             None
         };
+        let runner_timeouts = if !promoted && !merge_only {
+            self.runner_timeouts(repo, &pull, &checks.failed)?
+        } else {
+            BTreeSet::new()
+        };
+        if !runner_timeouts.is_empty() {
+            checks = judge_checks(
+                &pull,
+                base_required,
+                !*queued,
+                self.check_timeout(&pull).map(|red| (red, self.now)),
+                &runner_timeouts,
+            );
+        }
         // A fix can push a new head before it finishes. The ordinary walk
         // must not use a timeout to start another fix in that window.
         if !red_only
@@ -306,7 +320,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && !labelled(&pull)
             && !checks.failed.is_empty()
         {
-            let untimed = judge_checks(&pull, base_required, !*queued, None);
+            let untimed = judge_checks(&pull, base_required, !*queued, None, &runner_timeouts);
             if checks.failed.len() > untimed.failed.len()
                 && let Some(why) = self.prior_fix_running(&marker, head)?
             {
@@ -483,6 +497,31 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }
             _ => decision,
         };
+        // A run that said why it had nothing to fix is not followed by
+        // another round on the head it left (agent-board#1301).
+        // Best effort, as the stop's own evidence read: a report that cannot
+        // be read, such as a broken archive, keeps the round it would withhold.
+        let (mut reported, mut report_error) = (None, None);
+        if decision.action == "fix" {
+            match self.reported_empty_round(&marker, fix_run.as_ref(), head, &decision) {
+                Ok(Some((stop, message))) => {
+                    decision = Decision {
+                        queue: decision.queue.take(),
+                        ..stop
+                    };
+                    reported = Some(message);
+                }
+                Ok(None) => {}
+                Err(error) => report_error = Some(error),
+            }
+        }
+        // Nor is a round started again on that head when its stop comes off.
+        if let Some(why) = self.reported_head(&pull, (&marker, &comments), &decision) {
+            decision = Decision {
+                queue: decision.queue.take(),
+                ..step("wait", why)
+            };
+        }
         if decision.action == "ready" {
             // Without the option this draft goes to the operator, so what
             // readiness cannot read or confirm goes there too.
@@ -643,7 +682,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && matches!(decision.action, "fix" | "needs-human" | "triage")
             && !checks.failed.is_empty()
             // Branch CI still to report may yet fail and need the round.
-            && checks.pending.is_empty()
+            && !checks.still_running()
             && from_fork(&pull, &self.config.bot)
         {
             let passed = Checks {
@@ -683,6 +722,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && !labelled(&pull)
             && is_harness(&pull, self.config);
         let retry_wait = if retry_scope
+            && (checks.runner_timeouts.is_empty() || !checks.failed.is_empty())
             && matches!(
                 decision.action,
                 "fix" | "needs-human" | "triage" | "merge" | "wait"
@@ -742,7 +782,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && !recovery::pending(&marker)
             && matches!(decision.action, "fix" | "needs-human" | "triage")
             && !checks.failed.is_empty()
-            && checks.pending.is_empty()
+            && !checks.still_running()
             && checks.queue_log.is_none()
         {
             let passed = Checks {
@@ -781,8 +821,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // Recovery can replace an exhausted fix with a fresh decision. Keep
         // its origin until the pass has planned and scoped that next step.
         let fix_exhausted = decision.fix_exhausted;
+        // A reported stop is a hold, as a missing-data one: triage would
+        // spend another run on what the run already said it could not fix.
         if self.config.policy.agent_recovery
             && !missing_data
+            && reported.is_none()
             && !queue_stop
             && is_harness(&pull, self.config)
             && !labelled(&pull)
@@ -822,10 +865,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // independently checks each dispatched kind against its own bounds.
         // A fork PR's hand-over asks the same of its upstream PR
         // ([`publication`]), and a push here is what it must come before.
-        let round = matches!(
-            decision.action,
-            "fix" | "continue" | "rebase" | "answer" | "triage" | "triage-grant" | RUN_RERUN
-        );
+        // A reported stop replaced a fix round, and is admitted as that round
+        // would have been: a head outside the bounds is left, not labelled.
+        let round = reported.is_some()
+            || matches!(
+                decision.action,
+                "fix" | "continue" | "rebase" | "answer" | "triage" | "triage-grant" | RUN_RERUN
+            );
         let scope = round.then(|| self.round_scope(repo, (owner, name, number), &pull));
         let scope_unread = matches!(scope, Some(RoundScope::Unread(_)));
         let mut left = scope.and_then(RoundScope::refusal);
@@ -946,7 +992,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // left the head unchanged quotes that run's reason, whoever directed
         // the round: an operator's too, which has no infrastructure cause.
         // A stop for another cause, such as a broken stack, keeps its own.
-        let quoted_stop = self.config.policy.stop_reasons
+        // With `runReports`, the stop it made quotes the reason it read.
+        let quoted_stop = (self.config.policy.stop_reasons || reported.is_some())
             && self.config.held_in(repo).is_none()
             && answer.is_empty()
             && retarget.is_none()
@@ -972,7 +1019,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && marker.sha.as_deref() == Some(head)
             && let (Some(id), Some(run)) = (marker.run, &fix_run)
         {
-            match self.empty_fix_reasons(&marker, id, run) {
+            let read = match reported {
+                Some(message) => Ok(Some(message)),
+                None => self.empty_fix_reasons(&marker, id, run),
+            };
+            match read {
                 Ok(message) => self.empty_fix_message = message,
                 Err(error) => evidence_error = Some(error),
             }
@@ -1359,6 +1410,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if let Some(error) = evidence_error.filter(|_| ran) {
             done.push_str(&format!("; run reason not added: {error:#}"));
         }
+        if let Some(error) = report_error {
+            done.push_str(&format!(
+                "; run report not read, so the round counts: {error:#}"
+            ));
+        }
         // Give a log consumer an exact head and run to investigate without
         // parsing stop prose. This neither reads evidence nor reserves work.
         let reports = self.caps.map_or(self.stalled_heads_reported, |caps| {
@@ -1413,6 +1469,23 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             },
             &decision.reason,
         );
+        // Report only: nothing above or below reads it. It goes before `done`
+        // so that a started run's ` -> URL` still ends the line.
+        let note = (self.config.policy.fix_recommendations
+            && !merge_only
+            && text(&pull, "/author/login") == self.config.bot)
+            .then(|| {
+                recommendations::report(self.config, &pull, &comments, &marker, fix_run.as_ref())
+            })
+            .flatten()
+            .map(|note| format!(" [{note}]"))
+            .unwrap_or_default();
+        let review_note = (action == "wait" && reason.starts_with(NO_REVIEW))
+            .then(|| uncounted_head_review(&pull, review_run.as_ref(), self.config))
+            .flatten()
+            .map(|why| format!(" [head review not counted: {why}]"))
+            .unwrap_or_default();
+        let done = format!("{review_note}{note}{done}");
         // A rerun's line leads with it, `review rerun OWNER/REPO#N …`.
         let line = if action == "merge" && reason.starts_with("approved by the operator at ") {
             format!("merge {repo}#{number}: {reason}{done}")
@@ -2089,7 +2162,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
                 Err(error) => {
                     outcome.undecided.insert(repo.to_ascii_lowercase());
-                    outcome.error(&format!("{repo}#{number}"), &error);
+                    if error.is::<ReadTransportExhausted>() {
+                        // Unread is not idle: the poll keeps its pace.
+                        outcome.activity += 1;
+                        outcome
+                            .lines
+                            .push(format!("{repo}#{number} skipped: {error:#}; try next pass"));
+                    } else {
+                        outcome.error(&format!("{repo}#{number}"), &error);
+                    }
                 }
             }
         }

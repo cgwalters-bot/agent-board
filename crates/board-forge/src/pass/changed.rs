@@ -485,7 +485,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         stored: diff::State,
     ) -> (Vec<Diff>, diff::State, BTreeSet<String>, bool) {
         let config = self.config;
-        let mut scope_read = true;
+        let mut scope_read = config.deferred_midstreams.is_empty();
         let midstreams = match &config.midstream {
             None => Vec::new(),
             Some(midstream) => {
@@ -521,6 +521,9 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             })
             .collect();
         let hours = config.change_sweep_hours;
+        // Unread is not removed. Keep pending checks and the watermarks for
+        // deferred forks without reading or counting them as walked.
+        seen.extend(config.deferred_midstreams.iter().cloned());
         let mut state = sane(stored, &seen, (self.now, hours));
         let mut diffs = Vec::new();
         for followed in repositories {

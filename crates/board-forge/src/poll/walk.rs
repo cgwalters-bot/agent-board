@@ -455,6 +455,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         body: Value,
         allowed: u16,
     ) -> Result<(u16, Value)> {
+        client.check_request_admission()?;
         self.writable(path)?;
         if self.intaking
             && let Some(caps) = self.caps
@@ -761,16 +762,6 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }),
             ..Marker::default()
         };
-        let release = if request_review {
-            format!(
-                "{}{REQUESTED_STOP}; submit a review or remove the request to have the poll start again on it, with fresh fix rounds.",
-                self.config.operator
-            )
-        } else {
-            format!(
-                "It is labelled `{LABEL}`; remove the label to have the poll start again on it, with fresh fix rounds."
-            )
-        };
         // Set only for the stop on the head a run left ([`Pass::empty_fix_reason`]).
         // A supervisor's excerpt fits on its single reason line after
         // `reason`, within the same bound as the executor's reader; a plain
@@ -784,6 +775,31 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             };
             fix_reason_excerpt(&message, bytes)
         });
+        // A supervisor's stop is released by the supervisor, as before.
+        if self.config.policy.run_reports && cause.is_none() && run_reason.is_some() {
+            stop.reported_run = marker.run;
+        }
+        let release = match (request_review, stop.reported_run.is_some()) {
+            (true, false) => format!(
+                "{}{REQUESTED_STOP}; submit a review or remove the request to have the poll start again on it, with fresh fix rounds.",
+                self.config.operator
+            ),
+            (false, false) => format!(
+                "It is labelled `{LABEL}`; remove the label to have the poll start again on it, with fresh fix rounds."
+            ),
+            (true, true) => format!(
+                "{}{REQUESTED_STOP}; submit a review on this head or push a new one to have the poll start again on it, with fresh fix rounds. Removing the request alone leaves this head waiting.",
+                self.config.operator
+            ),
+            (false, true) => format!(
+                "It is labelled `{LABEL}`. {}Submit a review on this head or push a new one, then remove the label, to have the poll start again on it, with fresh fix rounds. Removing the label alone leaves this head waiting.",
+                if self.config.policy.operator_answers {
+                    "Answer here, or: "
+                } else {
+                    ""
+                }
+            ),
+        };
         let mut text = match (cause, run_reason) {
             (Some(cause), Some(run_reason)) => supervisor_text(
                 cause,
@@ -832,8 +848,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// `fixRounds` (agent-board#1356). Its fix rounds are not reset: a marker that
     /// carries them on, for the next fix round to count itself against,
     /// replaces `marker` and is written before the request is removed, two
-    /// write steps held together, so that a pass that dies between them
-    /// leaves the PR held rather than released with fresh rounds. A PR that
+    /// write steps held together and each charged as written, so that a pass
+    /// that dies between them leaves the PR held rather than released with
+    /// fresh rounds. A later pass that finds that marker newest, the request
+    /// still standing, judges the stop before it as above and removes the
+    /// request without writing the marker again. A PR that
     /// keeps stopping so waits longer each time and stops for good at its
     /// budget. Rebase rounds, the cap pool's raise and a recovery reservation
     /// start afresh, as after any release, since the stop's marker
@@ -847,10 +866,26 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         observations: &mut PullObservations,
     ) -> Result<()> {
         let head = text(pull, "/headRefOid").to_owned();
-        let Some(sha) = marker.sha.clone().filter(|_| marker.stopped) else {
+        // A retry whose marker was written but whose removal was not.
+        let resumed = !marker.stopped
+            && marker.sha.is_none()
+            && (marker.id)
+                .and_then(|id| comments.iter().find(|c| c["id"].as_u64() == Some(id)))
+                .and_then(|c| text(c, "/body").split_once('\n'))
+                .is_some_and(|(_, text)| text.starts_with(RETRIED));
+        let stopped = if resumed {
+            self.marker_before(comments, marker.id)
+        } else {
+            marker.clone()
+        };
+        let Some(sha) = stopped.sha.clone().filter(|_| stopped.stopped) else {
             return Ok(());
         };
         let retry = sha == head;
+        // Its marker carries the stop's rounds on, as written, or is not one.
+        if resumed && (!retry || marker.rounds != stopped.rounds) {
+            return Ok(());
+        }
         let (option, limit, done) = if retry {
             (
                 "stopRetries",
@@ -878,23 +913,23 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         let operator = self.config.operator.as_str();
         let Some(stop) =
-            (marker.id).and_then(|id| comments.iter().find(|c| c["id"].as_u64() == Some(id)))
+            (stopped.id).and_then(|id| comments.iter().find(|c| c["id"].as_u64() == Some(id)))
         else {
             return Ok(());
         };
-        let Some(at) = stale::stopped_at(marker, comments) else {
+        let Some(at) = stale::stopped_at(&stopped, comments) else {
             return Ok(());
         };
         let body = text(stop, "/body");
         if !body.contains(&format!("{operator}{REQUESTED_STOP}")) {
             return Ok(());
         }
-        let hours = STOP_RETRY_HOURS << marker.rounds.min(STOP_RETRY_DOUBLINGS);
+        let hours = STOP_RETRY_HOURS << stopped.rounds.min(STOP_RETRY_DOUBLINGS);
         if retry
             && !(mechanical_stop(body)
-                && self.own_round_stopped(marker, comments, &sha)
-                && marker.missing_data_run.is_none()
-                && marker.rounds < self.config.policy.fix_rounds()
+                && self.own_round_stopped(&stopped, comments, &sha)
+                && stopped.missing_data_run.is_none()
+                && stopped.rounds < self.config.policy.fix_rounds()
                 && self.now - at >= time::Duration::hours(hours))
         {
             return Ok(());
@@ -920,7 +955,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             return Ok(());
         }
         // A retry's marker and removal are taken together or not at all.
-        let writes = 1 + usize::from(retry);
+        let writes = 1 + usize::from(retry && !resumed);
         // Before the read, which a pass at its limit need not spend.
         let held = if done >= limit {
             Some(format!("held by {option}"))
@@ -935,7 +970,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             observations.stop_lapse = Some(format!("{repo}#{number} {what}: {held}"));
             return Ok(());
         }
-        if retry {
+        if retry && !resumed {
             // The stopped round's own state goes with it, so that nothing
             // decides the next round from the run that stopped.
             *marker = Marker {
@@ -956,12 +991,17 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             };
             if self.apply.is_some() {
                 let text = format!(
-                    "The poll follows this pull request again: its stop on `{}` was mechanical and is {hours}h old. Its fix rounds go on from {} of {}.",
+                    "{RETRIED}{}` was mechanical and is {hours}h old. Its fix rounds go on from {} of {}.",
                     short(&head),
                     marker.rounds,
                     self.config.policy.fix_rounds()
                 );
                 self.post_marker(repo, number, marker, &text, None)?;
+            }
+            // Charged as written, so that a removal that fails leaves it
+            // counted against `--max-writes`.
+            if let Some(caps) = self.caps {
+                caps.count(Kind::Write);
             }
         }
         let verb = if self.apply.is_some() {
@@ -984,7 +1024,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             (None, false) => self.stop_lapses += 1,
         }
         if let Some(caps) = self.caps {
-            caps.count_many(Kind::Write, writes);
+            caps.count(Kind::Write);
         }
         if let Some(requests) = pull
             .pointer_mut("/reviewRequests/nodes")
@@ -1016,12 +1056,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// again, nor a marker lost or for another head, which `stopRetries`
     /// cannot judge.
     fn own_round_stopped(&self, stop: &Marker, comments: &[Value], sha: &str) -> bool {
-        let earlier: Vec<Value> = comments
-            .iter()
-            .filter(|c| c["id"].as_u64() < stop.id)
-            .cloned()
-            .collect();
-        let round = find_marker(&earlier, &self.config.bot);
+        let round = self.marker_before(comments, stop.id);
         round.sha.as_deref() == Some(sha)
             && !round.stopped
             && !round.diagnosed
@@ -1029,6 +1064,16 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && round.comments.is_empty()
             && !round.continuing
             && !round.rebasing
+    }
+
+    /// The bot's newest marker among `comments` older than the one `id` names.
+    fn marker_before(&self, comments: &[Value], id: Option<u64>) -> Marker {
+        let earlier: Vec<Value> = comments
+            .iter()
+            .filter(|c| c["id"].as_u64() < id)
+            .cloned()
+            .collect();
+        find_marker(&earlier, &self.config.bot)
     }
 
     /// Whether the newest of the review request events [`STOP_REQUEST_QUERY`]
@@ -1170,6 +1215,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             run_details: true,
         };
         let admit = || {
+            dispatcher.check_request_admission()?;
             if self.intaking
                 && let Some(caps) = self.caps
             {
@@ -1185,6 +1231,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }) {
             StartOutcome::Started(run) => Ok(Some(run)),
             StartOutcome::Unnamed => Ok(None),
+            StartOutcome::NotStarted(error) if error.is::<crate::pass::Degradation>() => {
+                Err(error.context(NotStarted("dispatch credential refused".into())))
+            }
             StartOutcome::NotStarted(error) => Err(NotStarted(format!("{error:#}")).into()),
             StartOutcome::Ambiguous(error) => Err(error),
         }

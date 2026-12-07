@@ -13,7 +13,15 @@ hourly.
 The steps of a train, each a pass:
 
 1. **bump**: a PR on the release repository raising the workspace version in
-   `Cargo.toml` and its path packages in `Cargo.lock`.
+   `Cargo.toml` and its path packages in `Cargo.lock`. The optional
+   `release.files` lists nested Cargo files that `--locked` needs raised with
+   them: a crate manifest declaring the workspace's version literally rather
+    than inheriting it, and a nested lockfile such as a fuzz crate's. For each
+    listed lockfile, `release.lockPackages` names the path packages to raise
+    so other workspaces' same-named packages keep their versions. A listed
+    file with nothing to raise, or that
+   is not a regular file at the edited commit, stalls; an unlisted one is not
+   detected, and its crate's lock entry still moves.
 2. **release**: once it merges into the default branch, and that branch's
    workspace version is still the train's, dispatch the release repository's
    release workflow with `version`. A tracking comment records the dispatch
@@ -212,8 +220,9 @@ identical reference in a `run` string is left untouched.
 ## Configuration
 
 The file comes from the caller's protected default branch; every key is
-required except `secureHost`, `callers`, `requestLimit`, `unreachedWorkflows`
-and `followReleasePins`, and unknown keys are refused. `callers`
+required except `release.files`, `release.lockPackages` (required for nested
+lockfiles), `secureHost`, `callers`, `requestLimit`,
+`unreachedWorkflows` and `followReleasePins`, and unknown keys are refused. `callers`
 may be omitted or empty. An example with an additive test fixture exception:
 
 ```json
@@ -239,6 +248,16 @@ from 1 to 2000, replaces `maxRequests`; the cap keeps a mistyped limit from
 spending the token's hourly allowance.
 
 ### Caller settings
+
+To include the two nested files in agentic-job's version bump,
+`cgwalters-forge/tracker` must set `release.files` in
+`.github/release-train/config.json` to
+`["crates/secure-host/Cargo.toml", "crates/secure-host/fuzz/Cargo.lock"]`
+and `release.lockPackages` to
+`{"crates/secure-host/fuzz/Cargo.lock": ["secure-host"]}`.
+Deploy those settings with a revision in `.github/workflows/release-train.yml`'s
+`env.AGENT_BOARD_REV` that includes support for `release.files`. Until both
+are deployed, the existing tracker configuration only bumps the root files.
 
 Deployment still requires `cgwalters-forge/tracker` to select a release containing
 this change in `.github/workflows/release-train.yml` (`env.AGENT_BOARD_REV` must

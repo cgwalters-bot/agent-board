@@ -1351,6 +1351,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             return Ok(format!("not started: {why}"));
         }
         let (dispatcher, workflow) = (apply.dispatcher, apply.workflow.clone());
+        dispatcher.check_request_admission()?;
         let candidates = fix_pools(&apply.pools, self.config);
         let pool = match self.paced(candidates.first().cloned(), &candidates) {
             Ok(pool) => pool,
@@ -1953,6 +1954,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             return Ok((false, format!("not started: {why}")));
         }
         let (dispatcher, workflow) = (apply.dispatcher, apply.workflow.clone());
+        dispatcher.check_request_admission()?;
         let candidates = fix_pools(&apply.pools, self.config);
         let turn = candidates
             .get((round as usize - 1) % candidates.len().max(1))
@@ -2159,6 +2161,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             return Ok((false, format!("not started: {why}")));
         }
         let (dispatcher, workflow) = (apply.dispatcher, apply.workflow.clone());
+        dispatcher.check_request_admission()?;
         let kind_pool = self.config.policy.kind_pool_choices(kind);
         let pool = match self.paced(kind_pool.first().cloned(), &kind_pool) {
             Ok(pool) => pool,

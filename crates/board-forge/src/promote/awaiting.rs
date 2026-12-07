@@ -115,7 +115,8 @@ impl<'a> Awaiting<'a> {
         Self {
             config,
             policies: Policies {
-                defer_transport: config.promote.as_ref().is_some_and(|p| p.retry_transport),
+                defer_transport: config.retry_transport
+                    || config.promote.as_ref().is_some_and(|p| p.retry_transport),
                 ..Policies::default()
             },
         }

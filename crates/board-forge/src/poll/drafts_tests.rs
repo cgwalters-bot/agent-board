@@ -127,6 +127,100 @@ fn draft_review_result_writer_names() {
     }
 }
 
+/// A run GitHub answers 404 for.
+const DELETED_RUN: u64 = 999;
+
+/// A newer Actions-bot review whose body is `kind`: `unrelated` cites a
+/// deleted run in the draft's repository without a result, `other-head`
+/// carries a result for another head, `foreign-run` carries this head's
+/// result but cites another repository's run, `deleted-run` carries this
+/// head's result but cites the deleted run, `withheld` withholds approval
+/// citing the review run, and anything else is the body.
+fn newer_bot_review(p: &Value, state: &str, kind: &str) -> Value {
+    let cite = |repo, run| format!("<!-- gh-aw-agentic-workflow: review, id: 1, run: https://github.com/{repo}/actions/runs/{run} -->");
+    let fence = |r: Value| format!("```{}\n{r}\n```\n", drafts::RESULT_FENCE);
+    let mut other = draft_result(p);
+    other["reviewed_head"] = "0".repeat(40).into();
+    let mut r = review(state, job(), HEAD, kind);
+    match kind {
+        "unrelated" => r["body"] = format!("Lint passed.\n{}", cite(DRAFT_REPO, DELETED_RUN)).into(),
+        "other-head" => r["body"] = format!("{}{}", fence(other), cite(DRAFT_REPO, DELETED_RUN)).into(),
+        "foreign-run" => r["body"] = format!("{}{}", fence(draft_result(p)), cite("cgwalters-forge/other", REVIEW_RUN)).into(),
+        "deleted-run" => r["body"] = format!("{}{}", fence(draft_result(p)), cite(DRAFT_REPO, DELETED_RUN)).into(),
+        "withheld" => r["body"] = format!("{WITHHELD}\n{}", cite(DRAFT_REPO, REVIEW_RUN)).into(),
+        _ => {}
+    }
+    r["submittedAt"] = "2026-10-12T02:00:40Z".into();
+    r
+}
+
+#[test]
+fn draft_review_result_review_states() {
+    use drafts::Bucket::{Deep, Quick};
+    // The result review's state, then any newer Actions-bot review's state
+    // and body kind. Only an approval, a veto or a result for this head
+    // supersedes the result.
+    for (state, newer, bucket) in [
+        ("APPROVED", None, Quick),
+        ("COMMENTED", None, Quick),
+        ("CHANGES_REQUESTED", None, Deep),
+        ("DISMISSED", None, Deep),
+        ("PENDING", None, Deep),
+        ("COMMENTED", Some(("CHANGES_REQUESTED", "")), Deep),
+        ("COMMENTED", Some(("COMMENTED", "withheld")), Deep),
+        ("COMMENTED", Some(("APPROVED", "")), Deep),
+        ("COMMENTED", Some(("COMMENTED", "unrelated")), Quick),
+        ("APPROVED", Some(("COMMENTED", "unrelated")), Quick),
+        ("APPROVED", Some(("COMMENTED", "other-head")), Quick),
+        ("APPROVED", Some(("COMMENTED", "foreign-run")), Quick),
+        ("APPROVED", Some(("COMMENTED", "deleted-run")), Deep),
+        ("COMMENTED", Some(("DISMISSED", "")), Quick),
+    ] {
+        let (mut fake, cfg) = draft_fixture();
+        fake.missing.push(format!("{API_ROOT}repos/{DRAFT_REPO}/actions/runs/{DELETED_RUN}"));
+        let p = fake.pulls.get_mut(&470).unwrap();
+        p["reviews"]["nodes"][0]["state"] = state.into();
+        if let Some((state, kind)) = newer {
+            let r = newer_bot_review(p, state, kind);
+            p["reviews"]["nodes"].as_array_mut().unwrap().push(r);
+        }
+        let out = draft_pass(&fake, &cfg, false, None);
+        assert_eq!(out.errors, 0, "{state}, {newer:?}: {:?}", out.lines);
+        let assessment = out.waits[0].review_bucket.as_ref().unwrap();
+        assert_eq!(assessment.bucket, bucket, "{state}, {newer:?}: {assessment:?}");
+        assert_eq!((out.merged, out.dispatched), (0, 0));
+        assert!(fake.writes.borrow().is_empty(), "{state}, {newer:?}");
+    }
+}
+
+#[test]
+fn draft_review_commented_result_completes_intake() {
+    use drafts::Bucket::{Deep, Quick};
+    // Intake must see the commented result, or a newer withheld review, as
+    // the head's review, not hold a review slot waiting for a run that
+    // already completed, nor follow a newer unrelated comment to a deleted run.
+    // A result citing a deleted run verifies nothing: the draft waits deep
+    // and intake takes a review slot, without an item error.
+    for (kind, bucket, reviewing) in [(None, Quick, 0), (Some("unrelated"), Quick, 0), (Some("other-head"), Quick, 0), (Some("withheld"), Deep, 0), (Some("deleted-run"), Deep, 1)] {
+        let (mut fake, cfg) = draft_fixture();
+        fake.missing.push(format!("{API_ROOT}repos/{DRAFT_REPO}/actions/runs/{DELETED_RUN}"));
+        let p = fake.pulls.get_mut(&470).unwrap();
+        p["reviews"]["nodes"][0]["state"] = "COMMENTED".into();
+        if let Some(kind) = kind {
+            let r = newer_bot_review(p, "COMMENTED", kind);
+            p["reviews"]["nodes"].as_array_mut().unwrap().push(r);
+        }
+        let out = draft_pass(&fake, &cfg, true, None);
+        assert_eq!(out.errors, 0, "{kind:?}: {:?}", out.lines);
+        assert_eq!((out.merged, out.dispatched), (0, 0), "{kind:?}: {:?}", out.lines);
+        let line = out.lines.iter().find(|l| l.contains("#470 ")).unwrap();
+        let label = if bucket == Quick { "review:quick" } else { "review:deep" };
+        assert!(line.contains(&format!("#470 draft: {label}")), "{kind:?}: {line}");
+        assert_eq!(out.reviewing, reviewing, "{kind:?}: {:?}", out.lines);
+        assert_eq!(out.waits[0].review_bucket.as_ref().unwrap().bucket, bucket);
+    }
+}
+
 #[test]
 fn draft_review_vetoes_forgery_staleness_and_incomplete_reads() {
     for bad in ["author", "run", "title", "interval", "job", "job-interval", "job-page", "reservation", "head", "result", "semantic", "risk", "description", "category", "evidence", "file-page", "file-count", "unknown-path", "rename", "ci-page", "ci-count", "ci-head", "ci-pending", "required", "reviews"] {

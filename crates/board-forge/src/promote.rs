@@ -140,6 +140,8 @@ impl std::fmt::Display for Command {
 }
 
 /// What the candidate read gates found, before the policy gate.
+// One short-lived value per candidate; boxing would only add indirection.
+#[allow(clippy::large_enum_variant)]
 enum Gates {
     /// The full line: an open upstream PR already has this head.
     Promoted(String),
@@ -159,6 +161,8 @@ enum Gates {
         /// The PR's own commits. Publication replays and confirms this one
         /// value, never a second read of the range.
         commits: rewrite::Commits,
+        /// The fork base tip the approved cut no longer is, if it moved.
+        moved: Option<String>,
     },
 }
 
@@ -437,6 +441,12 @@ pub(crate) fn targets(
     }
     let mut found = BTreeMap::new();
     for repo in names.into_values() {
+        if config
+            .deferred_midstreams
+            .contains(&repo.to_ascii_lowercase())
+        {
+            continue;
+        }
         let metadata = get(client, &format!("repos/{repo}"))?;
         let legacy = settings
             .forks
@@ -700,7 +710,10 @@ fn gates_impl(
     let ahead = compare["ahead_by"].as_u64().context("missing ahead_by")?;
     let behind = compare["behind_by"].as_u64().context("missing behind_by")?;
     hold!(ahead > 0, "already upstream (zero ahead)");
-    let fork_base = base_settled(client, repo, pull, introduced)?;
+    let Settled {
+        base: fork_base,
+        moved,
+    } = base_settled(client, config, repo, pull, introduced)?;
     let mut commits = match prior {
         Some(commits) => {
             hold!(
@@ -735,16 +748,32 @@ fn gates_impl(
     } else {
         String::new()
     };
+    let carry = moved.as_ref().map_or(String::new(), |tip| {
+        format!(
+            "; fork base moved to {tip} after the head was pushed: --apply carries the approval only if the approved commits rebase onto upstream with unchanged patch-ids"
+        )
+    });
     Ok(Gates::Ready {
         summary: dco.1,
-        detail: format!("{stack}; {}{rebase}", dco.0),
+        detail: format!("{stack}; {}{rebase}{carry}", dco.0),
         signoffs: dco.2,
         behind,
         fork_only,
         direct,
         tip,
         commits,
+        moved,
     })
+}
+
+/// Branch activity types that only add commits to the branch's tip.
+const FAST_FORWARDS: [&str; 3] = ["push", "pr_merge", "merge_queue_merge"];
+
+/// The fork base the approved cut is at, and the live tip if it moved since.
+#[derive(Debug, PartialEq, Eq)]
+struct Settled {
+    base: String,
+    moved: Option<String>,
 }
 
 const BASE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number baseRefName baseRef{target{oid}} baseChange:timelineItems(last:1,itemTypes:[BASE_REF_CHANGED_EVENT]){nodes{... on BaseRefChangedEvent{createdAt}}}}}}";
@@ -754,13 +783,17 @@ const BASE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repos
 /// range. Approval times cannot bind it: a review submitted after a base move
 /// may come from a diff loaded before it. A later retarget or tip move holds
 /// for a new head rather than proving the PR's commits unchanged with a second
-/// derivation.
+/// derivation. With `promote.carryRebasedApproval`, a tip move instead keeps
+/// the cut at the tip the head was pushed on and reports the moved tip;
+/// publication must then rebase that cut onto upstream with unchanged
+/// patch-ids.
 fn base_settled(
     client: &(impl Rest + Transport),
+    config: &Config,
     repo: &str,
     pull: &Value,
     introduced: OffsetDateTime,
-) -> Result<String> {
+) -> Result<Settled> {
     let branch = pull["base"]["ref"]
         .as_str()
         .context("missing base branch")?;
@@ -812,11 +845,89 @@ fn base_settled(
         );
     }
     let event = event.context("missing base activity")?;
+    if at(&event["timestamp"])? < introduced {
+        return Ok(Settled {
+            base: sha.to_owned(),
+            moved: None,
+        });
+    }
     hold!(
-        at(&event["timestamp"])? < introduced,
+        config
+            .promote
+            .as_ref()
+            .is_some_and(|p| p.carry_rebased_approval),
         "fork base {branch} moved after the PR's head was pushed; push a new head and approve it"
     );
-    Ok(sha.to_owned())
+    // The tip when the head was pushed is the cut no review of it predates.
+    let history = get(client, &format!("{activity}&per_page={PAGE_SIZE}"))?;
+    let history = history
+        .as_array()
+        .context("branch activity is not an array")?;
+    ensure!(history.len() <= PAGE_SIZE, "oversized branch activity");
+    let mut approved: Option<(OffsetDateTime, &str)> = None;
+    for event in history {
+        ensure!(event["ref"] == reference, "branch activity for another ref");
+        let time = at(&event["timestamp"])?;
+        hold!(
+            time != introduced,
+            "fork base {branch} moved in the second the PR's head was pushed; push a new head and approve it"
+        );
+        if time < introduced && approved.is_none_or(|(newest, _)| time > newest) {
+            let after = event["after"]
+                .as_str()
+                .filter(|s| oid(s))
+                .context("invalid branch activity commit")?;
+            approved = Some((time, after));
+        }
+    }
+    let (_, approved) = approved.ok_or_else(|| {
+        Held(format!(
+            "fork base {branch} moved more than {PAGE_SIZE} times after the PR's head was pushed; push a new head and approve it"
+        ))
+    })?;
+    // A review shows the diff from the head's merge base with the tip it was
+    // loaded against. Fast-forwards chained from the approved tip make every
+    // such tip an ancestor of the live one, so the live tip's merge base being
+    // the approved tip's means no review was shown a shorter range: a base
+    // that took in some of the PR's commits (even reverted again) hides them.
+    let mut previous = approved;
+    for event in history.iter().rev() {
+        if at(&event["timestamp"])? < introduced {
+            continue;
+        }
+        hold!(
+            FAST_FORWARDS.contains(&event["activity_type"].as_str().unwrap_or_default())
+                && event["before"] == previous,
+            "fork base {branch} was not fast-forwarded from {approved} after the PR's head was pushed; push a new head and approve it"
+        );
+        previous = event["after"]
+            .as_str()
+            .context("invalid branch activity commit")?;
+    }
+    ensure!(
+        previous == sha,
+        "branch activity does not end at the live tip"
+    );
+    let head = pull["head"]["sha"]
+        .as_str()
+        .filter(|s| oid(s))
+        .context("invalid head SHA")?;
+    let merge_base = |tip: &str| -> Result<Value> {
+        let range = get(
+            client,
+            &format!("repos/{repo}/compare/{tip}...{head}?per_page=1"),
+        )?;
+        Ok(range["merge_base_commit"]["sha"].clone())
+    };
+    let reviewed = merge_base(approved)?;
+    hold!(
+        reviewed.as_str().is_some_and(oid) && merge_base(sha)? == reviewed,
+        "fork base {branch} moved to {sha}, which contains some of the PR's commits, after its head was pushed; push a new head and approve it"
+    );
+    Ok(Settled {
+        base: approved.to_owned(),
+        moved: (approved != sha).then(|| sha.to_owned()),
+    })
 }
 
 mod drafts;
@@ -829,7 +940,7 @@ mod text;
 pub use drafts::repair_drafts;
 pub use publish::apply;
 pub use repair::repair;
-pub(crate) use text::midstream_brief;
+pub(crate) use text::{Placement, applied_footer, midstream_brief};
 
 fn comparison(client: &impl Rest, path: &str, head: &str) -> Result<Value> {
     let mut first: Option<Value> = None;
@@ -1584,7 +1695,7 @@ fn evaluate_noting(
         &format!("repos/{head_repo}/activity?ref={encoded}&direction=desc"),
     )?;
     let head = pull["head"]["sha"].as_str().context("missing head")?;
-    let (pushed, introduced) = push_time(&activity, &reference, head, now)?;
+    let (pushed, introduced) = push_time(&activity, &reference, head)?;
     let comments = pages(client, &format!("repos/{repo}/issues/{number}/comments"))?;
     // REST's second-resolution created/updated timestamps cannot prove no edit:
     // a collaborator could replace the operator's text in the same second.
@@ -1599,16 +1710,18 @@ fn evaluate_noting(
     // a malformed latest review could look like no permission and disappear
     // from the pass without reporting the unreadable evidence.
     let mut previous = None;
+    // Only the operator's reviews decide; another user's late review is ignored.
+    let mut operator_reviewed = None;
     let mut ids = BTreeSet::new();
     for review in &reviews {
         let id = review["id"].as_u64().context("missing review id")?;
         ensure!(ids.insert(id), "duplicate review evidence");
         ensure!(review["user"]["login"].is_string(), "missing review author");
         ensure!(review["state"].is_string(), "missing review state");
-        if review["user"]["login"]
+        let operator = review["user"]["login"]
             .as_str()
-            .is_some_and(|a| a.eq_ignore_ascii_case(&config.operator))
-        {
+            .is_some_and(|a| a.eq_ignore_ascii_case(&config.operator));
+        if operator {
             ensure!(
                 matches!(
                     review["state"].as_str(),
@@ -1619,10 +1732,13 @@ fn evaluate_noting(
         }
         let submitted = at(&review["submitted_at"])?;
         ensure!(
-            submitted <= now && previous.is_none_or(|p| submitted >= p),
+            previous.is_none_or(|p| submitted >= p),
             "out-of-order reviews"
         );
         previous = Some(submitted);
+        if operator {
+            operator_reviewed = Some(submitted);
+        }
     }
     let on_approval = config.promote.as_ref().is_some_and(|p| p.on_approval);
     if !on_approval && pull["draft"] != false {
@@ -1703,6 +1819,15 @@ fn evaluate_noting(
             }
         }
     }
+    // Evidence from while this pass runs is not disorder: the next pass sees it
+    // before `now`. Unlike a late comment it cannot simply be skipped, as a push
+    // stales any command and approval selection would need to stop at `now`.
+    // Held only once the whole observation has validated.
+    hold!(pushed < now, "push after the pass clock; next pass decides");
+    hold!(
+        operator_reviewed.is_none_or(|p| p <= now),
+        "review after the pass clock; next pass decides"
+    );
     // Only on a draft: approving a ready fork PR may mean merging it into the
     // fork alone, and must not post it upstream.
     if on_approval && pull["draft"] == true && command.is_none() {
@@ -1841,16 +1966,16 @@ fn approval(
 }
 
 /// Complete authenticated chain, including force-pushes back to an old oid:
-/// the head's latest push and the first time the branch was set to it.
+/// the head's latest push and the first time the branch was set to it. The
+/// latest push may follow the pass clock; the caller holds on that.
 fn push_time(
     events: &[Value],
     reference: &str,
     head: &str,
-    now: OffsetDateTime,
 ) -> Result<(OffsetDateTime, OffsetDateTime)> {
     ensure!(!events.is_empty(), "missing branch activity");
     let mut expected = head;
-    let mut previous = now;
+    let mut previous = None;
     for event in events {
         let time = at(&event["timestamp"])?;
         let before = event["before"]
@@ -1858,7 +1983,9 @@ fn push_time(
             .filter(|s| oid(s))
             .context("invalid activity before")?;
         ensure!(
-            event["ref"] == reference && event["after"] == expected && time < previous,
+            event["ref"] == reference
+                && event["after"] == expected
+                && previous.is_none_or(|p| time < p),
             "ambiguous or out-of-order branch activity"
         );
         ensure!(
@@ -1876,7 +2003,7 @@ fn push_time(
             "unknown branch activity"
         );
         expected = before;
-        previous = time;
+        previous = Some(time);
     }
     ensure!(
         expected == "0".repeat(40)

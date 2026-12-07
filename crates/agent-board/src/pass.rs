@@ -604,6 +604,23 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
         return Ok(());
     }
     let own = args.apply.then(|| apply_mode(limits)).transpose()?;
+    // Refuse before forge writes if the configured state cannot be saved
+    // afterward because its directory is missing or is not a directory.
+    if let (Some(None), Some(state)) = (&own, &config.state) {
+        let parent = Path::new(state)
+            .parent()
+            .with_context(|| format!("state file {state} has no parent directory"))?;
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        ensure!(
+            parent.is_dir(),
+            "state file parent {} must be an existing directory; create it or change the configured state path",
+            parent.display()
+        );
+    }
     writeln!(
         out,
         "pass: {}",
@@ -636,7 +653,9 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             // No wait under a rate limit outlasts the pass's time bound,
             // which starts with it.
             let deadline = Instant::now() + Duration::from_secs(pass::PASS_SECONDS_LIMIT);
-            let client = pass_client()?.retry_within(deadline);
+            let client = pass_client()?
+                .retry_within(deadline)
+                .retry_read_transport(config.retry_transport);
             match (seed, record) {
                 (Some((seed, _)), Some(path)) => {
                     let seeded = Seeded {
@@ -674,8 +693,11 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                         Some(Some(own)) => Mode::Actions(own),
                         Some(None) => Mode::Local,
                     };
-                    let dispatcher = Client::from_var("DISPATCH_TOKEN")
-                        .map(|dispatcher| dispatcher.retry_within(deadline));
+                    let dispatcher = Client::from_var("DISPATCH_TOKEN").map(|dispatcher| {
+                        dispatcher
+                            .retry_within(deadline)
+                            .retry_read_transport(config.retry_transport)
+                    });
                     let dispatcher = dispatcher.as_ref().unwrap_or(&client);
                     let ran = runtime.block_on(pass::run_with_response_cache(
                         &client,
@@ -691,7 +713,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                             mode,
                             run_attempt(),
                             (now, time::OffsetDateTime::now_utc()),
-                            ran.as_ref().ok(),
+                            ran.as_ref(),
                         )?;
                         Some((out, document))
                     });

@@ -196,6 +196,9 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
                     | "baseFailures"
                     | "stopRepeatedEmpty"
                     | "landableFirst"
+                    | "fixRecommendations"
+                    | "waitRunnerTimeouts"
+                    | "runReports"
             )
         {
             catalog.insert(format!("pr.{name}"), Bool);
@@ -245,13 +248,20 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
     if !forgejo {
         for name in [
             "holds.memoEpicActivity",
+            "maintain.today",
             "operatorIntakeFirst",
+            "stopOnAuthenticationLoss",
             "pr.baseFailures",
+            "pr.fixRecommendations",
             "pr.landableFirst",
             "pr.recoverAutoMergeQueue",
+            "pr.runReports",
             "pr.stopRepeatedEmpty",
+            "pr.waitRunnerTimeouts",
+            "promote.carryRebasedApproval",
             "promote.retryTransport",
             "replanIndependentPr",
+            "retryTransport",
         ] {
             off.display_only.classify(source, name.to_owned(), Bool);
         }

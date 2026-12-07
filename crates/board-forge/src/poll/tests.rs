@@ -9,6 +9,7 @@ include!("dependencies_tests.rs");
 include!("report_tests.rs");
 include!("recovery_tests.rs");
 include!("recurring_blockers_tests.rs");
+include!("recommendations_tests.rs");
 include!("publication_tests.rs");
 
 /// A marker as a pass with the default attribution posts it.
@@ -2475,6 +2476,145 @@ fn only_the_actions_bot_by_id_is_the_job() {
     );
 }
 
+#[test]
+fn prose_after_the_reviewed_head_does_not_change_its_identity() {
+    for (state, verdict, line, expected) in [
+        (
+            "CHANGES_REQUESTED",
+            Review::ChangesRequested,
+            format!(
+                "Reviewed head `{HEAD}` against merge base `df1da18b8ea9444fb71800bea5f0a7a29ab645eb`. No earlier verdict or review-history IDs were available."
+            ),
+            " against merge base",
+        ),
+        (
+            "APPROVED",
+            Review::Approved,
+            format!(
+                "Reviewed head: `{HEAD}`. The three pins match upstream `v2.90.10`; the action entry point, installer, and checksum-pinned `just@1.58.0` manifest are unchanged."
+            ),
+            ". The three pins",
+        ),
+    ] {
+        let body = format!("VERDICT: {state}\n\n{line}");
+        let (oid, suffix) = body.lines().find_map(reviewed_head_line).unwrap();
+        assert_eq!(oid, HEAD);
+        assert!(suffix.starts_with(expected), "{suffix}");
+        let p = pull(
+            "pull-470",
+            json!({"reviews": {"nodes": [review(state, job(), HEAD, &body)]}}),
+        );
+        assert_eq!(
+            review_at_head(&p, &config(), review_run(&p).as_ref()),
+            Some(verdict)
+        );
+        let old = "a".repeat(40);
+        for (attached, names_head, other_comment) in [
+            (old.as_str(), true, false),
+            ("", true, false),
+            (old.as_str(), false, false),
+            (old.as_str(), true, true),
+        ] {
+            let body = if names_head {
+                body.clone()
+            } else {
+                body.replace(HEAD, &old)
+            };
+            let mut r = review(state, job(), attached, &body);
+            if attached.is_empty() {
+                r["commit"] = Value::Null;
+            }
+            let mut reviews = vec![r];
+            if other_comment {
+                reviews.push(review(
+                    "COMMENTED",
+                    user("another-user"),
+                    HEAD,
+                    "A comment.",
+                ));
+            }
+            let mut fake = github();
+            fake.pulls.insert(
+                470,
+                pull("pull-470", json!({"reviews": {"nodes": reviews}})),
+            );
+            let outcome = run(
+                &fake,
+                &fake,
+                &config(),
+                State::default(),
+                &[],
+                &[REPO.into()],
+                None,
+                now(),
+            )
+            .unwrap();
+            assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+            let wait = format!("wait: {NO_REVIEW}");
+            let why = " [head review not counted: review body names this head but GitHub did not attach it to this commit]";
+            let expected = if names_head {
+                format!("{wait}{why}")
+            } else {
+                wait
+            };
+            assert!(
+                outcome.lines.iter().any(|line| line.ends_with(&expected)),
+                "{:?}",
+                outcome.lines
+            );
+        }
+    }
+    assert_eq!(
+        reviewed_head_line(&format!(
+            "Reviewed admitted head {HEAD} (diff against merge-base abcdef0 on main)"
+        ))
+        .map(|(oid, _)| oid == HEAD),
+        Some(true)
+    );
+    for malformed in [
+        format!("Reviewed head: {HEAD}a. Too long."),
+        format!("Reviewed head: `{HEAD}. No closing backtick."),
+        format!("Reviewed head: `{}`. Abbreviated.", &HEAD[..7]),
+    ] {
+        assert_eq!(reviewed_head_line(&malformed), None, "{malformed}");
+    }
+}
+
+#[test]
+fn poll_logs_why_a_head_review_was_not_counted() {
+    let mut fake = github();
+    let mut r = review("CHANGES_REQUESTED", job(), HEAD, "VERDICT: CHANGES");
+    r["body"] =
+        format!("VERDICT: CHANGES\nReviewed head `{HEAD}`. Do not echo this review body.").into();
+    fake.pulls
+        .insert(470, pull("pull-470", json!({"reviews": {"nodes": [r]}})));
+    let outcome = run(
+        &fake,
+        &fake,
+        &config(),
+        State::default(),
+        &[],
+        &[REPO.into()],
+        None,
+        now(),
+    )
+    .unwrap();
+    assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+    assert!(
+        outcome.lines.iter().any(|line| line.contains(&format!(
+            "wait: {NO_REVIEW} [head review not counted: no unambiguous run citation]"
+        ))),
+        "{:?}",
+        outcome.lines
+    );
+    assert!(
+        !outcome
+            .lines
+            .iter()
+            .any(|line| line.contains("Do not echo"))
+    );
+}
+
 /// The Actions bot's approval of a green head merges only as the review
 /// workflow's own run, on `pull_request_target`, of a dispatch pull request
 /// from the bot's fork into a public repository. Every other workflow of
@@ -2687,6 +2827,11 @@ fn the_job_verdict_needs_its_runs_provenance() {
             now(),
         );
         assert_eq!(got.action, action, "{name}: {}", got.reason);
+        assert_eq!(
+            uncounted_head_review(&p, run.as_ref(), &config).is_some(),
+            action != "merge",
+            "{name}"
+        );
     }
     // The bot's pull request from a branch of the base repository gets no
     // fix round, so neither the job's verdict nor its absence is waited
@@ -3399,8 +3544,11 @@ struct Fake {
     missing: Vec<String>,
     /// URLs GitHub answers 500 for.
     failing: Vec<String>,
+    /// A REST read whose transport retries are exhausted.
+    exhausted_read: Option<String>,
     downloads: BTreeMap<String, Vec<u8>>,
     pulls: BTreeMap<u64, Value>,
+    pull_read_error: Option<(u64, bool)>,
     /// Leave `Link` out of 304s, as a response without metadata may.
     bare_304: bool,
     sent: RefCell<Vec<(String, Option<String>)>>,
@@ -3511,6 +3659,9 @@ impl Rest for Fake {
         }
         if self.failing.iter().any(|m| m == url) {
             bail!("GET {url}: GitHub HTTP status 500: boom");
+        }
+        if self.exhausted_read.as_deref() == Some(url) {
+            return Err(ReadTransportExhausted.into());
         }
         let (etag, modified, next, body) = self
             .rest
@@ -3721,6 +3872,15 @@ impl Transport for Fake {
         );
         self.run_path_reads.borrow_mut().push(run_path);
         let number = variables["number"].as_u64().unwrap();
+        if let Some((unread, transport)) = self.pull_read_error
+            && unread == number
+        {
+            return Err(if transport {
+                ReadTransportExhausted.into()
+            } else {
+                crate::github::AuthenticationRequired.into()
+            });
+        }
         let mut pull = self.pulls[&number].clone();
         if *self.labelled.borrow() {
             pull["labels"]["nodes"] = json!([{"name": LABEL}]);
@@ -3754,6 +3914,12 @@ impl Transport for Fake {
             for (key, value) in fields {
                 pull[key] = value.clone();
             }
+        }
+        if !query
+            .split('{')
+            .any(|prefix| prefix.split_whitespace().last() == Some("baseRef"))
+        {
+            pull.as_object_mut().unwrap().remove("baseRef");
         }
         if !stack {
             pull.as_object_mut().unwrap().remove("stackChange");
@@ -3878,6 +4044,39 @@ fn configured_pass(
     .unwrap();
     assert!(fake.writes.borrow().is_empty(), "a preview wrote");
     outcome
+}
+
+#[test]
+fn exhausted_pull_read_defers_only_that_item() {
+    for transport in [true, false] {
+        let mut fake = github();
+        fake.page(
+            &format!("repos/{REPO}/pulls?state=open&per_page=100"),
+            None,
+            None,
+            json!([{"number": 469, "user": {"login": BOT}},
+                   {"number": 470, "user": {"login": BOT}}]),
+        );
+        fake.pull_read_error = Some((469, transport));
+        let outcome = pass(&fake, State::default(), &[], &[REPO]);
+        assert_eq!(
+            outcome.errors,
+            usize::from(!transport),
+            "{:?}",
+            outcome.lines
+        );
+        assert!(outcome.undecided.contains(REPO));
+        assert!(!outcome.decided.contains(&(REPO.into(), 469)));
+        assert!(outcome.decided.contains(&(REPO.into(), 470)));
+        if transport {
+            assert!(
+                outcome
+                    .lines
+                    .iter()
+                    .any(|line| line.starts_with(&format!("{REPO}#469 skipped:")))
+            );
+        }
+    }
 }
 
 /// With `waitPriorFix`, a change request on a head that the previous

@@ -200,7 +200,9 @@ A pass captures one clock and performs these stages in order:
      1 and 2 seconds, only while the pass's existing bounds allow. If it still
      fails with a transient transport error, `promote skipped` names the PR,
      the view is marked incomplete, and evaluation continues without counting
-     a pass failure. Discovery and non-transient errors are unchanged. The summary adds
+      a pass failure. The pass-wide `retryTransport` setting does the retries in
+      the client and also defers exhausted candidate reads, without stacking retry
+      loops. Non-transient errors are unchanged. The summary adds
     `, promote held N (publication prep P, refused R), oldest OWNER/REPO#N
     approved 3d04h ago` for holds whose draft approval the view verified.
     Prep covers rebase, DCO rewrite or unverified staging after the preview's

@@ -4783,6 +4783,71 @@ fn pass_local_apply_needs_both_caps() {
 }
 
 #[test]
+fn pass_local_apply_requires_state_parent_before_authentication() {
+    let dir = std::env::temp_dir().join(format!("agent-board-state-parent-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("existing")).unwrap();
+    std::fs::write(dir.join("existing/state.json"), b"untouched state").unwrap();
+    std::fs::write(dir.join("not-a-directory"), b"untouched file").unwrap();
+    let mut config: Value =
+        serde_json::from_str(include_str!("../../../fixtures/pass/config.json")).unwrap();
+
+    for (state, apply, invalid_parent) in [
+        ("missing/state.json", true, Some("missing")),
+        ("not-a-directory/state.json", true, Some("not-a-directory")),
+        ("existing/state.json", true, None),
+        ("state.json", true, None),
+        ("missing/state.json", false, None),
+        ("not-a-directory/state.json", false, None),
+    ] {
+        config["state"] = state.into();
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        let mut command = command();
+        command
+            .args(["pass", "--config", "config.json"])
+            .current_dir(&dir)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("DISPATCH_TOKEN")
+            .env_remove("GITHUB_ACTIONS")
+            .env("PATH", "");
+        if apply {
+            command.args(["--apply", "--max-dispatch", "1", "--max-writes", "3"]);
+        }
+        let result = command
+            .assert()
+            .code(if invalid_parent.is_some() { 1 } else { 4 });
+        let output = result.get_output();
+        let error = String::from_utf8_lossy(&output.stderr);
+        if let Some(parent) = invalid_parent {
+            assert!(
+                error.contains(&format!("state file parent {parent}")),
+                "{error}"
+            );
+            assert!(error.contains("create it"), "{error}");
+            assert!(!error.contains("gh auth login"), "{error}");
+            assert!(output.stdout.is_empty());
+        } else {
+            assert!(error.contains("gh auth login for github.com"), "{error}");
+            if !apply {
+                assert_eq!(output.stdout, b"pass: preview\n");
+            }
+        }
+        assert!(!dir.join("missing").exists());
+        assert!(!dir.join("state.json").exists());
+        assert_eq!(
+            std::fs::read(dir.join("existing/state.json")).unwrap(),
+            b"untouched state"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("not-a-directory")).unwrap(),
+            b"untouched file"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pass_public_state_rejected_pass_leaves_an_aliased_input_unchanged() {
     let ledger = br#"{"schema":"living-status-ledger","entries":{}}"#.as_slice();
     // The state path names the ledger, or the configuration itself with a

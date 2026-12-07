@@ -1,5 +1,5 @@
 //! Trusted GitHub repository-list sources, expanded before policy validation.
-use crate::github::{API_ROOT, is_github_login};
+use crate::github::{API_ROOT, ReadTransportExhausted, is_github_login};
 use crate::poll::{Rest, validate_repository};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -110,6 +110,12 @@ enum Visibility {
 #[derive(Debug, Default)]
 pub struct Sources(BTreeMap<String, Vec<Value>>);
 
+#[derive(Debug)]
+pub struct Resolution {
+    pub(crate) midstreams: Vec<String>,
+    pub(crate) deferred: BTreeSet<String>,
+}
+
 impl Sources {
     /// Extract sources only from repository-list keys, not arbitrary arrays
     /// (briefs, labels, pools, paths or untrusted embedded documents).
@@ -198,11 +204,12 @@ impl Sources {
         value: &mut Value,
         client: &impl Rest,
         lines: &mut Vec<String>,
-    ) -> Result<Option<Vec<String>>> {
+    ) -> Result<Option<Resolution>> {
         let deadline = Instant::now() + Duration::from_secs(RESOLUTION_SECONDS);
         let mut cache = BTreeMap::new();
         let mut inventories = BTreeMap::new();
         let mut midstreams = BTreeMap::new();
+        let mut deferred = BTreeSet::new();
         let metadata = self
             .0
             .values()
@@ -319,7 +326,13 @@ impl Sources {
                             }
                         }
                         let (repos, mappings) = metadata_listing(
-                            client, &org, topic, inventory, &explicit, deadline, lines,
+                            client,
+                            &org,
+                            topic,
+                            inventory,
+                            &explicit,
+                            deadline,
+                            (lines, &mut deferred),
                         )?;
                         midstreams.extend(mappings);
                         cache.insert(key.clone(), repos);
@@ -382,9 +395,10 @@ impl Sources {
                     }
                 }
             }
-            Ok(Some(
-                midstreams.into_values().map(|(name, _)| name).collect(),
-            ))
+            Ok(Some(Resolution {
+                midstreams: midstreams.into_values().map(|(name, _)| name).collect(),
+                deferred,
+            }))
         } else {
             Ok(None)
         }
@@ -443,7 +457,7 @@ fn metadata_listing(
     inventory: &[Value],
     explicit: &BTreeSet<String>,
     deadline: Instant,
-    lines: &mut Vec<String>,
+    (lines, deferred): (&mut Vec<String>, &mut BTreeSet<String>),
 ) -> Result<(Vec<String>, Mappings)> {
     let mut repos = Vec::new();
     let mut mappings = BTreeMap::new();
@@ -481,9 +495,22 @@ fn metadata_listing(
                         Instant::now() < deadline,
                         "organization resolution deadline reached"
                     );
-                    let response = client
-                        .get(&format!("{API_ROOT}repos/{name}"), None)
-                        .with_context(|| format!("read midstream parent {name}"))?;
+                    let response = match client.get(&format!("{API_ROOT}repos/{name}"), None) {
+                        // A dynamically admitted fork can be left out entirely.
+                        // An explicit follow survives exclusion and still needs
+                        // the no-merge protection that comes from this read.
+                        Err(error) if !explicitly_named && error.is::<ReadTransportExhausted>() => {
+                            excluded += 1;
+                            deferred.insert(name.to_ascii_lowercase());
+                            lines.push(format!(
+                                "repositories: skipped {name}: read midstream parent: {error:#}; try next pass"
+                            ));
+                            continue;
+                        }
+                        result => {
+                            result.with_context(|| format!("read midstream parent {name}"))?
+                        }
+                    };
                     ensure!(
                         response.status == 200,
                         "{name}: metadata returned {}",
@@ -844,7 +871,7 @@ mod tests {
                 usize::from(promoted),
                 "{case}"
             );
-            assert_eq!(resolved.len(), usize::from(promoted), "{case}");
+            assert_eq!(resolved.midstreams.len(), usize::from(promoted), "{case}");
             assert!(
                 !lines
                     .iter()
@@ -888,6 +915,57 @@ mod tests {
                 ),
                 "{case}"
             );
+        }
+    }
+
+    #[test]
+    fn exhausted_parent_read_excludes_only_dynamically_discovered_fork() {
+        struct UnreadableParent(bool);
+
+        impl Rest for UnreadableParent {
+            fn get(&self, _: &str, _: Option<(&str, &str)>) -> Result<RestResponse> {
+                Err(if self.0 {
+                    ReadTransportExhausted.into()
+                } else {
+                    crate::github::AuthenticationRequired.into()
+                })
+            }
+
+            fn send(&self, _: &str, _: &str, _: &Value) -> Result<(u16, Value)> {
+                panic!("repository resolution must not write")
+            }
+        }
+
+        let repo = "team/staged";
+        let inventory = [
+            json!({"full_name":repo,"fork":true,"topics":["bot-midstream"],"custom_properties":{}}),
+            json!({"full_name":"team/owned","fork":false,"topics":[],"custom_properties":{}}),
+        ];
+        for (transport, explicit) in [(true, false), (true, true), (false, false)] {
+            let mut lines = Vec::new();
+            let mut deferred = BTreeSet::new();
+            let included = BTreeSet::from_iter(explicit.then_some(repo.to_owned()));
+            let result = metadata_listing(
+                &UnreadableParent(transport),
+                "team",
+                "bot-midstream",
+                &inventory,
+                &included,
+                Instant::now() + Duration::from_secs(60),
+                (&mut lines, &mut deferred),
+            );
+            if transport && !explicit {
+                let (repos, mappings) = result.unwrap();
+                assert_eq!(repos, ["team/owned"]);
+                assert!(mappings.is_empty());
+                assert_eq!(deferred, BTreeSet::from([repo.to_owned()]));
+                assert!(lines[0].contains("skipped team/staged"));
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "read midstream parent team/staged"
+                );
+            }
         }
     }
 
@@ -978,7 +1056,9 @@ mod tests {
             let result = sources.resolve(&mut value, &replay, &mut Vec::new());
             assert_eq!(result.is_ok(), valid, "{case}: {result:?}");
             if valid {
-                assert_eq!(result.unwrap(), Some(vec!["team/repo".to_owned()]));
+                let resolved = result.unwrap().unwrap();
+                assert_eq!(resolved.midstreams, ["team/repo"]);
+                assert!(resolved.deferred.is_empty());
                 assert_eq!(value["pr"]["noMerge"], json!(["team/repo"]));
                 assert_eq!(value["workRepositories"], json!(["team/repo"]));
             }

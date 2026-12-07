@@ -20,6 +20,9 @@ pub struct Decision {
     /// whose reason [`PollPolicy::stop_reasons`] quotes. A step that replaces
     /// the stop, such as a broken stack's, does not carry it.
     pub empty_run: bool,
+    /// A fix round counted after the marker's completed run left the head
+    /// unchanged ([`next_round`]), which [`PollPolicy::run_reports`] can hold.
+    pub counted: bool,
     /// This decision came from exhausting the ordinary fix-round budget, or
     /// from [`PollPolicy::stop_repeated_empty`] ending it early.
     pub fix_limit: bool,
@@ -104,6 +107,7 @@ pub(super) fn step(action: &'static str, reason: impl Into<String>) -> Decision 
         waiting: WaitReason::Person,
         infrastructure: None,
         empty_run: false,
+        counted: false,
         fix_limit: false,
         fix_exhausted: false,
     }
@@ -449,6 +453,7 @@ pub(super) fn next_round(
     }
     Decision {
         round: Some(round),
+        counted: true,
         ..step(
             "fix",
             format!(
@@ -656,6 +661,7 @@ pub(super) fn decide_followup(
                     waiting: WaitReason::Person,
                     infrastructure: None,
                     empty_run: false,
+                    counted: false,
                     fix_limit: false,
                     fix_exhausted: false,
                 };
@@ -699,6 +705,7 @@ pub(super) fn decide_followup(
                     waiting: WaitReason::Person,
                     infrastructure: None,
                     empty_run: false,
+                    counted: false,
                     fix_limit: false,
                     fix_exhausted: false,
                 };
@@ -776,6 +783,7 @@ pub(super) fn decide_followup(
                 waiting: WaitReason::Person,
                 infrastructure: None,
                 empty_run: false,
+                counted: false,
                 fix_limit: false,
                 fix_exhausted: false,
             };
@@ -797,6 +805,7 @@ pub(super) fn decide_followup(
                 waiting: WaitReason::Person,
                 infrastructure: None,
                 empty_run: false,
+                counted: false,
                 fix_limit: false,
                 fix_exhausted: false,
             };
@@ -835,6 +844,7 @@ pub(super) fn decide_followup(
             waiting: WaitReason::Person,
             infrastructure: None,
             empty_run: false,
+            counted: false,
             fix_limit: false,
             fix_exhausted: false,
         };
@@ -913,11 +923,7 @@ pub(super) fn decide_followup(
             };
         }
         return if !checks.pending.is_empty() {
-            step(
-                "wait",
-                format!("{CHECKS_PENDING}{}", checks.pending.join(", ")),
-            )
-            .followed(None)
+            checks.pending_decision()
         } else if pull["mergeable"] != "MERGEABLE" {
             step("wait", format!("{MERGEABILITY}{base} not known yet")).followed(None)
         } else {
@@ -931,7 +937,9 @@ pub(super) fn decide_followup(
     // `readyFirstPartyDrafts` only replaces this fallback, after every
     // recovery path above has passed it by; what it refuses stays here.
     if draft {
-        return if harness && first_party_draft(config, pull) && !placeholder_commits(pull) {
+        return if !checks.runner_timeouts.is_empty() {
+            checks.pending_decision()
+        } else if harness && first_party_draft(config, pull) && !placeholder_commits(pull) {
             match draft_readiness_hold(pull) {
                 Some(why) => draft_handoff(why),
                 None if marker.sha.as_deref() == Some(head)
@@ -993,11 +1001,7 @@ pub(super) fn decide_followup(
         );
     }
     if !checks.pending.is_empty() {
-        return step(
-            "wait",
-            format!("{CHECKS_PENDING}{}", checks.pending.join(", ")),
-        )
-        .followed(None);
+        return checks.pending_decision();
     }
     // GitHub works mergeability out again after every push to either side; an
     // answer that is not in yet is neither a conflict nor a go-ahead.

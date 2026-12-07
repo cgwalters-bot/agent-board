@@ -13,7 +13,7 @@
 //! costs one query a pass.
 use crate::caps::{self, Kind};
 use crate::dispatch::{GitHub, Handle, Start, StartOutcome, Target};
-use crate::github::{API_ROOT, Transport, is_github_login};
+use crate::github::{API_ROOT, ReadTransportExhausted, Transport, is_github_login};
 use crate::{Footer, overlap};
 use anyhow::{Context, Result, bail, ensure};
 use board_core::{NEEDS_HUMAN_LABEL as LABEL, admission};
@@ -40,6 +40,7 @@ mod overlap_recovery;
 pub mod pace;
 mod publication;
 pub mod quiet;
+mod recommendations;
 mod recovery;
 mod recurring_blockers;
 pub mod report;
@@ -113,6 +114,8 @@ const STOP_RETRY_HOURS: i64 = 12;
 const STOP_RETRY_DOUBLINGS: u64 = 5;
 /// What a stop's text starts with, before its reason ([`Pass::stop`]).
 const STOPPED: &str = "The poll stopped following this pull request: ";
+/// What the marker `stopRetries` writes before its removal starts with.
+const RETRIED: &str = "The poll follows this pull request again: its stop on `";
 /// After the operator's login, what a stop that requested their review says.
 const REQUESTED_STOP: &str = "'s review is requested";
 pub const STALLED_HEAD_SUFFIX: &str = "; stalled-head: ";
@@ -144,6 +147,14 @@ const DISPATCH_EVENT: &str = "workflow_dispatch";
 const MISSING_DATA_ANNOTATION: &str =
     "the run handed back no result because required data was missing; see the run summary";
 const MISSING_DATA_PAGE_LIMIT: usize = 100;
+
+/// At most two reads per candidate, in addition to the pass's request budget.
+const RUNNER_TIMEOUT_CHECK_LIMIT: usize = 5;
+
+const GITHUB_ACTIONS_APP_ID: u64 = 15368;
+
+const RUNNER_TIMEOUT_ANNOTATION: &str =
+    "The job has exceeded the maximum execution time while awaiting a runner for 24h0m0s";
 /// Where a repository's workflows are, as a run's `path` gives them.
 const WORKFLOWS_DIR: &str = ".github/workflows/";
 /// The connections of `PULL_QUERY` the decision reads as whole. One that is not
@@ -477,7 +488,8 @@ macro_rules! draft_origin_fields {
 // window so that default-branch force-pushes cannot crowd out a retarget.
 macro_rules! stack_change_fields {
     () => {
-        r#"      stackChange: timelineItems(last: 100, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
+        r#"      baseRef { target { oid } }
+      stackChange: timelineItems(last: 100, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
         nodes { __typename ... on BaseRefChangedEvent { id createdAt previousRefName } ... on AutomaticBaseChangeSucceededEvent { id createdAt oldBase } }
         pageInfo { hasPreviousPage }
       }

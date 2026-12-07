@@ -20,11 +20,12 @@ opt-ins, not every optional key. The GitHub catalog consists of:
   `researchPlans`, `fixPlans`, `sessionPlans`, `stackHeld`, `ciRepair`, `triageClose`, `replanInvalid`, `replanClosedTarget`,
   `replanIndependentPr`, `operatorQuestionsOnly`,
   `reserveOperator`, `assignHolds`, `readFreeHolds`, `scheduleRestReads`, `leanReads`, `bodyPlans`, `leases`,
-  `reruns`, `reapOverdueRuns`, `cleanupHistory`, `topDown`, `usage.probe`,
+  `reruns`, `reapOverdueRuns`, `cleanupHistory`, `topDown`, `usage.probe`, `stopOnAuthenticationLoss`,
   `holds.needsYou`, `holds.approvalEvidence`, `holds.actNow`, `holds.passView`,
   `holds.today`, `holds.epicFocus`, `epics.close`, `epics.inWorkRepositories`,
   `sessions.apply`, `promote.onApproval`, `promote.followUpstream`, `promote.retryTransport`,
-  `revisit.repairQuestions`, and the false-default boolean fields of the shared
+  `promote.carryRebasedApproval`, `retryTransport`, `revisit.repairQuestions`, and the false-default
+  boolean fields of the shared
   `PrOptions` metadata (including `pr.agentRecovery`). `pr.directionFirst` is
   excluded because it no longer changes a pass. Missing is unconfigured;
   explicit false is disabled; true is enabled.

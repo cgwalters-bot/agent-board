@@ -8,7 +8,7 @@
 //! budget and time bounds cut a pass short at many sites without failing
 //! it, so the pass cannot yet tell that it ran to completion.
 
-use super::{Mode, Report, view};
+use super::{Degradation, Mode, Report, view};
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -19,8 +19,8 @@ pub const SCHEMA: &str = "agent-board/passes/v1";
 const MAX_STARTS: usize = 20;
 
 /// The document for a failed pass in `mode`, `attempt` of its Actions run,
-/// from `started` to `finished`, with its `report`, none where the pass
-/// returned an error; none where it had no failed operation. A pass that
+/// from `started` to `finished`, with its result. None where it had no failed
+/// operation. A pass that
 /// returned an error is a `failure` and lists and counts nothing, as it
 /// left no report; one with a failed operation is `partial`. A preview
 /// lists no starts, as it started none; an applying pass lists the
@@ -31,8 +31,13 @@ pub fn document(
     mode: Mode<'_>,
     attempt: Option<u64>,
     (started, finished): (OffsetDateTime, OffsetDateTime),
-    report: Option<&Report>,
+    ran: Result<&Report, &anyhow::Error>,
 ) -> Option<Value> {
+    let degradation = match ran {
+        Ok(report) => report.degradation,
+        Err(error) => error.downcast_ref::<Degradation>().copied(),
+    };
+    let report = ran.ok();
     let result = match report {
         None => "failure",
         Some(report) if report.failures > 0 => "partial",
@@ -59,7 +64,7 @@ pub fn document(
         .collect();
     let not_started: usize = report.map_or(0, |r| r.not_ready.values().sum());
     let at = |t: OffsetDateTime| t.format(&Rfc3339).ok();
-    Some(json!({
+    let mut document = json!({
         "schema": SCHEMA,
         "published_at": at(finished),
         "retention": 1,
@@ -82,7 +87,11 @@ pub fn document(
         }],
         "pools": null,
         "in_flight": null,
-    }))
+    });
+    if let Some(cause) = degradation {
+        document["passes"][0]["degraded"] = json!(cause);
+    }
+    Some(document)
 }
 
 #[cfg(test)]
@@ -186,8 +195,9 @@ mod tests {
                 (0, 0),
             ),
         ];
+        let failed = anyhow::anyhow!("unrelated failure");
         for (mode, attempt, report, run, result, starts, (omitted, no_start)) in cases {
-            let doc = document(mode, attempt, clock(), report).unwrap();
+            let doc = document(mode, attempt, clock(), report.ok_or(&failed)).unwrap();
             let pass = &doc["passes"][0];
             assert_eq!(doc["schema"], SCHEMA);
             assert_eq!(doc["published_at"], "2026-11-05T12:03:00Z");
@@ -199,8 +209,21 @@ mod tests {
             assert_eq!(pass["omitted"]["no_start"], no_start, "{doc}");
         }
         for mode in [actions, Mode::Local, Mode::Preview] {
-            assert_eq!(document(mode, Some(1), clock(), Some(&succeeded)), None);
+            assert_eq!(document(mode, Some(1), clock(), Ok(&succeeded)), None);
         }
+    }
+
+    #[test]
+    fn credential_rejected_during_startup() {
+        let error = anyhow::Error::from(Degradation::CredentialAuthenticationLost)
+            .context("resolve repositories");
+        let doc = document(Mode::Local, None, clock(), Err(&error)).unwrap();
+        assert_eq!(doc["passes"][0]["result"], "failure");
+        assert_eq!(
+            doc["passes"][0]["degraded"],
+            "credential-authentication-lost"
+        );
+        assert_eq!(doc["passes"][0]["starts"], json!([]));
     }
 
     #[test]
@@ -215,7 +238,7 @@ mod tests {
             report.started.extend(start);
         }
         report.effects.starts.insert("fix".into(), 25);
-        let doc = document(Mode::Actions(&own), Some(1), clock(), Some(&report)).unwrap();
+        let doc = document(Mode::Actions(&own), Some(1), clock(), Ok(&report)).unwrap();
         let pass = &doc["passes"][0];
         assert_eq!(pass["starts"].as_array().map(Vec::len), Some(MAX_STARTS));
         assert_eq!(pass["omitted"]["starts"], 5);
