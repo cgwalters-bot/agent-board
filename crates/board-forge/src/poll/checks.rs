@@ -670,17 +670,69 @@ pub(super) fn review_run_for_workflow(
     config: &Config,
     workflow: Option<&str>,
 ) -> bool {
-    let Some(run) = run else {
-        return false;
-    };
-    let base = text(pull, "/baseRepository/nameWithOwner");
-    cited_run(text(review, "/body")).is_some_and(|(repo, id)| {
-        repo == base
-            && run["id"].as_u64() == Some(id)
-            && reviews_head_for_workflow(pull, run, config, workflow)
-            && run["status"] == "completed"
-            && within(review, run)
-    })
+    check_review_run(pull, review, run, config, workflow).is_ok()
+}
+
+fn check_review_run(
+    pull: &Value,
+    review: &Value,
+    run: Option<&Value>,
+    config: &Config,
+    workflow: Option<&str>,
+) -> std::result::Result<(), &'static str> {
+    let (repo, id) = cited_run(text(review, "/body")).ok_or("no unambiguous run citation")?;
+    if repo != text(pull, "/baseRepository/nameWithOwner") {
+        return Err("cited run is not in the base repository");
+    }
+    let run = run.ok_or("cited run was not read")?;
+    if run["id"].as_u64() != Some(id) || !reviews_head_for_workflow(pull, run, config, workflow) {
+        return Err("cited run does not match the configured workflow and head");
+    }
+    if run["status"] != "completed" {
+        return Err("cited run is not complete");
+    }
+    if !within(review, run) {
+        return Err("submission is outside the cited run's attempt or timing is missing");
+    }
+    Ok(())
+}
+
+/// Explain an observed review of the head without quoting its body or making
+/// additional requests. This does not participate in verdict selection.
+pub(super) fn uncounted_head_review(
+    pull: &Value,
+    run: Option<&Value>,
+    config: &Config,
+) -> Option<&'static str> {
+    let at_head = reviews_at_head(pull);
+    if newest_verdict(&at_head, |r| operator_review(r, config), false).is_some() {
+        return None;
+    }
+    if let Some((_, review)) = newest_verdict(&at_head, job_review, true) {
+        if !job_can_review(pull, config) {
+            return Some("review job is not eligible on this pull request");
+        }
+        return check_review_run(pull, review, run, config, config.review_workflow.as_deref())
+            .err();
+    }
+    let head = text(pull, "/headRefOid");
+    // A declared head can explain a wait, but cannot stand in for GitHub's
+    // review commit. Scan only bounded bodies from known review authors.
+    let names_head = nodes(pull, "/reviews/nodes").iter().any(|r| {
+        let body = text(r, "/body");
+        text(r, "/commit/oid") != head
+            && (job_review(r) || operator_review(r, config))
+            && body.len() <= REVIEW_TEXT_LIMIT
+            && body
+                .lines()
+                .any(|line| reviewed_head_line(line).is_some_and(|(oid, _)| oid == head))
+    });
+    if names_head {
+        Some("review body names this head but GitHub did not attach it to this commit")
+    } else {
+        (!at_head.is_empty())
+            .then_some("no submitted verdict from the operator or configured review job")
+    }
 }
 
 /// Whether `run`, read from the base repository, is the configured review

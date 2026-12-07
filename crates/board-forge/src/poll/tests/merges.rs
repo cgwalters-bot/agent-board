@@ -1778,24 +1778,7 @@ fn fix_kind_pool_is_only_a_fallback_for_an_empty_round_list() {
 
 #[test]
 fn review_toil_selection_keeps_ambiguous_findings_on_normal_pools() {
-    for (line, accepted) in [
-        (
-            format!("Reviewed admitted head `{HEAD}` (diff against merge-base `abcdef0` on main)."),
-            true,
-        ),
-        (
-            format!("Reviewed head: {HEAD} (merge-base abcdef0, refs/heads/main)"),
-            true,
-        ),
-        (format!("Reviewed head `{HEAD}`. Also fix a defect"), false),
-        (
-            format!("Reviewed head `{HEAD}` (merge-base not-a-sha on main)"),
-            false,
-        ),
-    ] {
-        assert_eq!(reviewed_head_line(&line, HEAD), accepted, "{line}");
-    }
-    for (finding, toil) in [
+    for (head_line, finding, toil) in [
         ("- **[nit] Commit message:** reword the subject", true),
         ("- **Formatting:** run rustfmt", true),
         ("- **[P2] Rebase:** refresh the branch", true),
@@ -1811,12 +1794,39 @@ fn review_toil_selection_keeps_ambiguous_findings_on_normal_pools() {
         ),
         ("- **Formatting:** fix it\n  - nested finding", false),
         ("", false),
-    ] {
+    ]
+    .into_iter()
+    .map(|(finding, toil)| (format!("Reviewed head `{HEAD}`."), finding, toil))
+    .chain([
+        (
+            format!("Reviewed admitted head `{HEAD}` (diff against merge-base `abcdef0` on main)."),
+            "- Formatting",
+            true,
+        ),
+        (
+            format!("Reviewed head: {HEAD} (merge-base abcdef0, refs/heads/main)"),
+            "- Formatting",
+            true,
+        ),
+        (
+            format!("Reviewed head `{HEAD}` against merge base `abcdef0`."),
+            "- Formatting",
+            true,
+        ),
+        (
+            format!("Reviewed head `{HEAD}`. Also fix a defect"),
+            "- Formatting",
+            false,
+        ),
+        (
+            format!("Reviewed head `{HEAD}` (merge-base not-a-sha on main)"),
+            "- Formatting",
+            false,
+        ),
+    ]) {
         let mut fake = github();
         let mut p = pull("pull-470", json!({}));
-        let body = format!(
-            "VERDICT: CHANGES\nReviewed head `{HEAD}`.\n\n{finding}\nVerification: not run"
-        );
+        let body = format!("VERDICT: CHANGES\n{head_line}\n\n{finding}\nVerification: not run");
         p["reviews"]["nodes"] = json!([review(
             "CHANGES_REQUESTED",
             json!({"__typename": "User", "login": "cgwalters"}),
@@ -1846,7 +1856,7 @@ fn review_toil_selection_keeps_ambiguous_findings_on_normal_pools() {
         assert_eq!(
             dispatcher.writes.borrow()[0].1["inputs"]["pool"],
             if toil { "small" } else { "claude" },
-            "{finding}"
+            "{head_line}: {finding}"
         );
     }
     let p = pull("pull-470", json!({}));
