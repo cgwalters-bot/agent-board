@@ -33021,6 +33021,48 @@ fn sessions_hold_refused_batches_and_cut_short_applies() {
     assert_eq!(session_writes(&forge).len(), written.len());
 }
 
+#[test]
+fn sessions_skip_an_attachment_to_a_full_parent() {
+    let mut settings = session_settings();
+    settings["sessions"]["apply"] = json!(true);
+    let mut forge = session_forge(None);
+    forge.on_request = Some(Box::new(|request| {
+        if request.contains("addSubIssue(") {
+            return crate::github::response_data(json!({"data": {"addSubIssue": null}, "errors": [{
+                "type": "VALIDATION",
+                "message": "Failed to add sub-issue #703 to parent #1356. Parent cannot have more than 100 sub-issues"
+            }]}))
+            .map(drop);
+        }
+        Ok(())
+    }));
+    anchor_plan(
+        &mut forge.replay,
+        "session",
+        "cgwalters-bot",
+        Some("2026-10-23T06:00:00Z"),
+    );
+    anchor_batch(&mut forge.replay, "cgwalters-bot", None, batch_actions());
+
+    let report = apply(&forge, &config(settings));
+    assert_eq!(report.failures, 0, "{:#?}", report.lines);
+    let skipped = "Skipped action 4 (attach_to_epic) on cgwalters-forge/agent-board#703: cgwalters-forge/tracker#1356 is full (100 sub-issues); split the epic or use a successor";
+    assert!(report.lines.iter().any(|l| l.contains(skipped)));
+    let receipts = forge.comments_on("cgwalters-forge/agent-board", 40);
+    assert!(receipts[0].starts_with("Applied [this session batch]"));
+    assert!(receipts[0].contains(skipped));
+    let detail = plan::fenced_json(&receipts[0], crate::session_apply::APPLY_FENCE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail["actions"][3]["writes"], json!([]));
+    assert_eq!(detail["actions"][4]["writes"], json!(["comment"]));
+    assert!(
+        session_writes(&forge)
+            .iter()
+            .any(|w| w.ends_with("/issues/830/comments"))
+    );
+}
+
 /// An issue edited after the session read it (agent-board#683, whose
 /// body the batch would replace, updated since the batch's `updated_at`):
 /// its action is skipped with the reason on the receipt and in the pass

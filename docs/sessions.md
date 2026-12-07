@@ -318,8 +318,12 @@ once:
    applied again: later passes say `session OWNER/REPO: batch ID was
    applied at T, URL`. Deleting the receipt would allow a replay, as
    deleting a dispatch record would; that is repository write access.
-4. **Partial failure.** The apply stops at the first failed request and
-   keeps the claim; the receipt says `Stopped applying …` and lists what
+4. **Partial failure.** If GitHub refuses an attachment because its parent
+   already has 100 sub-issues, the pass reports the skipped link and its
+   parent in the log and receipt, then continues. It doesn't pick another
+   parent; the operator can split the epic or choose a successor. The apply
+   stops at the first other failed request and keeps the claim; the receipt
+   says `Stopped applying …` and lists what
    was confirmed, and the pass line says `apply session … failed: …`.
    Later passes hold the anchor for the operator (`the apply of batch ID
    was stopped after a failed request; it is never replayed: a person
