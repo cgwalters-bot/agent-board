@@ -11,8 +11,9 @@
 //! nothing in a batch widens that. An action on an issue that changed
 //! since the session read it (its `updated_at` is not the action's) is
 //! skipped, with the reason on the receipt, rather than written from the
-//! session's stale view (agent-board#849).
-use crate::epic::IssueRef;
+//! session's stale view (agent-board#849). An attachment refused because
+//! its parent is full is also skipped (agent-board#1378).
+use crate::epic::{IssueRef, SUB_ISSUE_LIMIT};
 use crate::epic_apply::{link, node_id, set_option};
 use crate::github::{API_ROOT, Transport};
 use crate::plan::{
@@ -145,8 +146,8 @@ pub enum Outcome {
 /// One batch action as far as its writes were confirmed. The writes are
 /// named `comment`, `patch` (a close or a new body), `priority` and
 /// `link`; a question's is `receipt`, the receipt itself. An action
-/// skipped because its issue changed since the session read it has
-/// `skipped` saying so and no writes.
+/// skipped because its issue changed or its parent is full has `skipped`
+/// saying so and no writes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Confirmed {
     /// Its 1-based position in the batch.
@@ -160,8 +161,7 @@ pub struct Confirmed {
     /// posted or the domain it asked in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Why nothing was written: the issue's `updated_at` now and as the
-    /// session read it.
+    /// Why nothing was written: the issue changed or the parent is full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
     #[serde(default)]
@@ -360,7 +360,8 @@ pub fn planned(batch: &SessionBatch) -> (Vec<String>, usize) {
 /// batch stops it with nothing written, and updated when the apply ends.
 /// Each issue the actions name is resolved as an issue before the first
 /// write, and an action whose issue changed since the session read it is
-/// skipped, said on the receipt. Stops at the first failed request,
+/// skipped, as is an attachment refused because its parent is full.
+/// Stops at the first other failed request,
 /// keeping the claim: a cut-short apply is a person's to inspect, never
 /// replayed. Callers serialize passes, as GitHub comments are not a lock.
 /// Returns the receipt's lines and a `Receipt:` line.
@@ -515,7 +516,8 @@ fn resolve<C: Transport>(
 }
 
 /// Each action's writes, in the batch's order, recorded as each is
-/// confirmed; the first failed request ends it. An action whose issue's
+/// confirmed; the first failed request ends it, except a full-parent
+/// refusal for an attachment. An action whose issue's
 /// `updated_at` in `versions` is not the one it was decided from is
 /// skipped and recorded as such: the session's view of that issue is
 /// stale, and the next session reads the new text.
@@ -604,8 +606,15 @@ fn execute<C: Transport + Rest>(
             }
             Action::Attach { issue, epic, .. } => {
                 let parent = node_id(client, epic)?;
-                link(client, &parent, issue)?;
-                wrote(confirmed, "link");
+                match link(client, &parent, issue) {
+                    Ok(()) => wrote(confirmed, "link"),
+                    Err(error) if parent_full(&error, issue, epic) => {
+                        confirmed[at].skipped = Some(format!(
+                            "{epic} is full ({SUB_ISSUE_LIMIT} sub-issues); split the epic or use a successor"
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Action::Plan { issue, plan, .. } => {
                 comment(client, issue, &plan_comment(plan, &from))?;
@@ -615,6 +624,16 @@ fn execute<C: Transport + Rest>(
         }
     }
     Ok(())
+}
+
+/// Match the complete error rendered by GitHub's response decoder, not a
+/// substring: a response with other errors must still stop the batch.
+fn parent_full(error: &anyhow::Error, child: &IssueRef, parent: &IssueRef) -> bool {
+    error.to_string()
+        == format!(
+            "GitHub GraphQL: VALIDATION: Failed to add sub-issue #{} to parent #{}. Parent cannot have more than {SUB_ISSUE_LIMIT} sub-issues; response may be partial",
+            child.number, parent.number
+        )
 }
 
 fn issue_url(issue: &IssueRef) -> String {
