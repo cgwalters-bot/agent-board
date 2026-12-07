@@ -571,6 +571,27 @@ fn recovery_exhausted_rounds_dispatch_triage_without_operator_parking() {
 fn recovery_dispatch_reservations_across_passes() {
     use crate::github::HttpAuthenticationRejected;
     use crate::pass::Degradation::CredentialAuthenticationLost;
+    use recovery::RELEASED_CLAIM;
+
+    // Capture real stderr, not the poll lines that the hosted pass coalesces.
+    const CHILD: &str = "AGENT_BOARD_TEST_RECOVERY_CAPTURE_STDERR";
+    const WARNING: &str = "could not release the triage reservation:";
+    const COMPETING: u64 = 100;
+    const PAGE_SIZE: usize = 2;
+    if std::env::var_os(CHILD).is_none() {
+        let module = module_path!().split_once("::").unwrap().1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::recovery_dispatch_reservations_across_passes"), "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{}\n{stderr}", String::from_utf8_lossy(&output.stdout));
+        for cause in ["cleanup failed", "HTTP status 429", "credential authentication lost"] {
+            assert_eq!(stderr.lines().filter(|line| line.contains(WARNING) && line.contains(cause)).count(), 1, "{stderr}");
+        }
+        return;
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Dispatch {
@@ -588,6 +609,9 @@ fn recovery_dispatch_reservations_across_passes() {
         Healthy,
         Failed,
         Missing,
+        RateLimited,
+        Retryable,
+        Overlap,
         SharedCredential,
     }
 
@@ -601,9 +625,17 @@ fn recovery_dispatch_reservations_across_passes() {
 
     impl Rest for Client<'_> {
         fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
+            if url.ends_with("/issues/470/comments?per_page=100&page=2") {
+                return Ok(RestResponse { status: 200, etag: None, last_modified: None, link: None,
+                    body: json!(self.comments.borrow().values().skip(PAGE_SIZE).collect::<Vec<_>>()) });
+            }
             let mut response = self.fake.get(url, validator)?;
             if url.ends_with("/issues/470/comments?per_page=100") {
-                response.body = json!(self.comments.borrow().values().collect::<Vec<_>>());
+                let comments = self.comments.borrow();
+                response.body = json!(comments.values().take(PAGE_SIZE).collect::<Vec<_>>());
+                if comments.len() > PAGE_SIZE {
+                    response.link = Some(format!("<{url}&page=2>; rel=\"next\""));
+                }
             }
             Ok(response)
         }
@@ -625,23 +657,33 @@ fn recovery_dispatch_reservations_across_passes() {
             if method == "POST" && url.ends_with("/issues/470/comments") {
                 let id = self.next_id.get();
                 self.next_id.set(id + 1);
-                comments.insert(id, json!({"id": id, "user": {"login": BOT}, "body": body["body"]}));
+                comments.insert(id, json!({"id": id, "user": {"login": BOT}, "body": body["body"], "created_at": "2026-10-12T02:00:00Z"}));
                 return Ok((201, json!({"id": id})));
             }
             if let Some((_, id)) = url.split_once("/issues/comments/") {
                 let id = id.parse::<u64>().unwrap();
-                match method {
-                    "PATCH" => comments.get_mut(&id).unwrap()["body"] = body["body"].clone(),
-                    "DELETE" => {
-                        ensure!(self.cleanup != Cleanup::Failed, "cleanup failed");
-                        if self.cleanup == Cleanup::Missing {
-                            return Ok((404, json!({"message": "Not Found"})));
-                        }
-                        comments.remove(&id).unwrap();
-                        return Ok((204, Value::Null));
+                assert_eq!(method, "PATCH", "unexpected comment write: {method} {url}");
+                if text(body, "/body").starts_with(RELEASED_CLAIM) {
+                    if self.cleanup == Cleanup::Retryable {
+                        // Model the transport issuing the same PATCH after a short 429.
+                        self.fake.send(method, url, body)?;
                     }
-                    _ => panic!("unexpected comment write: {method} {url}"),
+                    if self.cleanup == Cleanup::Overlap {
+                        // The competitor posts after our claim won. At the
+                        // page boundary it can read page one before our edit.
+                        assert_eq!(comments.keys().nth(PAGE_SIZE - 1), Some(&id));
+                        comments.insert(COMPETING, json!({"id": COMPETING, "user": {"login": BOT},
+                            "body": format!("<!-- {CLAIM}: {} -->", json!({"from": "5", "triage": HEAD}))}));
+                    }
+                    ensure!(self.cleanup != Cleanup::Failed, "cleanup failed");
+                    if self.cleanup == Cleanup::Missing {
+                        return Ok((404, json!({"message": "Not Found"})));
+                    }
+                    if self.cleanup == Cleanup::RateLimited {
+                        return Ok((429, json!({"message": "rate limit exceeded"})));
+                    }
                 }
+                comments.get_mut(&id).unwrap()["body"] = body["body"].clone();
             }
             answer
         }
@@ -650,7 +692,7 @@ fn recovery_dispatch_reservations_across_passes() {
     use Cleanup::*;
     use Dispatch::*;
     let reserve = &["POST", "PATCH"][..];
-    let release = &["POST", "PATCH", "DELETE"][..];
+    let release = &["POST", "PATCH", "PATCH"][..];
     for (first_dispatch, enabled, cleanup, existing, writes, resumes) in [
         (Blocked, true, Healthy, false, &[][..], true),
         (Refused, true, Healthy, false, release, true),
@@ -658,6 +700,9 @@ fn recovery_dispatch_reservations_across_passes() {
         (RefusedStatus, false, Healthy, false, release, true),
         (Refused, true, Failed, false, release, false),
         (Refused, false, Missing, false, release, false),
+        (Refused, true, RateLimited, false, release, false),
+        (Refused, true, Retryable, false, &["POST", "PATCH", "PATCH", "PATCH"][..], true),
+        (Refused, true, Overlap, false, release, false),
         (Refused, true, SharedCredential, false, reserve, false),
         (Ambiguous, true, Healthy, false, reserve, false),
         (StopWithoutRefusal, true, Healthy, false, reserve, false),
@@ -672,8 +717,10 @@ fn recovery_dispatch_reservations_across_passes() {
         let mut comments = BTreeMap::from([(5, comment(5, &previous))]);
         if existing {
             let mut reserved = previous.clone();
-            reserved["recovery"] = json!({"head": HEAD, "at": "2026-10-12T01:00:00Z", "pending": true, "attempts": 1});
-            comments.insert(6, comment(6, &reserved));
+            reserved["recovery"] = json!({"head": HEAD, "at": "2026-10-12T01:00:00Z", "run": null, "granted": false, "pending": true, "attempts": 1});
+            let existing = comment(6, &reserved);
+            assert_eq!(find_marker(std::slice::from_ref(&existing), BOT).state(), reserved);
+            comments.insert(6, existing);
         }
         let dispatch = Fake::default();
         let primary = Client { fake: &fake, comments: RefCell::new(comments.clone()), next_id: Cell::new(99), dispatch: Cell::new(Accepted), cleanup };
@@ -696,18 +743,30 @@ fn recovery_dispatch_reservations_across_passes() {
         let primary_writes = fake.writes.take();
         let methods: Vec<_> = primary_writes.iter().map(|(w, _)| w.split_once(' ').unwrap().0).collect();
         assert_eq!(methods, writes, "{tag}: {:?}", first.lines);
-        if cleanup != Healthy {
-            let cause = match cleanup {
-                Failed => "cleanup failed",
-                Missing => "HTTP status 404",
-                SharedCredential => "credential authentication lost",
-                Healthy => unreachable!(),
-            };
-            assert!(first.lines.iter().any(|line| line.contains("could not release the triage reservation:") && line.contains(cause)), "{tag}: {:?}", first.lines);
+        if let Some(cause) = match cleanup {
+            Failed => Some("cleanup failed"),
+            Missing => Some("HTTP status 404"),
+            RateLimited => Some("HTTP status 429"),
+            SharedCredential => Some("credential authentication lost"),
+            Healthy | Retryable | Overlap => None,
+        } {
+            assert!(first.lines.iter().any(|line| line.contains(WARNING) && line.contains(cause)), "{tag}: {:?}", first.lines);
         }
         let after_first = primary.comments.borrow().clone();
         assert_eq!(after_first[&5], comments[&5], "{tag}");
-        if resumes || existing {
+        let released = (resumes || cleanup == Overlap) && attempts != 0;
+        if released {
+            assert_eq!(primary_writes.last().unwrap().0, format!("PATCH {API_ROOT}repos/{REPO}/issues/comments/99"), "{tag}");
+            assert_eq!(after_first.len(), comments.len() + 1 + usize::from(cleanup == Overlap), "{tag}");
+            assert!(text(&after_first[&99], "/body").starts_with(RELEASED_CLAIM), "{tag}");
+            let saved: Vec<_> = after_first.values().cloned().collect();
+            assert_eq!(find_marker(&saved, BOT).id, Some(5), "{tag}");
+            assert_eq!(earliest_claim(&saved, BOT, "5").map(|(id, _)| id), (cleanup == Overlap).then_some(COMPETING), "{tag}");
+            if cleanup == Overlap {
+                let page = primary.get(&format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100&page=2"), None).unwrap();
+                assert_eq!(page.body[0]["id"], COMPETING, "{tag}");
+            }
+        } else if resumes || existing {
             assert_eq!(after_first, comments, "{tag}");
         }
 
@@ -717,12 +776,16 @@ fn recovery_dispatch_reservations_across_passes() {
         assert_eq!(second.dispatched, usize::from(resumes), "{tag}: {:?}", second.lines);
         assert_eq!(dispatch.writes.borrow().len(), attempts + usize::from(resumes), "{tag}");
         if resumes {
+            if released {
+                assert_eq!(primary.comments.borrow()[&99], after_first[&99], "{tag}");
+            }
             let saved: Vec<_> = primary.comments.borrow().values().cloned().collect();
             let marker = find_marker(&saved, BOT).state();
             assert_eq!(marker["recovery"]["run"], 1234, "{tag}");
             assert_eq!(marker["recovery"]["attempts"], 1, "{tag}");
         } else {
-            assert!(second.lines.iter().any(|line| line.contains("dispatch outcome unknown, not dispatched twice")), "{tag}: {:?}", second.lines);
+            let why = if cleanup == Overlap { format!("triage already claimed in comment {COMPETING}") } else { "dispatch outcome unknown, not dispatched twice".into() };
+            assert!(second.lines.iter().any(|line| line.contains(&why)), "{tag}: {:?}", second.lines);
             assert!(fake.writes.borrow().is_empty(), "{tag}");
             assert_eq!(*primary.comments.borrow(), after_first, "{tag}");
         }
