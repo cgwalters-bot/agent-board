@@ -138,7 +138,8 @@ is invalid, if an issue holds a supervisor note, if an issue has a dispatch
 run in flight, or if the batch would pass `maxDispatchesPerPass`.
 After preflight, only requests past an action's daily cap (including
 `maxDispatchesPerDay`) are dropped, in request order, and named in the log
-and ledger; the rest go ahead. The policy's `dailyUsed` reports rolling-day
+and ledger; the rest go ahead. With [pass rules](#pass-rules-opt-in),
+dispatches the pass holds are dropped the same way, before preflight. The policy's `dailyUsed` reports rolling-day
 usage beside `dailyCaps`. Pass the previous executor ledger to `supervise
 trigger --ledger FILE` for ledger-based usage; without it usage comes from
 the log. This display is advisory: if trigger cannot read or decode the usage
@@ -354,8 +355,9 @@ not agent prose. It reserves the attempt with a bot-authored
 for that open bug is refused even after a failed/ambiguous dispatch or completed
 run; an operator must investigate before removing a reservation. Executors must
 remain serialized. Pools come from the current kind/tier eligibility, not a
-default provider. The executor's dispatches never wait on the pass's
-[`openPrCap`](pass/pr-backpressure.md#repository-pr-backpressure). It files pass-code bugs
+default provider. These dispatches never wait on the pass's
+[`openPrCap`](pass/pr-backpressure.md#repository-pr-backpressure); other
+dispatches do only with [`agent.dispatchPassRules`](#pass-rules-opt-in). It files pass-code bugs
 labelled `harness-repair`, creating the label if it is missing, so that an
 implementation the pass starts from such a bug's plan goes past that cap too.
 If the label cannot be set up, the bug is filed without it.
@@ -377,6 +379,48 @@ counts the failed streak and `supervise trigger` acts at `pollFailures`, subject
 to the existing cooldown and running-agent check. Keep `skipUnchangedFailures`
 false for this path. The caller's event admission and serialization must remain
 trusted; no workflow or production configuration is changed here.
+
+### Pass rules (opt-in)
+
+Without it, a dispatch runs on whatever allowed pool the agent asks for, past
+the pass's holds: a scarce `mix` variant could be spent on routine triage, or
+an implement started that the pass holds at its open-PR cap. With
+`agent.dispatchPassRules: true` (a boolean, absent or false by default; it
+needs `agent.passConfig` and is refused without it) `supervise execute` follows
+the pass's rules for dispatches. It reads, once per execute:
+
+- the pass config `agent.passConfig` names;
+- the pass's hold snapshot where that config's `holds` publishes it, the pass
+  bot's comment, read as `status` reads it: every comment it is assembled from
+  must be unedited by anyone else, published in the last day, and not
+  `truncated`;
+- the usage snapshot `--usage-config` names, for the variant's account pace.
+
+A request whose pool is a key of the pass config's `mix` is dropped with
+`Pool is a pass mix variant`; other pools keep the kind/tier check. A request
+whose item has an `open-pr-cap`, `overlap`, `in-flight`, `dispatched` or
+`pr-open` hold, or that meets a `wip`, `pools` or `budget` hold of every new
+run, is dropped with `held: KIND: REASON`, the snapshot's reason. An implement
+request also counts the bot's open pull requests in its repository (up to ten
+pages of 100) and is dropped at or above the pass's `openPrCap` with
+`held: open-pr-cap (N/CAP)`, or with the read's error. Unlike the pass, it
+applies the cap to discovered midstream forks too and knows no plan's
+`past_cap`. A [pass failure recovery](#opt-in-pass-failure-recovery)
+dispatch (reason `recurring-pass-failure` on an implement in
+`passFailureRepository`) is exempt from both open-PR-cap checks, and only
+from them; the reason elsewhere exempts nothing. A snapshot that cannot be read or verified drops every dispatch of
+the batch with `held: no verified holds snapshot (WHY)`. These checks run
+before preflight; like cap overruns, a dropped request is named in the log and
+ledger and the batch's other requests go ahead. An unreadable pass config
+refuses the batch.
+
+An admitted dispatch then takes the pass's own `mix` draw for the item, from
+the issue's labels (read in preflight) and the board Priority on the item's
+entry in the snapshot. Its log line ends with the pool and why:
+`pool fable (mix: P0)`, or `pool claude (requested)` when the draw keeps the
+requested pool; a missing Priority, usage snapshot or room keeps it, as in the
+pass, and so does a variant the pools file does not have. The executor takes no lease and counts no WIP of its own: the snapshot
+is what the pass held at its last publication.
 
 ## Workflow steps
 
@@ -782,7 +826,8 @@ while it is left out, so a dropped or misspelled key is seen:
   long after an agent run a failing check may start another, a positive number) are
   required. The cooldown applies outside the daily pass. `kinds`, `maxDispatchesPerPass`, `maxDispatchesPerDay`,
   `dailyCaps`, `tracker`, `state`, `project`, `passConfig` and `releaseList` are described below;
-  `profile` and `skipUnchangedFailures` under [workflow steps](#workflow-steps).
+  `profile` and `skipUnchangedFailures` under [workflow steps](#workflow-steps);
+  `dispatchPassRules` under [pass rules](#pass-rules-opt-in).
   The health pass reads `passConfig` too: the `held` check leaves out a draft
   pull request whose base repository is in its `pr.noMerge`, the operator's
   promote queue; a file that does not read leaves `held` unavailable.

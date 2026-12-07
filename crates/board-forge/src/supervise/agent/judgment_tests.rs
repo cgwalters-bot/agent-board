@@ -2055,6 +2055,114 @@ fn pass_recovery_is_opt_in_reserves_once_and_never_trusts_issue_prose() {
     }
 }
 
+#[test]
+fn dispatch_pass_rules_hold_an_implement_at_the_open_pr_cap() {
+    let recovering = |repo: Option<&str>| {
+        let mut s = with_pass_rules(configured(), "open-pr-cap");
+        s.agent.as_mut().unwrap().pass_failure_repository = repo.map(str::to_owned);
+        s
+    };
+    let plan = request(json!({"kind": "implement"}));
+    let recovery = request(json!({"kind": "implement", "reason": "recurring-pass-failure"}));
+    let pulls = "/repos/example/project/pulls?state=open&per_page=100&page=1";
+    let open = |authors: &[&str]| -> Value {
+        (authors.iter().enumerate())
+            .map(|(n, a)| json!({"number": n + 1, "user": {"login": a}}))
+            .collect()
+    };
+    let capped = json!([hold(Some("example/project#3"), "open-pr-cap", None)]);
+    let project = Some("example/project");
+    let under = Some(open(&["worker", "someone", "other"]));
+    for (name, r, repo, holds, listed, dropped) in [
+        ("under the cap", &plan, project, json!([]), under, None),
+        (
+            "at the cap",
+            &plan,
+            project,
+            json!([]),
+            Some(open(&["worker", "Worker"])),
+            Some("held: open-pr-cap (2/2)"),
+        ),
+        (
+            "unreadable",
+            &plan,
+            project,
+            json!([]),
+            None,
+            Some("held: open-pr-cap: GET /repos/example/project/pulls"),
+        ),
+        // Neither the count, its read nor the pass's hold keeps a pass
+        // failure's fix off, and only in the pass code owner's repository.
+        (
+            "recovery",
+            &recovery,
+            project,
+            capped.clone(),
+            Some(open(&["worker"; 5])),
+            None,
+        ),
+        (
+            "recovery elsewhere",
+            &recovery,
+            Some("example/other"),
+            capped,
+            None,
+            Some("held: open-pr-cap: why open-pr-cap"),
+        ),
+    ] {
+        let mut s = recovering(repo);
+        if repo != project {
+            s.follow.push("example/other".into());
+        }
+        let mut fake = Fake::new(&block(std::slice::from_ref(r)));
+        publish(&mut fake, holds);
+        fake.objects.insert(
+            "/repos/example/project/issues/3/parent".into(),
+            json!({"repository_url": "https://api.github.com/repos/example/control", "number": 10}),
+        );
+        fake.objects.insert(
+            "/repos/example/control/issues/10".into(),
+            json!({"state": "open", "labels": [{"name": "epic"}]}),
+        );
+        fake.issue(3, json!({"rest": {"labels": [{"name": "bug"}]}}));
+        fake.objects.insert(
+            "/repos/example/project/issues/3/comments?per_page=100&page=1".into(),
+            json!([]),
+        );
+        if let Some(listed) = listed {
+            fake.objects.insert(pulls.into(), listed);
+        }
+        let out = run(&fake, &s, RESULT_URL, 1);
+        assert!(out.ok, "{name}: {out:?}");
+        let dispatched = fake
+            .writes()
+            .iter()
+            .any(|(_, p, _)| p.ends_with("/dispatches"));
+        match dropped {
+            Some(why) => {
+                assert!(!dispatched, "{name}");
+                assert!(
+                    out.lines[0]
+                        .starts_with("- dropped `dispatch` example/project #3 (implement, large, ")
+                        && out.lines[0].contains(&format!(": {why}")),
+                    "{name}: {out:?}"
+                );
+            }
+            None => {
+                assert!(dispatched, "{name}: {out:?}");
+                assert!(
+                    out.lines[0].contains(", pool large (requested): done"),
+                    "{name}: {out:?}"
+                );
+            }
+        }
+        let read = fake.calls.borrow().iter().any(|(_, p, _)| p == pulls);
+        assert_eq!(read, r == &plan, "{name}");
+    }
+    let s = recovering(None);
+    std::fs::remove_file(s.agent.unwrap().pass_config.unwrap()).unwrap();
+}
+
 fn release_events(fake: &mut Fake, n: u64) {
     fake.objects.insert(
         format!("/repos/example/project/issues/{n}/events?per_page=100&page=1"),

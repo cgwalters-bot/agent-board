@@ -697,8 +697,26 @@ impl Checked {
             .unwrap_or_default()
     }
 
-    /// Checks the target as it is now; a status update reads its changes.
+    /// [`Self::preflight_with`] without pass rules, for a request alone.
+    #[cfg(test)]
     pub fn preflight(&mut self, api: &dyn Api, p: &Policy, now: i64) -> Result<()> {
+        self.preflight_with(api, p, now, None)
+    }
+
+    /// Checks the target as it is now; a status update reads its changes.
+    /// With `rules`, a dispatch also takes its pool from the issue it read.
+    pub(super) fn preflight_with(
+        &mut self,
+        api: &dyn Api,
+        p: &Policy,
+        now: i64,
+        rules: Option<&super::rules::Rules>,
+    ) -> Result<()> {
+        if let Self::Dispatch(r) = self {
+            let issue = super::preflight(api, p, r)?;
+            r.choice = rules.map(|rules| rules.choose(p, r, &issue));
+            return Ok(());
+        }
         if let Self::Write(Write::SupervisorHold {
             repository,
             item,
@@ -740,9 +758,6 @@ impl Checked {
             return Ok(());
         }
         let this = &*self;
-        if let Self::Dispatch(r) = this {
-            return super::preflight(api, p, r);
-        }
         if let Some((repo, item)) = this.issue() {
             let issue = api.get(&format!("/repos/{repo}/issues/{item}"))?;
             ensure!(issue["labels"].is_array(), "Missing target labels");
@@ -851,7 +866,7 @@ impl Checked {
                     item: r.item,
                     kind: &r.kind,
                     brief: &r.task(&ctx.run_url),
-                    pool: Some(&r.pool),
+                    pool: Some(r.start_pool()),
                     effort: None,
                     runner: None,
                     base: None,

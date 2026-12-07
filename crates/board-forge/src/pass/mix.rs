@@ -87,6 +87,50 @@ pub(super) fn planning(
     )
 }
 
+/// The pool for an item a caller outside the pass starts, by the pass's own
+/// draw: the supervisor's executor (`agent.dispatchPassRules`). With a
+/// variant, the `when` condition that admitted it. `labels` are the item's
+/// complete labels; an unknown `priority` or usage keeps `fallback`.
+pub fn sample(
+    config: &Config,
+    usage: Option<&Value>,
+    (priority, labels): (Option<&str>, &[String]),
+    fallback: String,
+    now: OffsetDateTime,
+) -> (String, Option<&'static str>) {
+    let facts = (priority, Some(labels), false);
+    let pool = select_with(
+        config,
+        usage,
+        facts,
+        fallback.clone(),
+        now,
+        crate::pool_choice::index,
+    );
+    let why = (pool != fallback)
+        .then(|| config.mix.get(&pool).and_then(|s| matched(s, facts)))
+        .flatten();
+    (pool, why)
+}
+
+/// The first of `setting`'s `when` conditions the item meets.
+fn matched(
+    setting: &Setting,
+    (priority, labels, epic): (Option<&str>, Option<&[String]>, bool),
+) -> Option<&'static str> {
+    let labelled =
+        |name: &str| labels.is_some_and(|ls| ls.iter().any(|l| l.eq_ignore_ascii_case(name)));
+    setting
+        .when
+        .iter()
+        .find_map(|condition| match condition.as_str() {
+            "P0" if priority == Some("P0") => Some("P0"),
+            "epic" if epic || labelled(EPIC_LABEL) => Some("epic"),
+            "review:deep" if labelled("review:deep") => Some("review:deep"),
+            _ => None,
+        })
+}
+
 // One draw over disjoint intervals: an unavailable variant's share falls
 // back, rather than increasing another variant's share. No retry loop.
 fn select_with(
@@ -111,19 +155,7 @@ fn select_with(
         if point >= end {
             continue;
         }
-        let matches = setting
-            .when
-            .iter()
-            .any(|condition| match condition.as_str() {
-                "P0" => priority == Some("P0"),
-                "epic" => {
-                    epic || labels
-                        .is_some_and(|ls| ls.iter().any(|l| l.eq_ignore_ascii_case(EPIC_LABEL)))
-                }
-                "review:deep" => labels
-                    .is_some_and(|ls| ls.iter().any(|l| l.eq_ignore_ascii_case("review:deep"))),
-                _ => false,
-            });
+        let matches = matched(setting, (priority, labels, epic)).is_some();
         let under = account(pool)
             .and_then(|parent| config.pool(parent).map(|s| (parent, s)))
             .is_some_and(|(parent, settings)| {

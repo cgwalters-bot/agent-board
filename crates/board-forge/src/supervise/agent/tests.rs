@@ -51,6 +51,7 @@ fn accepts_only_a_triage_or_research_dispatch_inside_the_policy() {
             kind: "research".into(),
             pool: "large".into(),
             reason: "no-plan".into(),
+            choice: None,
         }]
     );
     // A kind with a configured pool runs only there.
@@ -1042,4 +1043,217 @@ fn the_requests_comment_read_must_be_the_one_the_url_names() {
         );
         assert_eq!(fake.writes(), []);
     }
+}
+
+/// `s` with `agent.dispatchPassRules` and a pass config written to `name`
+/// in the temporary directory: `fable` takes every P0 or review:deep item
+/// while claude has room, implements wait at two open bot PRs, and the
+/// holds are the bot's on example/ops#2.
+fn with_pass_rules(mut s: Settings, name: &str) -> Settings {
+    let path = std::env::temp_dir().join(format!(
+        "supervise-rules-{}-{name}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        json!({"operator": "owner", "bot": "worker", "dispatchRepo": "example/control",
+            "dispatchWorkflow": "dispatch.yml", "pools": {"claude": {"target": 0.95, "burst": 95}},
+            "mix": {"fable": {"share": 1.0, "when": ["P0", "review:deep"]}},
+            "usage": {"repository": "example/ops", "issue": 1},
+            "holds": {"repository": "example/ops", "issue": 2}, "openPrCap": 2})
+        .to_string(),
+    )
+    .unwrap();
+    let agent = s.agent.as_mut().unwrap();
+    agent.pass_config = Some(path.to_str().unwrap().into());
+    agent.dispatch_pass_rules = true;
+    s
+}
+
+/// One hold entry of the snapshot, as the pass publishes it.
+fn hold(item: Option<&str>, kind: &str, priority: Option<&str>) -> Value {
+    json!({"item": item, "url": null, "epic": false, "kind": kind, "reason": format!("why {kind}"),
+        "operator": false, "priority": priority, "question": null, "since": NOW})
+}
+
+/// The bot's hold snapshot of `holds` on example/ops#2, and its usage
+/// snapshot on example/ops#1 with claude under its pace, both current.
+fn publish(fake: &mut Fake, holds: Value) {
+    use crate::pass::holds::{HOLDS_MARKER, HOLDS_SCHEMA};
+    use crate::supervise::health::{USAGE_MARKER, USAGE_SCHEMA};
+    let comment = |body: String| {
+        json!({"comments": {"pageInfo": {"hasNextPage": false}, "nodes": [{"body": body,
+            "author": {"login": "worker"}, "editor": null, "lastEditedAt": null, "updatedAt": NOW}]}})
+    };
+    let snapshot = json!({"schema": HOLDS_SCHEMA, "at": NOW, "truncated": 0, "holds": holds});
+    fake.issues.insert(
+        2,
+        comment(format!("{HOLDS_MARKER}\n```json\n{snapshot}\n```")),
+    );
+    let usage = json!({"schema": USAGE_SCHEMA, "updated_at": NOW, "pools": {"claude": {
+        "hold": false, "used_percent": 0, "window_minutes": 1440,
+        "resets_at": "2026-10-17T00:00:00Z", "observed_at": NOW}}});
+    fake.issues
+        .insert(1, comment(format!("{USAGE_MARKER}\n```json\n{usage}\n```")));
+}
+
+#[test]
+fn dispatch_pass_rules_pick_the_pool_and_honour_the_holds() {
+    let on = with_pass_rules(settings(), "pools-and-holds");
+    let item = Some("example/project#3");
+    let held = |kind: &str| {
+        Some(format!(
+            "- dropped `dispatch` example/project #3 (research, large, no-plan): held: {kind}: why {kind}"
+        ))
+    };
+    type Edit = fn(&mut Fake);
+    // Name, request fields, holds, fake edit, then the pool started on and
+    // why, or the line that drops the request.
+    type Case<'a> = (&'a str, Value, Value, Edit, Option<&'a str>, Option<String>);
+    let none: Edit = |_| {};
+    let cases: Vec<Case> = vec![
+        ("requested", json!({}), json!([]), none, Some("large (requested)"), None),
+        // A hold that does not keep a dispatch off still carries the Priority.
+        ("mix P0", json!({}), json!([hold(item, "triage-cooldown", Some("P0"))]), none,
+            Some("fable (mix: P0)"), None),
+        ("mix review:deep", json!({}), json!([]),
+            |f| f.issue(3, json!({"rest": {"labels": [{"name": "review:deep"}]}})),
+            Some("fable (mix: review:deep)"), None),
+        ("no priority", json!({}), json!([hold(item, "triage-cooldown", None)]), none,
+            Some("large (requested)"), None),
+        ("another item's priority", json!({}),
+            json!([hold(Some("example/project#4"), "triage-cooldown", Some("P0"))]), none,
+            Some("large (requested)"), None),
+        ("no pace", json!({}), json!([hold(item, "triage-cooldown", Some("P0"))]),
+            |f| { f.issues.remove(&1); },
+            Some("large (requested)"), None),
+        ("no room", json!({}), json!([hold(item, "triage-cooldown", Some("P0"))]),
+            |f| {
+                let node = &mut f.issues.get_mut(&1).unwrap()["comments"]["nodes"][0];
+                let body = node["body"].as_str().unwrap().replace("\"used_percent\":0", "\"used_percent\":99");
+                node["body"] = body.into();
+            },
+            Some("large (requested)"), None),
+        ("variant", json!({"pool": "fable"}), json!([]), none, None,
+            Some("- dropped `dispatch` example/project #3 (research, fable, no-plan): Pool is a pass mix variant".into())),
+        ("open-pr-cap", json!({}), json!([hold(item, "open-pr-cap", None)]), none, None, held("open-pr-cap")),
+        ("overlap", json!({}), json!([hold(item, "overlap", None)]), none, None, held("overlap")),
+        ("in-flight", json!({}), json!([hold(item, "in-flight", None)]), none, None, held("in-flight")),
+        ("dispatched", json!({}), json!([hold(item, "dispatched", None)]), none, None, held("dispatched")),
+        ("pr-open", json!({}), json!([hold(item, "pr-open", None)]), none, None, held("pr-open")),
+        ("wip", json!({}), json!([hold(None, "wip", None)]), none, None, held("wip")),
+        ("pools", json!({}), json!([hold(None, "pools", None)]), none, None, held("pools")),
+        ("budget", json!({}), json!([hold(None, "budget", None)]), none, None, held("budget")),
+        ("another item's hold", json!({}), json!([hold(Some("example/project#4"), "in-flight", None)]),
+            none, Some("large (requested)"), None),
+        // The reason alone, outside pass recovery, goes past no cap.
+        ("recurring-pass-failure outside recovery", json!({"reason": "recurring-pass-failure"}),
+            json!([hold(item, "open-pr-cap", None)]), none, None,
+            Some("- dropped `dispatch` example/project #3 (research, large, recurring-pass-failure): held: open-pr-cap: why open-pr-cap".into())),
+    ];
+    let pools = json!({"large": {}, "small": {}, "fable": {}});
+    for (name, fields, holds, edit, pool, dropped) in cases {
+        let mut fake = Fake::new(&block(&[request(fields)]));
+        publish(&mut fake, holds);
+        edit(&mut fake);
+        let p = Policy::new(&on, &pools).unwrap().unwrap();
+        let outcome = execute(&fake, &p, &ctx(RESULT_URL));
+        assert!(outcome.ok, "{name}: {outcome:?}");
+        let dispatches: Vec<Value> = (fake.writes().into_iter())
+            .filter(|(_, path, _)| path.ends_with("/dispatches"))
+            .map(|(_, _, body)| body["inputs"]["pool"].clone())
+            .collect();
+        match (pool, dropped) {
+            (Some(pool), None) => {
+                assert_eq!(outcome.lines.len(), 1, "{name}: {outcome:?}");
+                assert!(
+                    outcome.lines[0].contains(&format!(", pool {pool}: done")),
+                    "{name}: {outcome:?}"
+                );
+                let (started, _) = pool.split_once(' ').unwrap();
+                assert_eq!(dispatches, [json!(started)], "{name}");
+            }
+            (None, Some(dropped)) => {
+                assert_eq!(outcome.lines, [dropped], "{name}");
+                assert_eq!(dispatches, Vec::<Value>::new(), "{name}");
+                // Logged like a cap overrun, before anything starts.
+                assert_eq!(fake.writes().len(), 1, "{name}");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // A variant the pools file does not have keeps the requested pool.
+    let mut fake = Fake::new(&block(&[request(json!({}))]));
+    publish(
+        &mut fake,
+        json!([hold(item, "triage-cooldown", Some("P0"))]),
+    );
+    let outcome = execute(&fake, &policy(&on), &ctx(RESULT_URL));
+    assert!(
+        outcome.lines[0].contains(", pool large (requested): done"),
+        "{outcome:?}"
+    );
+
+    // A snapshot that cannot be verified refuses every dispatch, each named.
+    let unverified: Vec<(&str, Edit)> = vec![
+        ("missing", |f| {
+            f.issues.remove(&2);
+        }),
+        ("edited", |f| {
+            let node = &mut f.issues.get_mut(&2).unwrap()["comments"]["nodes"][0];
+            node["editor"] = json!({"login": "stranger"});
+            node["lastEditedAt"] = json!(NOW);
+        }),
+        ("stale", |f| {
+            let node = &mut f.issues.get_mut(&2).unwrap()["comments"]["nodes"][0];
+            let body = node["body"]
+                .as_str()
+                .unwrap()
+                .replace(NOW, "2026-10-14T12:00:00Z");
+            node["body"] = body.into();
+        }),
+        ("truncated", |f| {
+            let node = &mut f.issues.get_mut(&2).unwrap()["comments"]["nodes"][0];
+            let body =
+                (node["body"].as_str().unwrap()).replace("\"truncated\":0", "\"truncated\":1");
+            node["body"] = body.into();
+        }),
+    ];
+    for (name, edit) in unverified {
+        let mut fake = Fake::new(&block(&[
+            request(json!({})),
+            request(json!({"item": 4, "kind": "triage", "pool": "small"})),
+        ]));
+        publish(&mut fake, json!([]));
+        edit(&mut fake);
+        let outcome = execute(&fake, &policy(&on), &ctx(RESULT_URL));
+        assert!(outcome.ok, "{name}: {outcome:?}");
+        assert_eq!(outcome.lines.len(), 2, "{name}: {outcome:?}");
+        assert!(
+            (outcome.lines.iter()).all(|l| l.starts_with("- dropped `dispatch`")
+                && l.contains(": held: no verified holds snapshot (")),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(fake.writes().len(), 1, "{name}: only the log record");
+    }
+
+    // Off, the default, nothing is read and the line is as before.
+    let mut fake = Fake::new(&block(&[request(json!({}))]));
+    publish(&mut fake, json!([hold(None, "wip", None)]));
+    let outcome = run(&fake, &settings(), RESULT_URL, 1);
+    assert_eq!(
+        outcome.lines,
+        [
+            "- `dispatch` example/project #3 (research, large, no-plan): done, https://github.com/example/project/issues/3"
+        ]
+    );
+    assert!(
+        !fake
+            .calls
+            .borrow()
+            .iter()
+            .any(|(m, _, v)| m == "GRAPHQL" && v["number"].as_u64().is_some_and(|n| n < 3))
+    );
+    std::fs::remove_file(on.agent.unwrap().pass_config.unwrap()).unwrap();
 }

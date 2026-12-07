@@ -493,10 +493,30 @@ fn login_is(actor: &Value, bot: &str) -> bool {
 }
 
 fn needs_you(api: &dyn Api, at: &Publication, now_ms: i64) -> Result<Value> {
-    let comments = issue_comments(api, &at.repository, at.issue, HOLDS_PAGES)?;
+    let snapshot = published_holds(api, (&at.repository, at.issue), &at.bot, now_ms)?;
+    let list = &snapshot["needs_you"];
+    ensure!(
+        list["schema"] == holds::NEEDS_YOU_SCHEMA,
+        "needs-you not published or unknown schema"
+    );
+    let count = list["count"]
+        .as_u64()
+        .context("needs-you count is missing")?;
+    Ok(json!({"count": count, "complete": list["complete"] == true}))
+}
+
+/// The pass's hold snapshot, `bot`'s on `issue`, with every comment it is
+/// read from verified unedited by anyone else and published in the last day.
+pub(crate) fn published_holds(
+    api: &dyn Api,
+    (repository, issue): (&str, u64),
+    bot: &str,
+    now_ms: i64,
+) -> Result<Value> {
+    let comments = issue_comments(api, repository, issue, HOLDS_PAGES)?;
     let first = comments
         .iter()
-        .filter(|c| login_is(&c["author"], &at.bot))
+        .filter(|c| login_is(&c["author"], bot))
         .filter(|c| {
             c["body"]
                 .as_str()
@@ -506,7 +526,7 @@ fn needs_you(api: &dyn Api, at: &Publication, now_ms: i64) -> Result<Value> {
         .context("no holds snapshot")?;
     // Anyone with write access can edit a bot comment. Verify the header and
     // all parts used, rather than trusting authorship or falling back to an older header.
-    let own = own_comments(&comments, &at.bot);
+    let own = own_comments(&comments, bot);
     let verified = |c: &Value| c.get("lastEditedAt").is_some() && c.get("editor").is_some();
     ensure!(
         verified(first) && own.iter().any(|c| std::ptr::eq(*c, first)),
@@ -529,15 +549,7 @@ fn needs_you(api: &dyn Api, at: &Publication, now_ms: i64) -> Result<Value> {
         (now_ms - day_ms..=now_ms).contains(&published_at),
         "holds snapshot is stale or future-dated"
     );
-    let list = &snapshot["needs_you"];
-    ensure!(
-        list["schema"] == holds::NEEDS_YOU_SCHEMA,
-        "needs-you not published or unknown schema"
-    );
-    let count = list["count"]
-        .as_u64()
-        .context("needs-you count is missing")?;
-    Ok(json!({"count": count, "complete": list["complete"] == true}))
+    Ok(snapshot)
 }
 
 const QUEUES_QUERY: &str = r#"query($owner: String!, $name: String!, $reads: Int!) {

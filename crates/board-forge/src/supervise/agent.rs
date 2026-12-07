@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod handback;
 pub(super) mod judgment;
+pub(super) mod rules;
 
 use handback::{HandBack, Ledger};
 
@@ -315,15 +316,33 @@ pub struct Request {
     pub kind: String,
     pub pool: String,
     pub reason: String,
+    /// With `agent.dispatchPassRules`, the pool it starts on, set in preflight.
+    pub choice: Option<Choice>,
+}
+
+/// The pool a dispatch starts on and why: `requested`, or `mix: P0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub pool: String,
+    pub why: String,
 }
 
 impl Request {
     /// The log line names the request by its checked fields only.
     fn describe(&self) -> String {
-        format!(
+        let line = format!(
             "`dispatch` {} #{} ({}, {}, {})",
             self.repository, self.item, self.kind, self.pool, self.reason
-        )
+        );
+        match &self.choice {
+            Some(c) => format!("{line}, pool {} ({})", c.pool, c.why),
+            None => line,
+        }
+    }
+
+    /// The pool the run starts on.
+    fn start_pool(&self) -> &str {
+        self.choice.as_ref().map_or(&self.pool, |c| &c.pool)
     }
 
     /// Only URLs and fixed text: the issue, its comments and what they link
@@ -444,6 +463,7 @@ pub fn validate_batch(source: &str, policy: &Policy) -> Result<Vec<Request>> {
                 kind: kind.into(),
                 pool: pool.into(),
                 reason: reason.into(),
+                choice: None,
             })
         })
         .collect()
@@ -668,8 +688,8 @@ fn conversation(api: &dyn Api, repo: &str, number: u64, writers: bool) -> Result
 
 /// Reads only. The schema says what a request names; this says it is an
 /// issue the scheduler would act on, holding no supervisor note, with no run
-/// on it in flight.
-fn preflight(api: &dyn Api, policy: &Policy, r: &Request) -> Result<()> {
+/// on it in flight. Returns the issue as read.
+fn preflight(api: &dyn Api, policy: &Policy, r: &Request) -> Result<Value> {
     let issue = api.get(&format!("/repos/{}/issues/{}", r.repository, r.item))?;
     ensure!(issue["labels"].is_array(), "Missing issue labels");
     ensure!(
@@ -724,7 +744,7 @@ fn preflight(api: &dyn Api, policy: &Policy, r: &Request) -> Result<()> {
         !in_flight(api, policy, &r.repository, r.item)?,
         "The issue has a run in flight"
     );
-    Ok(())
+    Ok(issue)
 }
 
 const RECOVERY_CLAIM: &str = "<!-- agent-board-pass-recovery-requested -->";
@@ -924,8 +944,29 @@ fn prepare(
     }
     .validate()
     .context("No default branch to dispatch on")?;
+    let rules = match requests
+        .iter()
+        .any(|r| matches!(r, judgment::Checked::Dispatch(_)))
+    {
+        true => rules::Rules::read(api, policy, ctx.now)?,
+        false => None,
+    };
+    // Held before preflight, so that a dropped dispatch's target cannot
+    // refuse the rest of the batch.
+    if let Some(rules) = &rules {
+        requests.retain(|r| {
+            let judgment::Checked::Dispatch(d) = r else {
+                return true;
+            };
+            let Some(why) = rules.refusal(api, policy, d) else {
+                return true;
+            };
+            dropped.push(format!("- dropped {}: {why}", r.describe()));
+            false
+        });
+    }
     for r in &mut requests {
-        r.preflight(api, policy, ctx.now)?;
+        r.preflight_with(api, policy, ctx.now, rules.as_ref())?;
     }
     if let Some(until) = ledger.as_ref().and_then(|l| l.blocked_until) {
         bail!(

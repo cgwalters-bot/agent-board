@@ -319,6 +319,9 @@ pub struct AgentSettings {
     /// `budget.harnessRepositories` a status update's spend split reads
     /// ([`crate::budget::split`]); absent, the update has no split.
     pub pass_config: Option<String>,
+    /// `dispatchPassRules`: dispatches take the pool the pass would and wait
+    /// on its holds ([`agent::rules`]); needs `pass_config`. Off by default.
+    pub dispatch_pass_rules: bool,
     /// `releaseList`: the items whose `needs-human` hold `release_listed`
     /// may take off, each with its reason ([`agent::judgment::Release`]).
     pub release_list: Vec<agent::judgment::Release>,
@@ -354,6 +357,7 @@ pub const AGENT_OPTIONS: &[&str] = &[
     "profile",
     "skipUnchangedFailures",
     "passConfig",
+    "dispatchPassRules",
     "bugEpic",
     "passFailureRepository",
     "releaseList",
@@ -717,6 +721,22 @@ fn agent_settings(value: Option<&Value>) -> Result<Option<AgentSettings>> {
         bug_epic.is_none() || (tracker.is_some() && project.is_some()),
         "bugEpic needs tracker and project"
     );
+    let pass_config = get("passConfig")?
+        .map(|v| {
+            v.as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .context("supervisor agent.passConfig: a file path")
+        })
+        .transpose()?;
+    let dispatch_pass_rules = get("dispatchPassRules")?
+        .map(|v| v.as_bool().context("supervisor agent.dispatchPassRules"))
+        .transpose()?
+        .unwrap_or(false);
+    ensure!(
+        !dispatch_pass_rules || pass_config.is_some(),
+        "supervisor agent.dispatchPassRules needs agent.passConfig"
+    );
     if let Some(state) = &state {
         ensure!(
             [&requests, &log]
@@ -759,14 +779,8 @@ fn agent_settings(value: Option<&Value>) -> Result<Option<AgentSettings>> {
             })
             .transpose()?
             .unwrap_or(false),
-        pass_config: get("passConfig")?
-            .map(|v| {
-                v.as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .context("supervisor agent.passConfig: a file path")
-            })
-            .transpose()?,
+        pass_config,
+        dispatch_pass_rules,
         release_list: agent::judgment::release_list(get("releaseList")?)?,
     }))
 }
@@ -1270,6 +1284,7 @@ pub(crate) mod tests {
                 "tracker",
                 "project",
                 "passConfig",
+                "dispatchPassRules",
                 "bugEpic",
                 "passFailureRepository",
                 "releaseList",
@@ -1355,6 +1370,9 @@ pub(crate) mod tests {
             ("skipUnchangedFailures", json!("true")),
             ("passConfig", json!("")),
             ("passConfig", json!(1)),
+            ("dispatchPassRules", json!("true")),
+            // Without the pass config it has no rules to follow.
+            ("dispatchPassRules", json!(true)),
         ] {
             let mut cfg = supervisor();
             cfg["agent"][key] = value.clone();
@@ -1363,6 +1381,12 @@ pub(crate) mod tests {
                 "{key}={value}"
             );
         }
+        let mut cfg = supervisor();
+        cfg["agent"]["passConfig"] = json!(".github/pass.json");
+        cfg["agent"]["dispatchPassRules"] = json!(true);
+        let s = Settings::from_json(&board(), &cfg, None).unwrap();
+        assert!(s.agent.unwrap().dispatch_pass_rules);
+        assert!(!settings().agent.unwrap().dispatch_pass_rules);
         let mut b = board();
         b["operatorAnswer"] = json!(true);
         assert!(Settings::from_json(&b, &supervisor(), None).is_err());
