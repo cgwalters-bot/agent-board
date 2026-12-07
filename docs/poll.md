@@ -1421,12 +1421,62 @@ taken, as is everything while the pull request is read in part or the run is
 still going. Nothing is recorded between passes, so each pass reports the
 same comment again; a later slice that acts on it must not act twice.
 
-Live recommendations need two rollout steps first: the fix arm of
-`jobs.policy.with.outputs` in cgwalters-forge/actions'
-`.github/workflows/cgwalters-agentic-job.yml` must opt in to `add_comment`
-(with the caller's one-comment cap and fixed pull request target), and the
-tracker must pin that wrapper. Until then the fix profile records its blocker
-in the run report and there is nothing to read here.
+The producer side is deployed: the tracker's `.github/workflows/dispatch.yml`
+pins a cgwalters-forge/actions `cgwalters-agentic-job.yml` wrapper that takes
+`fix-comment`, and passes it for a fix run on an open pull request of the
+bot's in a cgwalters-forge repository whose fix bounds grant exactly one
+`add_comment`. Such a run's recommendation is one comment that starts with
+`Fix run report:`. What remains is the caller setting: `pr.fixRecommendations`
+is unset in the tracker's `.github/pass.json`, so the pass reads nothing yet.
+
+Acting on a recommendation is not implemented. The intended design, for later
+slices each behind its own off-by-default setting, maps each action to
+authority the pass already has, or to none:
+
+- `rebase`: only the existing `rebaseRounds` path, with its cap, its
+  conflict-only gate, claim and pacing. That path already starts a rebase
+  round for a conflict-only head, so the recommendation adds nothing beyond
+  the report and never starts a round the path would not.
+- `narrow_text`: at most one ordinary fix round whose brief carries the
+  accepted reason as data, counted against `fixRounds` and behind every gate a
+  fix round has. While `holdRecurringBlockers` (below, agent-board#1191) holds
+  the pull request, it starts nothing.
+- `split`, `close_superseded`, `needs_permission`: no automatic action, only
+  the existing stop, explaining the action as [stop reasons](#stop-reasons-1119)
+  explain a run's reason (agent-board#1119). Splitting, closing or granting a
+  permission stays with its own reviewed path.
+- `operator_question`: never asks the operator by itself. Only where the
+  pass's own facts, never the recommendation's text, put the question in one
+  of the caller's reserved `operatorAsk.domains` does it take the existing
+  stop; otherwise it stays report-only and the ordinary decision goes on. No
+  such classification exists yet, so until a slice defines one it is
+  report-only.
+
+The check before acting is the reader's provenance check above, run again by
+the acting pass on its own reads: the exact pull request, its full current
+head, the completed run its marker recorded for that head, apply's footer
+naming that run and attempt, and a comment posted and last edited while that
+attempt ran. It shows whose recommendation it is, not that it is sound; that
+is why every action goes through a path with its own gates. A recommendation
+that fails any of these is reported, not taken. It never widens a bound:
+rounds, caps, pacing, `--max-writes`, fix bounds and holds apply as to any
+round, and a recommendation that needs more becomes a stop. A stop the pass
+takes first, such as one [`runReports`](#run-reports-1301) writes for a run
+that pushed nothing, wins: its marker leaves nothing to act on.
+
+Dedupe keys on (repository, pull request, head, run, action), and the poll's
+existing marker on the pull request already carries it, so no new storage is
+needed. The marker names the head (`sha`) and the run (`run`); the reader
+takes the bot's comments posted since the marker's time, accepts only those
+of that run, and exactly one block, which fixes the action. Acting replaces
+that marker: a round claims its own before its dispatch, with no run and a
+new time, and a stop writes a stopped marker with no run, for which the
+reader reads no run. Either way the acted-on recommendation no longer reads as
+the recorded run's. A moved head or a new run invalidates the key the same
+way. A stop on a bot pull request outside our own space writes no marker, but
+the tracker passes `fix-comment` only inside cgwalters-forge; should an action
+ever act without writing a marker, the smallest addition is one optional
+marker field holding the run and action.
 
 `holdRecurringBlockers` (pass: `pr.holdRecurringBlockers`, off by default)
 pauses automatic fixes on a public bot-fork PR in our own space when the
