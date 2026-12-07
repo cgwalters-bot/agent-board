@@ -1695,7 +1695,7 @@ fn evaluate_noting(
         &format!("repos/{head_repo}/activity?ref={encoded}&direction=desc"),
     )?;
     let head = pull["head"]["sha"].as_str().context("missing head")?;
-    let (pushed, introduced) = push_time(&activity, &reference, head, now)?;
+    let (pushed, introduced) = push_time(&activity, &reference, head)?;
     let comments = pages(client, &format!("repos/{repo}/issues/{number}/comments"))?;
     // REST's second-resolution created/updated timestamps cannot prove no edit:
     // a collaborator could replace the operator's text in the same second.
@@ -1710,16 +1710,18 @@ fn evaluate_noting(
     // a malformed latest review could look like no permission and disappear
     // from the pass without reporting the unreadable evidence.
     let mut previous = None;
+    // Only the operator's reviews decide; another user's late review is ignored.
+    let mut operator_reviewed = None;
     let mut ids = BTreeSet::new();
     for review in &reviews {
         let id = review["id"].as_u64().context("missing review id")?;
         ensure!(ids.insert(id), "duplicate review evidence");
         ensure!(review["user"]["login"].is_string(), "missing review author");
         ensure!(review["state"].is_string(), "missing review state");
-        if review["user"]["login"]
+        let operator = review["user"]["login"]
             .as_str()
-            .is_some_and(|a| a.eq_ignore_ascii_case(&config.operator))
-        {
+            .is_some_and(|a| a.eq_ignore_ascii_case(&config.operator));
+        if operator {
             ensure!(
                 matches!(
                     review["state"].as_str(),
@@ -1730,10 +1732,13 @@ fn evaluate_noting(
         }
         let submitted = at(&review["submitted_at"])?;
         ensure!(
-            submitted <= now && previous.is_none_or(|p| submitted >= p),
+            previous.is_none_or(|p| submitted >= p),
             "out-of-order reviews"
         );
         previous = Some(submitted);
+        if operator {
+            operator_reviewed = Some(submitted);
+        }
     }
     let on_approval = config.promote.as_ref().is_some_and(|p| p.on_approval);
     if !on_approval && pull["draft"] != false {
@@ -1814,6 +1819,15 @@ fn evaluate_noting(
             }
         }
     }
+    // Evidence from while this pass runs is not disorder: the next pass sees it
+    // before `now`. Unlike a late comment it cannot simply be skipped, as a push
+    // stales any command and approval selection would need to stop at `now`.
+    // Held only once the whole observation has validated.
+    hold!(pushed < now, "push after the pass clock; next pass decides");
+    hold!(
+        operator_reviewed.is_none_or(|p| p <= now),
+        "review after the pass clock; next pass decides"
+    );
     // Only on a draft: approving a ready fork PR may mean merging it into the
     // fork alone, and must not post it upstream.
     if on_approval && pull["draft"] == true && command.is_none() {
@@ -1952,16 +1966,16 @@ fn approval(
 }
 
 /// Complete authenticated chain, including force-pushes back to an old oid:
-/// the head's latest push and the first time the branch was set to it.
+/// the head's latest push and the first time the branch was set to it. The
+/// latest push may follow the pass clock; the caller holds on that.
 fn push_time(
     events: &[Value],
     reference: &str,
     head: &str,
-    now: OffsetDateTime,
 ) -> Result<(OffsetDateTime, OffsetDateTime)> {
     ensure!(!events.is_empty(), "missing branch activity");
     let mut expected = head;
-    let mut previous = now;
+    let mut previous = None;
     for event in events {
         let time = at(&event["timestamp"])?;
         let before = event["before"]
@@ -1969,7 +1983,9 @@ fn push_time(
             .filter(|s| oid(s))
             .context("invalid activity before")?;
         ensure!(
-            event["ref"] == reference && event["after"] == expected && time < previous,
+            event["ref"] == reference
+                && event["after"] == expected
+                && previous.is_none_or(|p| time < p),
             "ambiguous or out-of-order branch activity"
         );
         ensure!(
@@ -1987,7 +2003,7 @@ fn push_time(
             "unknown branch activity"
         );
         expected = before;
-        previous = time;
+        previous = Some(time);
     }
     ensure!(
         expected == "0".repeat(40)
