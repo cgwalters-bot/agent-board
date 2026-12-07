@@ -502,6 +502,80 @@ fn awaiting_cached_policy_read_failures_remain_failures() {
     }
 }
 
+/// Evidence newer than the pass clock leaves the PR for the next pass; only
+/// disorder within the evidence is a failure of the pass.
+#[test]
+fn awaiting_evidence_after_the_pass_clock_waits() {
+    // Expected: None for the unedited outcome, else held or failed with a reason.
+    type Case = (&'static str, fn(&mut Replay), Option<(bool, &'static str)>);
+    for (name, edit, expected) in [
+        (
+            "late comment",
+            |r| {
+                *comments(r) = json!([{"id":1,"user":{"login":"cgwalters-bot"},"created_at":AFTER_NOW,"updated_at":AFTER_NOW,"body":"Rebased."}]);
+                sync_metadata(r);
+            },
+            None,
+        ),
+        (
+            "late visitor review",
+            |r| {
+                let review = json!({"id":2,"user":{"login":"visitor"},"state":"COMMENTED","submitted_at":AFTER_NOW});
+                reviews(r).as_array_mut().unwrap().push(review);
+            },
+            None,
+        ),
+        (
+            "late operator review",
+            |r| {
+                let review = json!({"id":2,"user":{"login":"cgwalters"},"state":"COMMENTED","submitted_at":AFTER_NOW});
+                reviews(r).as_array_mut().unwrap().push(review);
+            },
+            Some((true, "review after the pass clock; next pass decides")),
+        ),
+        (
+            "late push",
+            |r| activity(r)[0]["timestamp"] = json!(AFTER_NOW),
+            Some((true, "push after the pass clock; next pass decides")),
+        ),
+        (
+            "out-of-order reviews",
+            |r| {
+                let mut early = reviews(r)[0].clone();
+                early["id"] = json!(2);
+                early["submitted_at"] = json!(PUSH);
+                reviews(r).as_array_mut().unwrap().push(early);
+            },
+            Some((false, "out-of-order reviews")),
+        ),
+        (
+            "late push behind malformed evidence",
+            |r| {
+                activity(r)[0]["timestamp"] = json!(AFTER_NOW);
+                *comments(r) = json!([{"id":1,"user":{"login":"cgwalters"},"created_at":COMMAND,"updated_at":AFTER_NOW,"body":"/promote"}]);
+            },
+            Some((false, "incomplete comment edit evidence")),
+        ),
+    ] as [Case; 6]
+    {
+        let (mut replay, config) = awaiting_scenario();
+        let unedited = awaiting::Awaiting::new(&config)
+            .reason(&replay, REPO, 34, replay.now)
+            .map_err(|e| format!("{e:#}"));
+        edit(&mut replay);
+        let result = awaiting::Awaiting::new(&config).reason(&replay, REPO, 34, replay.now);
+        match expected {
+            None => assert_eq!(result.map_err(|e| format!("{e:#}")), unedited, "{name}"),
+            Some((held, reason)) => {
+                let error = result.unwrap_err();
+                assert_eq!(error.is::<Held>(), held, "{name}: {error:#}");
+                assert_eq!(error.is::<ReadFailure>(), !held, "{name}: {error:#}");
+                assert!(format!("{error:#}").contains(reason), "{name}: {error:#}");
+            }
+        }
+    }
+}
+
 fn plan_comments(replay: &mut Replay, nodes: Value) {
     plan_comments_for(replay, 31, nodes);
 }
@@ -6195,14 +6269,20 @@ fn identity_and_activity_fail_closed() {
             "ambiguous or out-of-order branch activity",
         ),
         (
-            "activity future",
-            |r| activity(r)[0]["timestamp"] = json!("2027-01-01T00:00:00Z"),
-            "ambiguous or out-of-order branch activity",
-        ),
-        (
             "activity chain",
             |r| activity(r)[0]["before"] = json!("f".repeat(40)),
             "incomplete branch activity",
+        ),
+        (
+            "activity order",
+            |r| {
+                let mut pushed = activity(r)[0].clone();
+                pushed["before"] = pushed["after"].clone();
+                pushed["activity_type"] = json!("push");
+                pushed["timestamp"] = json!("2026-10-22T00:00:00Z");
+                activity(r).as_array_mut().unwrap().insert(0, pushed);
+            },
+            "ambiguous or out-of-order branch activity",
         ),
     ];
     for (name, edit, reason) in cases {
