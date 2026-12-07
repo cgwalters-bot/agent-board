@@ -21,7 +21,21 @@ The steps of a train, each a pass:
     so other workspaces' same-named packages keep their versions. A listed
     file with nothing to raise, or that
    is not a regular file at the edited commit, stalls; an unlisted one is not
-   detected, and its crate's lock entry still moves.
+   detected, and its crate's lock entry still moves. With `release.cargo`,
+   off by default, the pass also reads every other `Cargo.toml` in the
+   edited commit's recursive tree listing (at most 64, one request each) and
+   raises the literal `[package]` version of each that declares a path
+   package of the root lockfile at the old version, the set the lockfile
+   bump moves, so such manifests need not be listed. A manifest under a
+   nearer `[workspace]` than the root's belongs to that workspace and keeps
+   its version. Membership is not read from `members` or `exclude`, so a
+   truncated listing, a manifest that is not a regular file, two
+   root-workspace manifests declaring the same moving package at any
+   version, and a candidate that sets `package.workspace` stall; listing the
+   intended manifest in `release.files` settles the last two. Nested
+   lockfiles are not found and must still be listed. Nothing from the
+   release repository runs, so whether the lockfiles pass `--locked` is
+   left to its CI.
 2. **release**: once it merges into the default branch, and that branch's
    workspace version is still the train's, dispatch the release repository's
    release workflow with `version`. A tracking comment records the dispatch
@@ -221,7 +235,7 @@ identical reference in a `run` string is left untouched.
 
 The file comes from the caller's protected default branch; every key is
 required except `release.files`, `release.lockPackages` (required for nested
-lockfiles), `secureHost`, `callers`, `requestLimit`,
+lockfiles), `release.cargo` (a boolean), `secureHost`, `callers`, `requestLimit`,
 `unreachedWorkflows` and `followReleasePins`, and unknown keys are refused. `callers`
 may be omitted or empty. An example with an additive test fixture exception:
 
@@ -258,6 +272,9 @@ and `release.lockPackages` to
 Deploy those settings with a revision in `.github/workflows/release-train.yml`'s
 `env.AGENT_BOARD_REV` that includes support for `release.files`. Until both
 are deployed, the existing tracker configuration only bumps the root files.
+To have the bump find `crates/secure-host/Cargo.toml` instead of listing the
+manifest, set `release.cargo` to `true` in the same file, with an
+`AGENT_BOARD_REV` that includes it.
 
 Deployment still requires `cgwalters-forge/tracker` to select a release containing
 this change in `.github/workflows/release-train.yml` (`env.AGENT_BOARD_REV` must

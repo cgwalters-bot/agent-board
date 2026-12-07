@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `release.cargo`, the release train's version bump finds the root
+  workspace's manifests that declare the old version themselves in the
+  release tree's listing, and raises them with the root lockfile, so they
+  need not be listed in `release.files`; nested lockfiles still must be
+  (agent-board#1374).
 - With `pr.stopLapses` and `assignHolds`, a pass stop whose review request
   still holds a pull request after its head moved lapses: the pass removes its
   own request, unless someone else renewed it or the operator commented or

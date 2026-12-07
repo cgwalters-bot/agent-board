@@ -701,6 +701,64 @@ fn the_version_bump_pr_carries_consistent_cargo_files() {
             "secure-host\"\nversion = \"0.6.4\""
         )
     );
+    // release.cargo opens no PR from a tree it cannot confirm is complete.
+    f["config"]["release"]["cargo"] = json!(true);
+    let config = Config::from_json(&f["config"]).unwrap();
+    let fake = Fake {
+        responses: RefCell::new(f["responses"].as_object().unwrap().clone()),
+        apply: true,
+        writes: RefCell::default(),
+        trees: RefCell::default(),
+        bot: config.bot.clone(),
+        now: f["now"].as_str().unwrap().into(),
+    };
+    let mut out = vec![];
+    let result = pass(&fake, &config, true, now, &mut out);
+    let out = String::from_utf8(out).unwrap();
+    assert!(fake.trees.borrow().is_empty(), "{out}");
+    assert!(
+        result.is_ok() && out.contains("Halted: the release tree's listing is truncated."),
+        "{result:?}{out}"
+    );
+    // Given the complete listing, the PR carries secure-host's manifest, no
+    // longer configured, as if it were, and the fuzz workspace's own crate
+    // keeps its version.
+    let expected: BTreeMap<&str, &str> = files.iter().copied().collect();
+    f["config"]["release"]["files"] = json!(["crates/secure-host/fuzz/Cargo.lock"]);
+    let fuzz = "[package]\nname = \"secure-host-fuzz\"\nversion = \"0.0.0\"\n\n[workspace]\n";
+    let r = &mut f["responses"];
+    r[format!("{BUMP_REPO}/contents/crates/secure-host/fuzz/Cargo.toml?ref={BUMP_HEAD}")] =
+        json!({"encoding": "base64", "content": base64(fuzz)});
+    let blob = |path: &str| json!({"path": path, "type": "blob", "mode": "100644"});
+    r[format!("{BUMP_REPO}/git/trees/{BUMP_HEAD}?recursive=1")] = json!({"truncated": false, "tree": [
+        blob("Cargo.lock"),
+        blob("Cargo.toml"),
+        {"path": "crates", "type": "tree", "mode": "040000"},
+        blob("crates/secure-host/Cargo.toml"),
+        blob("crates/secure-host/fuzz/Cargo.lock"),
+        blob("crates/secure-host/fuzz/Cargo.toml"),
+    ]});
+    let config = Config::from_json(&f["config"]).unwrap();
+    let fake = Fake {
+        responses: RefCell::new(f["responses"].as_object().unwrap().clone()),
+        apply: true,
+        writes: RefCell::default(),
+        trees: RefCell::default(),
+        bot: config.bot.clone(),
+        now: f["now"].as_str().unwrap().into(),
+    };
+    let mut out = vec![];
+    pass(&fake, &config, true, now, &mut out).unwrap();
+    let trees = fake.trees.borrow();
+    let [(_, sent)] = trees.as_slice() else {
+        panic!("{trees:?}");
+    };
+    let sent: BTreeMap<&str, &str> = list(&sent["tree"])
+        .unwrap()
+        .iter()
+        .map(|e| (e["path"].as_str().unwrap(), e["content"].as_str().unwrap()))
+        .collect();
+    assert_eq!(sent, expected);
 }
 
 #[test]
@@ -1277,6 +1335,7 @@ fn config_refuses_what_it_cannot_use() {
             .unreached_workflows
             .is_empty()
     );
+    assert!(!Config::from_json(&omitted).unwrap().release_cargo);
     let mut unreached = valid();
     unreached["wrappers"]["files"] = json!([".github/workflows/review.yml"]);
     unreached["unreachedWorkflows"] = json!(["ci.yml", "lock.yml", "ci.yml"]);
@@ -1332,6 +1391,11 @@ fn config_refuses_what_it_cannot_use() {
             "/release/files",
             json!(["a/Cargo.lock"]),
             "release.lockPackages needs package names for a/Cargo.lock",
+        ),
+        (
+            "/release/cargo",
+            json!("true"),
+            "release.cargo must be a boolean",
         ),
         ("/labels/stalled", json!(""), "labels needs stalled"),
         ("/labels/extra", json!("x"), "unknown labels key extra"),
@@ -3473,6 +3537,125 @@ fn cargo_resolves_the_bumped_workspaces_locked() {
         let (ok, stderr) = locked(workspace);
         assert!(ok, "after the bump, {workspace:?}: {stderr}");
     }
+    // With release.cargo, secure-host's manifest, no longer configured, is
+    // found among the tree's manifests, while the fuzz workspace's own tool
+    // keeps its version, and both lockfiles accept the result.
+    write(&files);
+    let configured = [files[0].clone(), files[1].clone(), files[3].clone()];
+    let found: Vec<(String, String)> = [files[2].clone()].into_iter().chain(fixed).collect();
+    let raised = cargo::raise_members(&configured, &found, v, "0.6.21").unwrap();
+    assert_eq!(
+        raised,
+        [(
+            files[2].0.clone(),
+            files[2].1.replace("'0.6.20'", "\"0.6.21\"")
+        )]
+    );
+    write(&bump_cargo(&configured, &fuzz_lock_packages(), v, "0.6.21").unwrap());
+    write(&raised);
+    for workspace in workspaces {
+        let (ok, stderr) = locked(workspace);
+        assert!(ok, "after the found bump, {workspace:?}: {stderr}");
+    }
+}
+
+/// What release.cargo cannot tell apart, or read whole, stalls the train
+/// rather than open a PR that fails `--locked`.
+#[test]
+fn release_cargo_stalls_on_what_it_cannot_decide() {
+    let blob = |path: &str, mode: &str| json!({"path": path, "type": "blob", "mode": mode});
+    let listing = |entries: Vec<Value>| json!({"truncated": false, "tree": entries});
+    let known = [CARGO_MANIFEST.to_owned()];
+    let found = cargo::manifests(
+        &listing(vec![
+            blob(CARGO_MANIFEST, "100644"),
+            json!({"path": "a", "type": "tree", "mode": "040000"}),
+            blob("a/Cargo.toml", "100644"),
+            blob("a/Cargo.lock", "100644"),
+        ]),
+        &known,
+    )
+    .unwrap();
+    assert_eq!(found, ["a/Cargo.toml"]);
+    let many = (0..=cargo::RELEASE_MANIFESTS)
+        .map(|i| blob(&format!("{i}/Cargo.toml"), "100644"))
+        .collect();
+    for (listing, expected) in [
+        (
+            json!({"truncated": true, "tree": []}),
+            "the release tree's listing is truncated",
+        ),
+        (
+            listing(vec![blob("a/Cargo.toml", "120000")]),
+            "a/Cargo.toml is not a regular file",
+        ),
+        (listing(many), "manifests to read, over 64"),
+    ] {
+        let error = cargo::manifests(&listing, &known).unwrap_err();
+        assert!(
+            error.is::<Stall>() && error.to_string().contains(expected),
+            "{error:#}"
+        );
+    }
+    let files = [
+        (
+            CARGO_MANIFEST.to_owned(),
+            "[workspace]\n[workspace.package]\nversion = \"1.0.0\"\n".to_owned(),
+        ),
+        (
+            CARGO_LOCK.to_owned(),
+            "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n".to_owned(),
+        ),
+    ];
+    let a = |extra: &str| format!("[package]\nname = \"a\"\nversion = \"1.0.0\"\n{extra}");
+    let manifest = |path: &str, text: String| (path.to_owned(), text);
+    for (found, expected) in [
+        (
+            vec![
+                manifest("x/Cargo.toml", a("")),
+                manifest("y/Cargo.toml", a("")),
+            ],
+            "x/Cargo.toml and y/Cargo.toml both declare a in the root workspace",
+        ),
+        // The member inherits; a copy outside it must not move instead.
+        (
+            vec![
+                manifest(
+                    "x/Cargo.toml",
+                    "[package]\nname = \"a\"\nversion.workspace = true\n".to_owned(),
+                ),
+                manifest("y/Cargo.toml", a("")),
+            ],
+            "x/Cargo.toml and y/Cargo.toml both declare a in the root workspace",
+        ),
+        (
+            vec![manifest("x/Cargo.toml", a("workspace = \"..\"\n"))],
+            "x/Cargo.toml declares a at 1.0.0 and names its workspace",
+        ),
+    ] {
+        let error = cargo::raise_members(&files, &found, "1.0.0", "1.0.1").unwrap_err();
+        assert!(
+            error.is::<Stall>() && error.to_string().contains(expected),
+            "{error:#}"
+        );
+    }
+    // A nested workspace's same-named crate is its own.
+    let nested = [
+        manifest("x/Cargo.toml", a("")),
+        manifest("y/Cargo.toml", "[workspace]\n".to_owned()),
+        manifest("y/z/Cargo.toml", a("")),
+    ];
+    let raised = cargo::raise_members(&files, &nested, "1.0.0", "1.0.1").unwrap();
+    assert_eq!(
+        raised,
+        [manifest("x/Cargo.toml", a("").replace("1.0.0", "1.0.1"))]
+    );
+    // A configured manifest settles which one moves.
+    let mut listed = files.to_vec();
+    listed.push(manifest("x/Cargo.toml", a("")));
+    let found = [manifest("y/Cargo.toml", a(""))];
+    let raised = cargo::raise_members(&listed, &found, "1.0.0", "1.0.1").unwrap();
+    assert!(raised.is_empty(), "{raised:?}");
 }
 
 #[test]
