@@ -55,7 +55,10 @@ The steps of a train, each a pass:
    pin's version is read from the "`NAME vX.Y.Z`" on its line or, failing
    that, from Dependabot's "`# vX.Y.Z`" right after it, which moves with it
    (the release's pins only: beside a caller's pin of the wrappers it is the
-   wrappers' tag); pins or versions that disagree stall the train.
+   wrappers' tag); pins or versions that disagree stall the train. A commit
+   pin with no version, as a wrapper fix needing unreleased code marks
+   "`# from main`", moves with the others if the release tag's commit
+   descends from it; otherwise the train stalls naming it.
    With `secureHost` configured, also move secure-host action references on
    `uses:` lines of the configured wrapper files (strings in a test file are
    left alone) directly to `cgwalters-forge/actions/secure-host`

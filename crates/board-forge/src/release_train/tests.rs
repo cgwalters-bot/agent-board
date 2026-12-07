@@ -742,6 +742,30 @@ fn boundaries_hold_on_recorded_state() {
         f
     };
     let bump = "would: open a PR on cgwalters-forge/agentic-job from cgwalters-bot/agentic-job:release-train/v0.6.4 changing Cargo.toml, Cargo.lock, crates/secure-host/Cargo.toml, crates/secure-host/fuzz/Cargo.lock: release: Prepare 0.6.4";
+    // tracker#2035: one wrapper pins a commit from main, which the release
+    // contains or not.
+    let unreleased = "592a1f7a5e722f1190677fe748705137d432c435";
+    let wrapper = "/repos/cgwalters-forge/actions/contents/.github/workflows/cgwalters-agentic-job.yml?ref=53194b6ef757138027b8e4a7cca110cdfff08b19";
+    let from_main = fixture("wrappers-887")["responses"][wrapper]["content"].clone();
+    let from_main = decode(&from_main).unwrap().replace(
+        "258dc11ca7fe1798836976c0424274d1498e22cb # v0.6.2",
+        &format!("{unreleased} # from main"),
+    );
+    let from_main = json!({"encoding": "base64", "content": base64(&from_main)});
+    let in_release =
+        format!("/repos/cgwalters-forge/agentic-job/compare/{unreleased}...{sha}?per_page=1");
+    let mixed = |compared: Value| {
+        edited(
+            "wrappers-887",
+            &[(wrapper, from_main.clone()), (&in_release, compared)],
+        )
+    };
+    let not_in = halted(
+        issue,
+        &format!(
+            "the wrappers pin cgwalters-forge/agentic-job@{unreleased}, which is not in v0.6.4"
+        ),
+    );
     // The recorded state edited, then a line the pass must print or its error.
     for (fixture, expected) in [
         // Anyone may open an issue with the train's title; only the bot's count.
@@ -847,6 +871,13 @@ fn boundaries_hold_on_recorded_state() {
                 &format!("v0.6.4 is at {sha}, which is not on cgwalters-forge/agentic-job's main"),
             )),
         ),
+        (
+            mixed(json!({"status": "ahead"})),
+            Ok("would: open a PR on cgwalters-forge/actions from cgwalters-bot/actions-1:release-train/v0.6.4 changing .github/workflows/cgwalters-agentic-job.yml, .github/workflows/cgwalters-review.yml, README.md: wrappers: Pin agentic-job v0.6.4".to_owned()),
+        ),
+        (mixed(json!({"status": "diverged"})), Ok(not_in.clone())),
+        (mixed(json!({"status": "behind"})), Ok(not_in.clone())),
+        (mixed(Value::Null), Ok(not_in)),
         // A pin bump merged past the default branch's review gate is not
         // carried into the callers.
         (
@@ -3697,6 +3728,109 @@ fn a_commit_pin_reads_its_version_named_or_as_dependabot_writes_it() {
     );
     let moved = repin(&files, target, project, &to).unwrap();
     assert_eq!(pin_of(&moved, target, project).unwrap(), to);
+}
+
+/// cgwalters-forge/actions' wrappers at c5fd322, trimmed to their lines
+/// naming agentic-job: cgwalters-agentic-job.yml pins 592a1f7 `# from main`
+/// (actions#361), the rest v0.6.21's commit (tracker#2035).
+const MIXED_PINS: &str = include_str!("../../../../fixtures/release-train/mixed-pins.json");
+
+#[test]
+fn unreleased_ancestor_pins_move_with_the_release() {
+    let recorded: Value = serde_json::from_str(MIXED_PINS).unwrap();
+    let files: Vec<(String, String)> = recorded["files"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(path, text)| (path.clone(), text.as_str().unwrap().to_owned()))
+        .collect();
+    let (target, project) = ("cgwalters-forge/agentic-job", "agentic-job");
+    let unreleased = "592a1f7a5e722f1190677fe748705137d432c435";
+    let released = "cc95cd66706489618c19568a12f7e991520efe02";
+    let to = Pin {
+        pin: "9".repeat(40),
+        version: "0.6.22".into(),
+    };
+    let stalled = || pin_of(&files, target, project).unwrap_err().to_string();
+    assert_eq!(
+        stalled(),
+        "no single pin of cgwalters-forge/agentic-job with its version"
+    );
+    let mut asked = vec![];
+    let adopted = adopt_unreleased(&files, target, project, |commit| {
+        asked.push(commit.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(asked, [unreleased]);
+    assert_eq!(
+        pin_of(&adopted, target, project).unwrap(),
+        Pin {
+            pin: released.into(),
+            version: "0.6.21".into(),
+        }
+    );
+    let moved = repin(&adopted, target, project, &to).unwrap();
+    assert_eq!(pin_of(&moved, target, project).unwrap(), to);
+    let uses = format!("@{} # v0.6.22\n", to.pin);
+    for (path, text) in &moved {
+        assert!(
+            !text.contains(unreleased) && !text.contains(released),
+            "{path}"
+        );
+        assert!(!text.contains(FROM_MAIN), "{path}");
+        for line in text
+            .lines()
+            .filter(|l| l.contains("uses: cgwalters-forge/agentic-job/"))
+        {
+            assert!(format!("{line}\n").ends_with(&uses), "{path}: {line}");
+        }
+    }
+    // A commit the release does not contain halts the train, named.
+    let refused = adopt_unreleased(&files, target, project, |commit| {
+        stall(format!("{commit} is not in v0.6.22"))
+    });
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        format!("{unreleased} is not in v0.6.22")
+    );
+    // Each pin, then the files as adopted: unmarked commits too, and a
+    // caller's pin of the wrappers, whose versions are named.
+    let uses =
+        |pin: &str, comment: &str| format!("uses: o/tool/.github/workflows/a.yml@{pin}{comment}\n");
+    let (old, new) = ("5".repeat(40), "7".repeat(40));
+    for (target, texts, expected) in [
+        (
+            "o/tool",
+            [uses(&old, " # v0.5.1"), uses(&new, "")],
+            uses(&old, " # v0.5.1"),
+        ),
+        (
+            "o/tool",
+            [uses("v0.5.1", ""), uses(&new, " # from main")],
+            uses("v0.5.1", ""),
+        ),
+        (
+            "o/tool",
+            [uses(&old, " # v0.5.1"), uses(&old, "")],
+            uses(&old, " # v0.5.1"),
+        ),
+        (
+            "o/actions",
+            [
+                uses(&old, " # tool v0.5.1"),
+                uses(&new, " # from main, for X"),
+            ],
+            uses(&old, " # tool v0.5.1, for X"),
+        ),
+    ] {
+        let texts = texts.map(|t| t.replace("o/tool/", &format!("{target}/")));
+        let files: Vec<_> = texts.iter().map(|t| ("f".to_owned(), t.clone())).collect();
+        let adopted = adopt_unreleased(&files, target, "tool", |_| Ok(())).unwrap();
+        let expected = expected.replace("o/tool/", &format!("{target}/"));
+        assert_eq!(adopted[1].1, expected, "{texts:?}");
+        assert!(pin_of(&adopted, target, "tool").is_ok(), "{texts:?}");
+    }
 }
 
 #[test]
