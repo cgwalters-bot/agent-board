@@ -284,6 +284,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             .apply
             .as_ref()
             .map(|apply| (apply.dispatcher, apply.workflow.clone()));
+        // Do not write a claim or pending marker for a stopped dispatcher.
         if let Some((dispatcher, _)) = &dispatch {
             dispatcher.check_request_admission()?;
         }
@@ -394,17 +395,23 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             runner: None,
             base: None,
         };
-        // Credential loss cannot have started the run. Release only our
-        // reservation and leave the previous marker intact. Other failures
-        // keep the existing recovery policy, including ambiguous answers.
-        let run = match self.dispatch(dispatcher, &workflow, &start) {
-            Err(error) if error.is::<NotStarted>() && error.is::<crate::pass::Degradation>() => {
+        // Release only our reservation, and only with evidence that GitHub
+        // refused this dispatch. A stop signal alone is not that evidence.
+        let mut rejected = false;
+        let run = self.dispatch_observing(dispatcher, &workflow, &start, |answer| {
+            rejected = match answer {
+                Ok((status, _)) => *status == 401,
+                Err(error) => error.is::<crate::github::HttpAuthenticationRejected>(),
+            };
+        });
+        let run = match run {
+            Err(error) if rejected => {
                 let cleanup = self.send(
                     self.rest,
                     "DELETE",
                     &format!("repos/{repo}/issues/comments/{claim}"),
                     Value::Null,
-                    404,
+                    0,
                 );
                 return match cleanup {
                     Ok(_) => Err(error),

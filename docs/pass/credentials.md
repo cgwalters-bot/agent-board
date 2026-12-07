@@ -39,6 +39,14 @@ reports one [typed degraded outcome](outcome.md#pass-outcome) for the caller.
 Tracker enablement and outcome handling are tracked in
 [tracker#2029](https://github.com/cgwalters-forge/tracker/issues/2029).
 
+Pull recovery checks dispatch admission before reserving triage. With or
+without the pass-wide stop, a confirmed HTTP 401 on the dispatch releases
+only that pass's reservation, so a later pass can recheck and admit the work
+after credentials are restored. If cleanup fails (for example, the same
+rejected credential is needed to write the comment), the pass reports the
+failure separately and doesn't assume the reservation was removed. An
+ambiguous dispatch stays held and is never replayed.
+
 ## PAT expiry and manual rotation
 
 The concrete failure is a PAT silently expiring and stopping the caller's external

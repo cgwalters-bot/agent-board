@@ -35,14 +35,14 @@ impl<C> Guarded<'_, C> {
     }
 
     fn observe<T>(&self, result: Result<T>) -> Result<T> {
-        if let Some(lost) = self.lost
-            && let Err(error) = &result
-            && error.is::<crate::github::HttpAuthenticationRejected>()
-        {
-            lost.set(true);
-            return Err(stopped());
+        match (self.lost, result) {
+            (Some(lost), Err(error)) if error.is::<crate::github::HttpAuthenticationRejected>() => {
+                lost.set(true);
+                // Keep the HTTP refusal distinct from a later local admission stop.
+                Err(error.context(Degradation::CredentialAuthenticationLost))
+            }
+            (_, result) => result,
         }
-        result
     }
 
     fn blocking<T>(&self, send: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -140,5 +140,29 @@ impl<C: Broker> Broker for Guarded<'_, C> {
 
     fn grant(&self, url: &str) -> Result<Value> {
         self.inner.grant(url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::HttpAuthenticationRejected;
+
+    #[test]
+    fn only_the_rejected_request_carries_http_refusal_evidence() {
+        let lost = Cell::new(false);
+        let guard = Guarded {
+            inner: &(),
+            lost: Some(&lost),
+        };
+        let rejected = guard
+            .blocking(|| Err::<(), _>(HttpAuthenticationRejected.into()))
+            .unwrap_err();
+        assert!(rejected.is::<Degradation>() && rejected.is::<HttpAuthenticationRejected>());
+
+        let blocked = guard
+            .blocking::<()>(|| panic!("request after 401"))
+            .unwrap_err();
+        assert!(blocked.is::<Degradation>() && !blocked.is::<HttpAuthenticationRejected>());
     }
 }
