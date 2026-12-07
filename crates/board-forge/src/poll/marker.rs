@@ -363,6 +363,7 @@ pub(super) fn parse_marker(tag: &str, body: &str) -> Option<Value> {
 /// The poll's newest round/stop marker by creation id, not update time,
 /// with any newer queue-only state overlaid without changing its identity.
 /// Anyone else's is ignored, so a visitor cannot reset the round count.
+/// A released reservation has no marker prefix, leaving the previous marker in force.
 pub fn find_marker(comments: &[Value], login: &str) -> Marker {
     let mut latest = Marker::default();
     let mut queue = None;
@@ -501,6 +502,7 @@ pub(super) fn claim_from(marker: &Marker) -> String {
 }
 
 /// The id and creation time of the bot's first claim from marker `from`.
+/// A released reservation has no claim prefix and no longer contends.
 pub(super) fn earliest_claim(
     comments: &[Value],
     bot: &str,

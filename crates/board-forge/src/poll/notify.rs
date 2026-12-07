@@ -1589,6 +1589,33 @@ mod tests {
     }
 
     #[test]
+    fn pass_intake_does_not_count_a_released_triage_claim_as_a_manual_reply() {
+        use crate::poll::recovery::RELEASED_CLAIM;
+
+        for (body, expected) in [(RELEASED_CLAIM, 1), ("I checked the patch.", 0)] {
+            let fake = intake_github(OTHER, true, "mention", OPERATOR);
+            reword(&fake, OTHER, "@worker comment on the patch");
+            fake.rest
+                .borrow_mut()
+                .get_mut(&format!(
+                    "{API_ROOT}repos/{OTHER}/issues/2/comments?per_page=100"
+                ))
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .push(said(12, BOT, "2026-10-16T10:30:00Z", body));
+            let outcome = pass(&fake, &intake_config(), State::default(), true);
+            assert_eq!(outcome.errors, 0, "{body}: {:?}", outcome.lines);
+            assert_eq!(
+                dispatches(&fake).len(),
+                expected,
+                "{body}: {:?}",
+                outcome.lines
+            );
+        }
+    }
+
+    #[test]
     fn pass_intake_stages_natural_direction_in_the_matching_fork_and_replies_once() {
         let fake = intake_github(OTHER, false, "mention", OPERATOR);
         reword(&fake, OTHER, "@worker let's get a draft of the fix");
