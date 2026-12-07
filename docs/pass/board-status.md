@@ -40,4 +40,9 @@ and identity failures never authorize a promotion. Multiple active fork PRs
 claiming one source attach no verified promotion and report each conflicting PR.
 Issues named by a refused candidate's timeline, source or surviving receipt stay
 unread for promotion: no replacement run starts and their Status is kept.
-Failed API requests and incomplete source timelines still refuse the board read.
+With `retryTransport`, handoff reads use the shared GitHub client's bounded
+retry. When a fork PR's handoff runs out of transport retries, the pass logs
+`promotion handoff deferred: OWNER/REPO#N: …`, keeps affected source issues
+unread for promotion for the rest of that pass, and continues with other items.
+Failure to read fork metadata or complete the source timelines still refuses
+the board read, as do other API errors on the handoff.

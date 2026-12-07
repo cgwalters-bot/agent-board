@@ -219,7 +219,16 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
         }
         let pulls = "the open issues' pull requests could not be read";
         let open = match self.board.take() {
-            Some(read) => read,
+            Some(mut read) => {
+                if let Some(read) = &mut read {
+                    self.client
+                        .bounds
+                        .deferred_handoffs
+                        .borrow()
+                        .mark_unknown(&mut read.items);
+                }
+                read
+            }
             None => {
                 let read = self.board();
                 if read.as_ref().is_err_and(|error| self.read_deferred(error)) {
@@ -635,6 +644,152 @@ mod tests {
                 Some(Promotion::Unknown),
                 "limit {limit}"
             );
+        }
+    }
+
+    #[test]
+    fn promotion_handoff_transport_exhaustion_defers_only_with_retry_enabled() {
+        use crate::github::{ReadTransportExhausted, TransientTransport};
+
+        const REPO: &str = "cgwalters-forge/composefs-rs";
+        let (mut replay, mut config) = crate::promote::tests::handoff_scenario();
+        replay.requests.push(json!({
+            "request": {"get": format!("{API_ROOT}repos/{REPO}/issues/30/timeline?per_page=100&page=1")},
+            "answer": {"status": 200, "body": [{"event": "cross-referenced", "source": {"issue": {
+                "html_url": format!("https://github.com/{REPO}/pull/33"), "pull_request": {}
+            }}}]}
+        }));
+
+        struct UnreadablePull<'a> {
+            replay: &'a Replay,
+            retried: bool,
+            reads: Cell<usize>,
+        }
+
+        impl Rest for UnreadablePull<'_> {
+            fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
+                if url.ends_with("/pulls/33") {
+                    self.reads.set(self.reads.get() + 1);
+                    let error = anyhow::Error::from(TransientTransport);
+                    return Err(if self.retried {
+                        error.context(ReadTransportExhausted)
+                    } else {
+                        error
+                    });
+                }
+                self.replay.get(url, validator)
+            }
+
+            fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+                self.replay.send(method, url, body)
+            }
+        }
+
+        impl Transport for UnreadablePull<'_> {
+            fn graphql(&self, query: &str, vars: Value) -> Result<Value> {
+                Transport::graphql(self.replay, query, vars)
+            }
+        }
+
+        for enabled in [false, true] {
+            config.retry_transport = enabled;
+            let client = UnreadablePull {
+                replay: &replay,
+                retried: enabled,
+                reads: Cell::new(0),
+            };
+            let mut items = [30, 31]
+                .map(|n| crate::pass::tests::facts(REPO, n, "2026-10-23T00:00:00Z"))
+                .into_iter()
+                .map(|facts| (key(&facts.issue), facts))
+                .collect::<BTreeMap<_, _>>();
+            let mut recheck = items.clone();
+            let mut deferred = crate::promote::handoff::Deferred::default();
+            let mut enrich = |items: &mut BTreeMap<String, Facts>| {
+                crate::promote::handoff::enrich_with_deferred(
+                    &client,
+                    &config,
+                    items,
+                    &mut deferred,
+                )
+            };
+            let result = enrich(&mut items);
+            if enabled {
+                assert_eq!(
+                    result.unwrap(),
+                    [format!(
+                        "promotion handoff deferred: {REPO}#33: {ReadTransportExhausted}"
+                    )]
+                );
+                assert!(enrich(&mut recheck).unwrap().is_empty());
+                let mut cached = BoardRead {
+                    options: vec![],
+                    items: recheck.clone(),
+                };
+                let old = cached.items.get_mut(&format!("{REPO}#30")).unwrap();
+                old.promotion = Some(Promotion::Merged);
+                let ours = Ours {
+                    operator: &config.operator,
+                    bot: &config.bot,
+                    stale_before: None,
+                };
+                let status = |read: &BoardRead, n| {
+                    let item = serde_json::from_value(json!({
+                        "identity": read.items[&format!("{REPO}#{n}")].issue,
+                        "title": "Source", "state": "open", "status": "Todo",
+                        "priority": null, "turn": null,
+                        "fields_complete": true, "content_kind": "issue"
+                    }))
+                    .unwrap();
+                    derive(&item_facts(
+                        &item,
+                        Some(&BTreeMap::new()),
+                        Some(read),
+                        &ours,
+                    ))
+                    .map(|change| change.to)
+                };
+                assert_eq!(status(&cached, 30), Some(Done));
+                deferred.mark_unknown(&mut cached.items);
+                assert_eq!(status(&cached, 30), None);
+                assert_eq!(status(&cached, 31), Some(InProgress));
+                for read in [items, recheck] {
+                    assert_eq!(
+                        read[&format!("{REPO}#30")].promotion,
+                        Some(Promotion::Unknown)
+                    );
+                    assert!(matches!(
+                        read[&format!("{REPO}#31")].promotion,
+                        Some(Promotion::Open(_))
+                    ));
+                }
+            } else {
+                assert!(result.unwrap_err().is::<TransientTransport>());
+            }
+            assert_eq!(client.reads.get(), 1);
+
+            if enabled {
+                // Spend the last request on #33; the budget stop at #34
+                // still needs to report which earlier handoff was deferred.
+                let bounds =
+                    Bounds::new(WRITE_RESERVE + 4, Instant::now() + Duration::from_secs(60));
+                let budgeted = Budget {
+                    inner: &client,
+                    bounds: &bounds,
+                };
+                let mut items = [30, 31]
+                    .map(|n| crate::pass::tests::facts(REPO, n, "2026-10-23T00:00:00Z"))
+                    .into_iter()
+                    .map(|facts| (key(&facts.issue), facts))
+                    .collect();
+                assert_eq!(
+                    crate::promote::handoff::enrich(&budgeted, &config, &mut items).unwrap(),
+                    [
+                        "promotion handoff deferred: budget".into(),
+                        format!("promotion handoff deferred: {REPO}#33: {ReadTransportExhausted}"),
+                    ]
+                );
+            }
         }
     }
 

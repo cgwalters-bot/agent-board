@@ -3284,6 +3284,7 @@ struct Bounds {
     shuffle_seed: Cell<Option<u64>>,
     /// Per-item handoff notices, deduplicated across board reads and rechecks.
     handoff_notices: RefCell<BTreeSet<String>>,
+    deferred_handoffs: RefCell<crate::promote::handoff::Deferred>,
     pull_link_candidates: RefCell<BTreeMap<String, Facts>>,
     /// Successful pass-local reads, reused only by the reporting stage, never
     /// by a start or merge recheck. Unlike decision reads, writes do not evict
@@ -3373,6 +3374,7 @@ impl Bounds {
         Self {
             shuffle_seed: Cell::new(None),
             handoff_notices: RefCell::default(),
+            deferred_handoffs: RefCell::default(),
             pull_link_candidates: RefCell::default(),
             publication_reads: RefCell::default(),
             publication_bytes: Cell::new(0),
@@ -8946,7 +8948,12 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     }
 
     fn enrich_handoffs(&self, items: &mut BTreeMap<String, Facts>) -> Result<()> {
-        let notices = crate::promote::handoff::enrich(&self.client, self.config, items)?;
+        let notices = crate::promote::handoff::enrich_with_deferred(
+            &self.client,
+            self.config,
+            items,
+            &mut self.client.bounds.deferred_handoffs.borrow_mut(),
+        )?;
         self.client
             .bounds
             .handoff_notices
