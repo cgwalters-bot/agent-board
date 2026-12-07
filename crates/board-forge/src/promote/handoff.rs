@@ -1,5 +1,6 @@
 //! First-party publication evidence, not authority recovered from prose.
 use super::*;
+use crate::github::ReadTransportExhausted;
 use crate::pass::{ClosingPull, Facts, Promotion};
 use serde::{Deserialize, Serialize};
 
@@ -134,15 +135,42 @@ fn upstream_url(record: &Record) -> String {
     )
 }
 
-/// Enrich the existing per-pass facts. No new store, client or mutation path.
-/// Invalid evidence refuses only that PR, never authorizes a promotion, and
-/// holds its source for the supervisor. Failed API reads still refuse the read.
+#[cfg(test)]
 pub(crate) fn enrich(
     client: &(impl Rest + Transport),
     config: &Config,
     items: &mut BTreeMap<String, Facts>,
 ) -> Result<Vec<String>> {
-    match enrich_within(client, config, items) {
+    enrich_with_deferred(client, config, items, &mut Deferred::default())
+}
+
+/// Fork PRs that ran out of transport retries, with their known source keys.
+#[derive(Default)]
+pub(crate) struct Deferred(BTreeMap<(String, u64), BTreeSet<String>>);
+
+impl Deferred {
+    /// A board snapshot can be older than a handoff failure during a recheck.
+    pub(crate) fn mark_unknown(&self, items: &mut BTreeMap<String, Facts>) {
+        for at in self.0.values().flatten() {
+            if let Some(facts) = items.get_mut(at) {
+                facts.promotion = Some(Promotion::Unknown);
+            }
+        }
+    }
+}
+
+/// Enrich the existing per-pass facts. No new client or mutation path.
+/// Invalid evidence refuses only that PR, never authorizes a promotion, and
+/// holds its source for the supervisor. Per-PR transport exhaustion with
+/// `retryTransport` holds the source without stopping the rest of the pass.
+pub(crate) fn enrich_with_deferred(
+    client: &(impl Rest + Transport),
+    config: &Config,
+    items: &mut BTreeMap<String, Facts>,
+    deferred: &mut Deferred,
+) -> Result<Vec<String>> {
+    let mut skipped = Vec::new();
+    match enrich_within(client, config, items, deferred, &mut skipped) {
         Err(error) if crate::pass::budget_spent(&error) => {
             // Discard even earlier repositories' conclusions: an interrupted
             // read must not turn an unverified handoff into an absent one.
@@ -156,21 +184,24 @@ pub(crate) fn enrich(
                     facts.promotion = Some(Promotion::Unknown);
                 }
             }
-            Ok(vec!["promotion handoff deferred: budget".into()])
+            skipped.push("promotion handoff deferred: budget".into());
         }
-        result => result,
+        result => result?,
     }
+    skipped.sort();
+    Ok(skipped)
 }
 
 fn enrich_within(
     client: &(impl Rest + Transport),
     config: &Config,
     items: &mut BTreeMap<String, Facts>,
-) -> Result<Vec<String>> {
-    let mut skipped = Vec::new();
+    deferred: &mut Deferred,
+    skipped: &mut Vec<String>,
+) -> Result<()> {
     let mut unknown = BTreeSet::new();
     let Some(settings) = config.promote.as_ref().filter(|_| enabled(config)) else {
-        return Ok(skipped);
+        return Ok(());
     };
     for (repo, target) in &settings.forks {
         if !items
@@ -215,10 +246,23 @@ fn enrich_within(
         }
         let mut claims: BTreeMap<String, Vec<(u64, Promotion)>> = BTreeMap::new();
         for (n, linked) in candidates {
+            let pr = (repo.to_ascii_lowercase(), n);
+            if let Some(affected) = deferred.0.get_mut(&pr) {
+                affected.extend(linked);
+                continue;
+            }
             let mut affected = linked;
             match enrich_pull(client, config, repo, target, n, items, &mut affected) {
                 Ok(Some((at, promotion))) => claims.entry(at).or_default().push((n, promotion)),
                 Ok(None) => {}
+                // The shared GitHub client has already retried this read within
+                // its deadline. Don't retry the whole PR or treat it as absent.
+                Err(error) if config.retry_transport && error.is::<ReadTransportExhausted>() => {
+                    deferred.0.insert(pr, affected);
+                    skipped.push(format!(
+                        "promotion handoff deferred: {repo}#{n}: {ReadTransportExhausted}"
+                    ));
+                }
                 Err(error) if error.is::<ReadFailure>() || crate::pass::budget_spent(&error) => {
                     return Err(error);
                 }
@@ -246,8 +290,8 @@ fn enrich_within(
             facts.promotion = Some(Promotion::Unknown);
         }
     }
-    skipped.sort();
-    Ok(skipped)
+    deferred.mark_unknown(items);
+    Ok(())
 }
 
 fn notice(repo: &str, n: u64, reason: &str) -> String {
@@ -255,7 +299,8 @@ fn notice(repo: &str, n: u64, reason: &str) -> String {
 }
 
 // Keep request failures distinguishable from invalid per-PR evidence, including
-// requests made inside receipt authentication. Never swallow an unavailable API.
+// requests made inside receipt authentication. Hard API failures still
+// refuse the board read.
 #[derive(Debug)]
 struct ReadFailure;
 
