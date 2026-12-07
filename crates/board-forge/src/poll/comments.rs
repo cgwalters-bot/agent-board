@@ -1846,6 +1846,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             .0;
         // Intake admitted this review against the issue view. Before writing a
         // claim or dispatching, check the pull request we will actually use.
+        if crate::mirror::is_mirror(&pull) {
+            return Ok((true, format!("{LEFT_TO_OPERATOR}{}", crate::mirror::CAUSE)));
+        }
         if review_fix && (pull["state"] != "open" || text(&pull, "/user/login") != self.config.bot)
         {
             return Ok((
@@ -1863,6 +1866,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             // Intake can run before the PR walk has seen the stack.
             let (owner, name) = repo.split_once('/').context("repository")?;
             let current = self.read_pull(owner, name, number)?;
+            if crate::mirror::is_mirror(&current) {
+                return Ok((true, format!("{LEFT_TO_OPERATOR}{}", crate::mirror::CAUSE)));
+            }
             if current["state"] != "OPEN"
                 || text(&current, "/author/login") != self.config.bot
                 || text(&current, "/headRefOid") != head

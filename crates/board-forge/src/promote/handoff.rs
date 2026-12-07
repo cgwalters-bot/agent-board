@@ -302,6 +302,9 @@ fn enrich_pull(
     let client = &HandoffRead(client);
     let pull = get(client, &format!("repos/{repo}/pulls/{n}"))?;
     ensure!(pull["number"] == n, "handoff fork number mismatch");
+    if crate::mirror::is_mirror(&pull) {
+        return Ok(None);
+    }
     if !pull["user"]["login"]
         .as_str()
         .is_some_and(|s| s.eq_ignore_ascii_case(&config.bot))
@@ -407,6 +410,9 @@ fn enrich_pull(
     // upstream PR, whose rounds may move it on, even once the setting is
     // off again. Without that record the published head must still match.
     let upstream = verify_upstream(client, &config.bot, repo, target, &pull, &record)?;
+    if crate::mirror::is_mirror(&upstream) {
+        return Ok(None);
+    }
     let partial_merge =
         !record.completes_source && upstream["state"] == "closed" && upstream["merged"] == true;
     match (upstream["state"].as_str(), upstream["merged"].as_bool()) {

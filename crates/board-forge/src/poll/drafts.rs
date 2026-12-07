@@ -535,6 +535,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             )
         };
         let raw = self.fresh_draft(repo, number)?;
+        if crate::mirror::is_mirror(&raw) {
+            return Ok(super::pull::mirror_skip(repo, number));
+        }
         ensure!(
             raw["state"] == "open" && raw["draft"] == true,
             "draft changed before reconciliation"
@@ -567,6 +570,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             self.reconcile_bucket(repo, number, &raw, &assessment)?;
         }
         let published = self.fresh_draft(repo, number)?;
+        if crate::mirror::is_mirror(&published) {
+            return Ok(super::pull::mirror_skip(repo, number));
+        }
         if text(&published, "/head/sha") != assessment.assessed_head
             || published["title"] != raw["title"]
             || published["body"] != raw["body"]

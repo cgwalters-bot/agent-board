@@ -103,6 +103,9 @@ fn own_draft(config: &Config, repo: &str, pull: &Value) -> bool {
 }
 
 fn decide(repo: &str, upstream: &str, pull: &Value) -> Result<Repair> {
+    if crate::mirror::is_mirror(pull) {
+        return Ok(Repair::Skip(crate::mirror::CAUSE.into()));
+    }
     // GitHub represents an absent description as null.
     let body = pull["body"].as_str().unwrap_or_default();
     let title = pull["title"].as_str().context("missing pull title")?;
@@ -127,6 +130,11 @@ fn write(
 ) -> Result<()> {
     let number = pull["number"].as_u64().context("invalid pull number")?;
     let fresh = get(client, &format!("repos/{repo}/pulls/{number}"))?;
+    hold!(
+        !crate::mirror::is_mirror(&fresh),
+        "{}",
+        crate::mirror::CAUSE
+    );
     for key in IDENTITY {
         ensure!(
             fresh[key] == pull[key],

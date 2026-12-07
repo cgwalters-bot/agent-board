@@ -249,6 +249,8 @@ commit before handing back ([AGENTS.md](../AGENTS.md)). The diff
 shows only what the recording exercises: the committed one is a preview of
 2026-10-23 with that day's configuration copy. A head that reads something it
 lacks fails replay, and a symptom the recording lacks cannot change in it. A
+replay may reuse pre-mirror Status and closing-PR projections for comparison, but
+those responses cannot verify exclusion for marker fields they did not read. A
 fresher recording is a live preview with the caller's configuration and the
 bot's token, `agent-board pass --config pass.json --record FILE`; look at it
 before committing it, since it keeps comment bodies

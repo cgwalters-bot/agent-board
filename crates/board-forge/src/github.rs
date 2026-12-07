@@ -590,13 +590,18 @@ fn content_fact_selection(field: &str, selection: &str, page: usize, after: &str
 }
 
 /// One page of the board's items with everything the snapshot reads of each.
-fn snapshot_items_query() -> String {
+fn snapshot_items_query(exclude_mirrors: bool) -> String {
     let facts = CONTENT_FACTS
         .map(|(field, selection)| content_fact_selection(field, selection, FACT_PAGE, ""))
         .join(" ");
     let values = field_values_selection(VALUE_PAGE, NESTED_VALUE_PAGE, "");
+    let mirror_fields = if exclude_mirrors {
+        " headRefName body"
+    } else {
+        ""
+    };
     format!(
-        "query($id:ID!,$cursor:String){{node(id:$id){{... on ProjectV2{{items(first:{ITEM_PAGE},after:$cursor){{nodes{{id content{{__typename ... on Issue{{id number title state stateReason createdAt updatedAt closedAt repository{{nameWithOwner}} {facts}}} ... on PullRequest{{id number title state createdAt updatedAt closedAt mergedAt repository{{nameWithOwner}} author{{login}} {facts}}}}} {values}}} pageInfo{{hasNextPage endCursor}}}}}}}}}}"
+        "query($id:ID!,$cursor:String){{node(id:$id){{... on ProjectV2{{items(first:{ITEM_PAGE},after:$cursor){{nodes{{id content{{__typename ... on Issue{{id number title state stateReason createdAt updatedAt closedAt repository{{nameWithOwner}} {facts}}} ... on PullRequest{{id number title state createdAt updatedAt closedAt mergedAt{mirror_fields} repository{{nameWithOwner}} author{{login}} {facts}}}}} {values}}} pageInfo{{hasNextPage endCursor}}}}}}}}}}"
     )
 }
 
@@ -2448,6 +2453,14 @@ impl<T> GitHub<T> {
 }
 
 impl<T: GraphQl> GitHub<T> {
+    /// The pass's Status inventory excludes upstream mirror PRs, not the
+    /// general-purpose board snapshot.
+    pub(crate) async fn pass_status_snapshot(&self) -> Result<Snapshot> {
+        let policy = board_core::AgentPolicy::parse(board_core::DEFAULT_AGENT_POLICY)?;
+        self.read_snapshot(&policy, SNAPSHOT_REQUEST_LIMIT, true)
+            .await
+    }
+
     /// The whole board in at most `budget` requests: running out is an
     /// error, never a partial snapshot. [`SNAPSHOT_REQUEST_LIMIT`] is the
     /// default.
@@ -2455,6 +2468,15 @@ impl<T: GraphQl> GitHub<T> {
         &self,
         policy: &board_core::AgentPolicy,
         budget: usize,
+    ) -> Result<Snapshot> {
+        self.read_snapshot(policy, budget, false).await
+    }
+
+    async fn read_snapshot(
+        &self,
+        policy: &board_core::AgentPolicy,
+        budget: usize,
+        exclude_mirrors: bool,
     ) -> Result<Snapshot> {
         ensure!(self.number > 0, "project number must be positive");
         let diagnostic = self.diagnostic();
@@ -2466,7 +2488,7 @@ impl<T: GraphQl> GitHub<T> {
             .format(&time::format_description::well_known::Rfc3339)?;
         let (members, members_complete) = connection(
             &transport,
-            &snapshot_items_query(),
+            &snapshot_items_query(exclude_mirrors),
             json!({"id":id}),
             "/node/items",
         )
@@ -2478,6 +2500,10 @@ impl<T: GraphQl> GitHub<T> {
             let kind = content["__typename"].as_str();
             if !matches!(kind, Some("Issue" | "PullRequest")) {
                 complete = false;
+                continue;
+            }
+            let check_mirror = exclude_mirrors && kind == Some("PullRequest");
+            if check_mirror && crate::mirror::is_mirror(content) {
                 continue;
             }
             let content_id = text(content, "id")?;
@@ -2564,6 +2590,13 @@ impl<T: GraphQl> GitHub<T> {
                         .map(|n| text(n, selection).map(str::to_owned))
                         .collect::<Result<Vec<_>>>()?,
                 );
+            }
+            if check_mirror
+                && facts["labels"]
+                    .iter()
+                    .any(|label| crate::mirror::is_label(label))
+            {
+                continue;
             }
             let mut typed_complete = facts_complete;
             let status = typed_field(&fields, &item_fields, "Status")

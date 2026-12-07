@@ -60,6 +60,25 @@ fn draft_pass(fake: &Fake, cfg: &Config, apply: bool, caps: Option<&caps::Caps>)
 }
 
 #[test]
+fn upstream_mirror_has_no_round_or_draft_bucket() {
+    for (_, fields) in crate::mirror::fixtures() {
+        for draft in [false, true] {
+            let (mut fake, cfg) = draft_fixture();
+            let p = fake.pulls.get_mut(&470).unwrap();
+            p["isDraft"] = json!(draft);
+            p.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            let out = draft_pass(&fake, &cfg, true, None);
+            assert_eq!(out.errors, 0, "{:?}", out.lines);
+            assert!(out.lines.iter().any(|l| l.ends_with("skip: upstream mirror")), "{:?}", out.lines);
+            assert!(out.waits.is_empty());
+            assert!(out.steps.is_empty());
+            assert_eq!(out.dispatched, 0);
+            assert!(fake.writes.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
 fn draft_review_verified_completion_repeat_push_and_ci_change() {
     let (mut fake, cfg) = draft_fixture();
     for apply in [false, true] {

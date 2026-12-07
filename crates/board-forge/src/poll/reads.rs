@@ -1082,6 +1082,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// unchanged, and the base tip can move between the decision's read and
     /// this one before the timeline shows it.
     pub(super) fn stack_admission(&self, decided: &Value, current: &Value) -> Option<String> {
+        if crate::mirror::is_mirror(current) {
+            return Some(crate::mirror::CAUSE.into());
+        }
         self.stack_hold(current).or_else(|| {
             if !self.config.policy.stack_recovery
                 || text(decided, "/author/login") != self.config.bot
@@ -1115,6 +1118,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     }
 
     pub(super) fn planned_stack_hold(&self, pull: &Value, head: &str) -> Option<String> {
+        if crate::mirror::is_mirror(pull) {
+            return Some(crate::mirror::CAUSE.into());
+        }
         if !self.config.policy.stack_recovery {
             return None;
         }

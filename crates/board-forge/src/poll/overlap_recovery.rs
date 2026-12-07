@@ -255,6 +255,7 @@ fn candidates<'a>(
     for listed in open
         .iter()
         .filter(|p| text(p, "/user/login").eq_ignore_ascii_case(bot))
+        .filter(|p| !crate::mirror::is_mirror(p))
     {
         let evidence = Evidence::from_listing(listed)?;
         let observation = observed.get(&listed["number"].as_u64()?);
@@ -439,6 +440,19 @@ mod tests {
             )]),
             ..Pressure::default()
         }
+    }
+
+    #[test]
+    fn upstream_mirror_does_not_clear_overlap_observations() {
+        let mut pressure = pressure(vec![candidate(1, &["a"], None)]);
+        let open = pressure.open.get_mut("o/r").unwrap();
+        open.push(
+            json!({"number": 2, "draft": false, "user": {"login": "bot"},
+            "head": {"ref": "upstream-pr/42"}}),
+        );
+        let found = candidates(open, &pressure.recovery["o/r"], "bot").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].number, 1);
     }
 
     #[test]

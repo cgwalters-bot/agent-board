@@ -74,7 +74,7 @@ pub(crate) fn census(open: &[Value], bot: &str) -> Result<usize> {
             .pointer("/user/login")
             .and_then(Value::as_str)
             .context("PR has no author")?;
-        count += usize::from(author.eq_ignore_ascii_case(bot));
+        count += usize::from(author.eq_ignore_ascii_case(bot) && !crate::mirror::is_mirror(pull));
     }
     Ok(count)
 }
@@ -153,6 +153,20 @@ mod tests {
         fn send(&self, _: &str, _: &str, _: &Value) -> Result<(u16, Value)> {
             bail!("read only")
         }
+    }
+
+    #[test]
+    fn upstream_mirror_does_not_take_open_pr_capacity() {
+        let mut open = vec![json!({"number":1,"user":{"login":"bot"}})];
+        for (i, (mirror, _)) in crate::mirror::fixtures().into_iter().enumerate() {
+            let mut pull = open[0].clone();
+            pull["number"] = json!(i + 2);
+            pull.as_object_mut()
+                .unwrap()
+                .extend(mirror.as_object().unwrap().clone());
+            open.push(pull);
+        }
+        assert_eq!(census(&open, "bot").unwrap(), 1);
     }
 
     #[test]

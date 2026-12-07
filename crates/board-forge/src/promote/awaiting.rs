@@ -178,6 +178,7 @@ impl<'a> Awaiting<'a> {
             .map(|(_, target)| target);
         let pull = get(client, &format!("repos/{repo}/pulls/{number}"))?;
         ensure!(pull["number"] == number, "promotion pull identity mismatch");
+        hold!(!crate::mirror::is_mirror(&pull), "{}", crate::mirror::CAUSE);
         for path in [
             "/state",
             "/body",

@@ -438,7 +438,9 @@ const FACTS: &str = r#"fragment Facts on Issue {
   labels(first: 50) { nodes { name } totalCount }
   issueDependenciesSummary { blockedBy }
   closedByPullRequestsReferences(first: 10, includeClosedPrs: false) {
-    nodes { number state updatedAt repository { nameWithOwner } author { login } } totalCount
+    nodes { number state updatedAt repository { nameWithOwner } author { login }
+      headRefName body labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+    } totalCount
   }
   parent { number state repository { nameWithOwner } labels(first: 50) { nodes { name } totalCount } }
 }"#;
@@ -610,7 +612,9 @@ struct MergedPull {
 const PULLS_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) { issue(number: $number) {
     closedByPullRequestsReferences(first: 100, after: $cursor, includeClosedPrs: false) {
-      nodes { number state updatedAt repository { nameWithOwner } author { login } } totalCount
+      nodes { number state updatedAt repository { nameWithOwner } author { login }
+        headRefName body labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+      } totalCount
       pageInfo { hasNextPage endCursor }
     }
   } }
@@ -2769,15 +2773,24 @@ fn issue_ref(node: &Value) -> Result<ItemRef> {
 /// The open pull requests of a page of closing references, how many
 /// references the page read and how many there are. A reference GitHub
 /// answers as null (one the token may not see) is not read: it could be open.
+/// An open reference whose mirror eligibility is unknown is likewise unread.
 type Pulls = (Vec<ClosingPull>, u64, u64);
 
 fn pulls(refs: &Value) -> Result<Pulls> {
     let nodes = refs["nodes"]
         .as_array()
         .context("issue has no pull request references")?;
-    let open = nodes
-        .iter()
-        .filter(|p| p["state"] == "OPEN")
+    let read_nodes = nodes.iter().filter(|p| {
+        !p.is_null()
+            && (p["state"] != "OPEN"
+                || crate::mirror::is_mirror(p)
+                || crate::mirror::labels_complete(p)
+                // Older recordings did not request any mirror fields.
+                || ["headRefName", "body", "labels"].iter().all(|k| p.get(k).is_none()))
+    });
+    let read = read_nodes.clone().count();
+    let open = read_nodes
+        .filter(|p| p["state"] == "OPEN" && !crate::mirror::is_mirror(p))
         .map(|p| {
             let updated = (p["updatedAt"].as_str())
                 .map(|at| OffsetDateTime::parse(at, &Rfc3339))
@@ -2794,7 +2807,6 @@ fn pulls(refs: &Value) -> Result<Pulls> {
     let total = refs["totalCount"]
         .as_u64()
         .context("references have no total")?;
-    let read = nodes.iter().filter(|p| !p.is_null()).count();
     Ok((open, read as u64, total))
 }
 
@@ -9022,6 +9034,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         if pull.is_null() {
             return Err(held("it is not a pull request".into()));
         }
+        if crate::mirror::is_mirror(&pull) {
+            return Err(held(crate::mirror::CAUSE.into()));
+        }
         // Replacement publishes the state on the issue, so only a target
         // known to be public is stale; any other holds as before.
         let public = pull["baseRepository"]["isPrivate"] == false;
@@ -9099,6 +9114,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     ))
                 })?;
             let midstream = &data["repository"]["pullRequest"];
+            if crate::mirror::is_mirror(midstream) {
+                return Err(held(crate::mirror::CAUSE.into()));
+            }
             let labels = midstream.pointer("/labels/nodes").and_then(Value::as_array);
             if !matches!(text(midstream, "/state"), "OPEN" | "CLOSED" | "MERGED")
                 || !poll::is_harness(midstream, &poll)
@@ -12451,7 +12469,16 @@ impl Replay {
     /// The recorded answer to a GraphQL request; a recorded
     /// [`POINTS_EXHAUSTED`] answer is the live client's typed refusal again.
     fn data(&self, query: &str, variables: Value) -> Result<Value> {
-        let answer = self.answer(&graphql_key(query, &variables))?;
+        let answer = self
+            .answer(&graphql_key(query, &variables))
+            .or_else(|missing| {
+                let previous = before_mirror_projections(query);
+                if previous == query {
+                    return Err(missing);
+                }
+                self.answer(&graphql_key(&previous, &variables))
+                    .map_err(|_| missing)
+            })?;
         if answer[POINTS_EXHAUSTED] == true {
             let why = answer["error"].as_str().unwrap_or("recorded refusal");
             return Err(anyhow::Error::from(crate::github::GraphQlPointsExhausted)
@@ -12462,6 +12489,16 @@ impl Replay {
             None => Ok(answer["data"].clone()),
         }
     }
+}
+
+/// Historical recordings can compare other decisions, but cannot verify
+/// mirror exclusions where they did not read these fields.
+fn before_mirror_projections(query: &str) -> String {
+    query
+        .replace(" }\n      headRefName body labels(first: 100) { nodes { name } pageInfo { hasNextPage } }\n    } totalCount", " } } totalCount")
+        .replace(" }\n        headRefName body labels(first: 100) { nodes { name } pageInfo { hasNextPage } }\n      } totalCount", " } } totalCount")
+        .replace("updatedAt headRefName body labels(first: 100) { nodes { name } pageInfo { hasNextPage } }", "updatedAt labels(first: 100) { nodes { name } }")
+        .replace("mergedAt headRefName body repository", "mergedAt repository")
 }
 
 impl Transport for Replay {

@@ -17316,7 +17316,7 @@ fn apply_raises_an_alarm_when_nothing_starts() {
 /// `OWNER/REPO#N`) before the recording and the rest a day before, and
 /// the items of `held` labelled `needs-human` on every page.
 fn silent(replay: &mut Replay, days: &[(&str, i64)], held: &[&str]) {
-    let plain = fnv(&board_query(false, false));
+    let plain = fnv(&before_mirror_projections(&board_query(false, false)));
     let now = replay.now;
     let mut pages = Vec::new();
     for entry in &mut replay.requests {
@@ -21021,7 +21021,7 @@ fn lean_reads_read_whole_on_board_changes_and_excluded_options() {
 /// The recorded board as read with its issues' assignees, `logins` each,
 /// and `unread` more past them.
 fn board_assignees(replay: &mut Replay, (logins, unread): (&[&str], usize)) {
-    let plain = fnv(&board_query(false, false));
+    let plain = fnv(&before_mirror_projections(&board_query(false, false)));
     let nodes: Vec<_> = logins.iter().map(|l| json!({"login": l})).collect();
     let mut pages = Vec::new();
     for entry in &replay.requests {

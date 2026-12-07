@@ -376,6 +376,11 @@ fn prepare<C: Rest + Transport>(
     // No mutation until the *entire* evidence chain has been read again,
     // including uncached policy and PR-specific provenance.
     let fresh = get(client, &format!("repos/{repo}/pulls/{number}"))?;
+    hold!(
+        !crate::mirror::is_mirror(&fresh),
+        "{}",
+        crate::mirror::CAUSE
+    );
     for key in [
         "number",
         "state",
@@ -686,6 +691,7 @@ fn prepare<C: Rest + Transport>(
     publication["head"]["sha"] = json!(what.published);
     publication["head"]["ref"] = json!(what.branch);
     if let Some(pr) = &what.existing {
+        hold!(!crate::mirror::is_mirror(pr), "{}", crate::mirror::CAUSE);
         verify_pr(
             pr,
             what.previous
@@ -834,6 +840,7 @@ fn repair<C: Rest + Transport>(
         }
     }
     let pr = handoff::verify_upstream(client, &config.bot, repo, target, fresh, &observed)?;
+    hold!(!crate::mirror::is_mirror(&pr), "{}", crate::mirror::CAUSE);
     ensure!(
         pr["state"] == "open" && pr["merged"] == false,
         "repair publication is no longer open"

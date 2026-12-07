@@ -22,6 +22,7 @@ pub mod github;
 pub mod gitlab;
 pub mod input;
 pub mod items;
+mod mirror;
 pub mod org_status;
 pub mod overlap;
 pub mod pass;

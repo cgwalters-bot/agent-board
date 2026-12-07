@@ -2,6 +2,18 @@
 
 use super::*;
 
+pub(super) fn mirror_skip(
+    repo: &str,
+    number: u64,
+) -> (String, bool, Option<Wait>, Option<Stepped>) {
+    (
+        format!("{repo}#{number} skip: {}", crate::mirror::CAUSE),
+        false,
+        None,
+        None,
+    )
+}
+
 impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// One pull request's decision line, and whether it is in flight.
     pub(super) fn pull(
@@ -24,6 +36,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // labels here, or after them, so a new stop with no label reads them
         // again; an older one's label would have shown ([`STOP_WRITES_SECONDS`]).
         let mut pull = self.read_pull(owner, name, number)?;
+        if crate::mirror::is_mirror(&pull) {
+            return Ok(mirror_skip(repo, number));
+        }
         let observe_overlap = self.config.policy.overlap_recovery_hours.is_some()
             && self.config.ours(repo)
             && !merge_only;
@@ -101,6 +116,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 .is_none_or(|at| self.now - at < time::Duration::seconds(STOP_WRITES_SECONDS))
         {
             let fresh = self.read_pull(owner, name, number)?;
+            if crate::mirror::is_mirror(&fresh) {
+                return Ok(mirror_skip(repo, number));
+            }
             if observe_overlap {
                 self.observe_overlap(repo, number, overlap_recovery::Observation::parked(&fresh));
             }
@@ -1792,6 +1810,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let mut bot: Vec<u64> = open
             .iter()
             .filter(|p| text(p, "/user/login").eq_ignore_ascii_case(&self.config.bot))
+            .filter(|p| !crate::mirror::is_mirror(p))
             .filter_map(|p| p["number"].as_u64())
             .collect();
         if bot.len() < cap {
@@ -1912,12 +1931,26 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     pub(super) fn follow_candidates(
         &mut self,
         repo: &str,
-        open: Vec<Value>,
+        mut open: Vec<Value>,
         priority: Option<(PriorityTurn, usize)>,
         outcome: &mut Outcome,
     ) -> Result<()> {
         let kind = priority.map(|(turn, _)| turn.name());
         let repo_key = repo.to_ascii_lowercase();
+        open.retain(|pull| {
+            if !crate::mirror::is_mirror(pull) {
+                return true;
+            }
+            if let Some(number) = pull["number"].as_u64() {
+                self.quiet.remove(&quiet::key(repo, number));
+                if outcome.decided.insert((repo_key.clone(), number)) {
+                    outcome
+                        .lines
+                        .push(format!("{repo}#{number} skip: {}", crate::mirror::CAUSE));
+                }
+            }
+            false
+        });
         if priority.is_none() && self.config.policy.maintainer_report.is_some() {
             for p in &open {
                 if let Some(number) = p["number"].as_u64()

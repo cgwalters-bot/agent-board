@@ -59,7 +59,7 @@ impl Transport for &Scenario {
         // Pin the full query, not just the operation or its variables: a new
         // selection is not evidence we have supplied its answer.
         const QUEUE_QUERY: &str =
-            "eb5115df7bc37baaf7d8d00ff8aefbc4214583c0d56c1fc23fcf1e2f3ae34d21";
+            "e5a81c307ddd30f7bcf66cbdf824c1903f51a26f55238eba7f2cee06e6c051f8";
         const PULL_QUERY: &str = "84554bfd66624997024e6108b91a2494cd667b240c0f02282bdac861c18535a6";
         const BRANCH_QUERY: &str =
             "289e26ceb9e4c4ba64eee30950474f38ec291d0212d593e8a2603c28143aa5e2";

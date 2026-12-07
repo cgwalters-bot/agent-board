@@ -27,5 +27,9 @@ remain in force. It never releases a human hold or resets round budgets. Local
 apply still needs explicit dispatch and write caps and is not serialized against
 the scheduled pass: use a trusted checkout and avoid concurrent appliers.
 
+Stage 2 skips upstream mirrors even when selected explicitly. A head branch
+starting with `upstream-pr/`, the `upstream-mirror` label, or a body line
+starting with `Mirror-of:` each suffices. The skip reports `upstream mirror`.
+
 This is a CLI invocation, not a persistent pass configuration key. A controller
 must replace raw dispatch with this command; no workflow or credentials change.

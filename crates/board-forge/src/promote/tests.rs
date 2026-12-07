@@ -3127,6 +3127,32 @@ fn approved_draft(rewrite: bool) -> (PublishingForge, Config) {
 }
 
 #[test]
+fn upstream_mirror_holds_even_with_operator_approval_or_command() {
+    for (fields, _) in crate::mirror::fixtures() {
+        for approval in [false, true] {
+            let (mut forge, config) = if approval {
+                approved_draft(false)
+            } else {
+                publication()
+            };
+            let mut marked = forge.fresh.clone();
+            for (key, value) in fields.as_object().unwrap() {
+                if key == "head" {
+                    marked["head"]["ref"] = value["ref"].clone();
+                } else {
+                    marked[key] = value.clone();
+                }
+            }
+            *pull(&mut forge.replay) = marked.clone();
+            forge.fresh = marked;
+            let lines = apply(&forge, &config, forge.replay.now, 3).unwrap();
+            assert_eq!(lines, [format!("hold promote {REPO}#34: upstream mirror")]);
+            assert!(forge.writes.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
 fn review_change_before_publication_holds_only_when_it_decides() {
     let approved = json!({"id":5,"user":{"login":"cgwalters"},"state":"APPROVED",
         "submitted_at":COMMAND,"commit_id":HEAD});
@@ -4679,6 +4705,7 @@ fn confirmed_publication_is_reused_only_while_it_carries_the_approved_commits() 
         "legacy forward",
         "legacy text rewind",
         "legacy text update",
+        "mirror",
         "ten commits",
         "eleven commits",
     ] {
@@ -4720,7 +4747,7 @@ fn confirmed_publication_is_reused_only_while_it_carries_the_approved_commits() 
             serde_json::to_value(record.cut.unwrap()).unwrap(),
             json!({"fork_base": marker, "commits": approved, "onto": tip})
         );
-        let legacy = !matches!(case, "advanced" | "reset" | "rewound");
+        let legacy = !matches!(case, "advanced" | "reset" | "rewound" | "mirror");
         if legacy {
             writes[2].2["body"] = json!(without_cut(&receipt));
         }
@@ -4736,6 +4763,10 @@ fn confirmed_publication_is_reused_only_while_it_carries_the_approved_commits() 
         };
         if matches!(case, "legacy text rewind" | "legacy text update") {
             forge.promoted.borrow_mut()[0]["title"] = json!("Different upstream title");
+        }
+        if case == "mirror" {
+            forge.promoted.borrow_mut()[0]["body"] =
+                json!("Mirror-of: https://github.com/example/project/pull/42");
         }
         let reason = match case {
             // A fork base that advanced off the head's history leaves the
@@ -4773,6 +4804,7 @@ fn confirmed_publication_is_reused_only_while_it_carries_the_approved_commits() 
             "wrong base" => Some("publication comparison base mismatch"),
             "legacy rewind" | "legacy text rewind" => Some("upstream no longer contains"),
             "legacy forward" => Some("upstream base moved during legacy verification"),
+            "mirror" => Some("upstream mirror"),
             "eleven commits" => Some("11 commits exceed the 10 a migration compares"),
             _ => Some("its commits are not one chain on upstream"),
         };

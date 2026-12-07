@@ -1651,6 +1651,7 @@ fn evaluate_noting(
     now: OffsetDateTime,
     observed: Option<&mut DraftApproval>,
 ) -> Result<(Command, Vec<Value>)> {
+    hold!(!crate::mirror::is_mirror(pull), "{}", crate::mirror::CAUSE);
     hold!(network, "fork-network mismatch");
     hold!(pull["state"] == "open", "pull is not open");
     repository(&pull["base"]["repo"], repo)?;

@@ -145,7 +145,7 @@ pub(crate) const SCREEN: &str = r#"query($owner: String!, $name: String!) {
       nodes { number isDraft reviewDecision mergeable author { login }
         autoMergeRequest { enabledAt } mergeQueueEntry { id }
         reviews(last: 10) { nodes { state commit { oid } } }
-        headRefOid updatedAt labels(first: 100) { nodes { name } } }
+        headRefOid updatedAt headRefName body labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
       pageInfo { hasNextPage }
     }
   }
@@ -170,7 +170,9 @@ fn ready(p: &Value) -> bool {
                 .iter()
                 .any(|r| r["state"] == "APPROVED" && r["commit"]["oid"] == p["headRefOid"])
         });
-    p["isDraft"] == false
+    !crate::mirror::is_mirror(p)
+        && p["labels"]["pageInfo"]["hasNextPage"] != true
+        && p["isDraft"] == false
         && approved
         && p["mergeable"] == "MERGEABLE"
         && p["autoMergeRequest"].is_null()
@@ -178,6 +180,21 @@ fn ready(p: &Value) -> bool {
         && !p["labels"]["nodes"]
             .as_array()
             .is_some_and(|labels| holds(labels))
+}
+
+#[cfg(test)]
+#[test]
+fn upstream_mirror_is_not_ready_first() {
+    let ordinary = json!({"number": 1, "reviewDecision": "APPROVED", "isDraft": false,
+        "mergeable": "MERGEABLE", "labels": {"nodes": [], "pageInfo": {"hasNextPage": false}}});
+    assert!(ready(&ordinary));
+    for (_, marker) in crate::mirror::fixtures() {
+        let mut pull = ordinary.clone();
+        pull.as_object_mut()
+            .unwrap()
+            .extend(marker.as_object().unwrap().clone());
+        assert!(!ready(&pull));
+    }
 }
 
 impl<R: Rest, G: Transport> Pass<'_, R, G> {
@@ -210,7 +227,8 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 );
                 // As the REST listing has them, `updated_at` for `quietWaits`.
                 Ok(json!({"number": p["number"], "user": p["author"],
-                "head": {"sha": p["headRefOid"]}, "base": {"sha": p["baseRefOid"]},
+                 "head": {"sha": p["headRefOid"], "ref": p["headRefName"]}, "base": {"sha": p["baseRefOid"]},
+                 "body": p["body"],
                 "draft": p["isDraft"], "updated_at": p["updatedAt"],
                 "labels": p["labels"]["nodes"],
                 "ready": ready(p) && !self.config.policy.no_merge.iter().any(|r| r.eq_ignore_ascii_case(repo))}))

@@ -23,3 +23,8 @@ its holds before writing. It does not remove holds, approve or merge the PR.
 
 Caller: after previewing the updated pass, set `pr.readyFirstPartyDrafts` to
 `true` in `cgwalters-forge/tracker`'s `.github/pass.json`.
+
+Upstream mirrors are drafts for pre-review, not bot work to repair or land.
+Any one of the [mirror markers](one-pr.md) keeps a PR out of the draft review
+buckets, Status, and `openPrCap`. The pass starts no rounds on it and does not
+mark it ready or merge it.

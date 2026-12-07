@@ -333,6 +333,12 @@ candidates and their first held gate through the same read-only evaluator; it
 never publishes, even with `pass --apply` and `promote.publish` set. This makes
 approved work visible without granting the pass upstream write authority.
 
+A head branch starting with `upstream-pr/`, the `upstream-mirror` label, or a
+body line starting with `Mirror-of:` identifies a mirror. Promote holds it as
+`upstream mirror` before evaluating permission, even with an operator
+`/promote` or current-head approval. This keeps a draft created to review
+outside work from sending that work back upstream as bot-authored work.
+
 Publication first uses the pass's cheap discovery query, one per fork: only
 drafts with an operator current-head approval (when `promote.onApproval` is on)
 or PRs with an operator command reach the expensive per-PR gates. Ordinary

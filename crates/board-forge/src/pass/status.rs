@@ -10,7 +10,6 @@
 //! goes back to Todo, but only where the absence of work is known: an item
 //! whose facts were not read whole keeps its Status.
 use super::*;
-use crate::Forge;
 use crate::github::{GitHub, field_writes};
 use board_core::{Item, Status, StatusRules, StatusSignals, derive_status};
 
@@ -34,6 +33,9 @@ const ITEM_QUERY: &str = r#"query($item: ID!) {
     id
     project { id number owner { ... on Organization { login } ... on User { login } } }
     status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+    content { ... on PullRequest {
+      headRefName body labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+    } }
   } }
 }"#;
 
@@ -163,6 +165,7 @@ pub(super) fn line(item: &ItemRef, change: &Change) -> String {
 /// How a write went.
 enum Wrote {
     Done,
+    Mirror,
     /// A person changed the Status since the board was read: what it is now.
     Changed(String),
 }
@@ -193,7 +196,7 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
         // A snapshot is all-or-nothing. Its size is only known while reading;
         // if admission stops mid-read, discard it before deriving or writing
         // anything. Forge/decoding errors remain errors, not budget deferrals.
-        let snapshot = match github.snapshot().await {
+        let snapshot = match github.pass_status_snapshot().await {
             Ok(snapshot) => snapshot,
             Err(error) if self.read_deferred(&error) => return Ok(()),
             Err(error) => return Err(error.context("reading the whole board")),
@@ -311,6 +314,11 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
             }
             match self.write(&github, board, item, change, &write) {
                 Ok(Wrote::Done) => self.line(said),
+                Ok(Wrote::Mirror) => self.line(format!(
+                    "status {}: skipped: {}",
+                    item.identity.display(),
+                    crate::mirror::CAUSE
+                )),
                 Ok(Wrote::Changed(now)) => self.line(format!(
                     "status {}: changed to {now} since the board was read; left for the next pass",
                     item.identity.display()
@@ -390,6 +398,16 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
             "{}'s board item {id} could not be read on this board",
             issue.display()
         );
+        if item.content_kind == "pull_request" {
+            let pull = &node["content"];
+            if crate::mirror::is_mirror(pull) {
+                return Ok(Wrote::Mirror);
+            }
+            ensure!(
+                crate::mirror::labels_complete(pull),
+                "could not rule out an upstream mirror: PR labels incomplete"
+            );
+        }
         let now = node.pointer("/status/name").and_then(Value::as_str);
         let was = name(change.from.as_ref());
         if now.unwrap_or("unset") != was {
@@ -565,6 +583,132 @@ mod tests {
     fn stage(report: &Report) -> Vec<&str> {
         let lines = report.lines.iter().map(String::as_str);
         lines.skip_while(|l| !l.starts_with("status")).collect()
+    }
+
+    #[test]
+    fn upstream_mirror_is_not_a_status_item_or_closing_pull() {
+        for (_, fields) in crate::mirror::fixtures() {
+            let mut replay = replay();
+            let mut marked = (0, 0);
+            for request in &mut replay.requests {
+                let data = &mut request["answer"]["data"];
+                if let Some(nodes) = data
+                    .pointer_mut("/node/items/nodes")
+                    .and_then(Value::as_array_mut)
+                {
+                    for node in nodes {
+                        let content = &mut node["content"];
+                        if content["__typename"] == "PullRequest"
+                            && content["number"] == 45
+                            && content["repository"]["nameWithOwner"] == "cgwalters-forge/bootc"
+                        {
+                            for (key, value) in fields.as_object().unwrap() {
+                                if key == "labels" {
+                                    content["labels"]["nodes"]
+                                        .as_array_mut()
+                                        .unwrap()
+                                        .extend(value["nodes"].as_array().unwrap().clone());
+                                } else {
+                                    content[key] = value.clone();
+                                }
+                            }
+                            marked.0 += 1;
+                        }
+                    }
+                }
+                if let Some(nodes) = data
+                    .pointer_mut("/repositoryOwner/projectV2/items/nodes")
+                    .and_then(Value::as_array_mut)
+                {
+                    for node in nodes {
+                        let content = &mut node["content"];
+                        if content["number"] == 1030
+                            && content["repository"]["nameWithOwner"] == "bootc-dev/bootc"
+                        {
+                            let closing = content["closedByPullRequestsReferences"]["nodes"]
+                                .as_array_mut()
+                                .unwrap();
+                            for pull in closing.iter_mut().filter(|p| p["number"] == 5) {
+                                pull.as_object_mut()
+                                    .unwrap()
+                                    .extend(fields.as_object().unwrap().clone());
+                                marked.1 += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(marked, (1, 1));
+            let report = block(run(
+                &replay,
+                &replay,
+                &config(),
+                State::default(),
+                (Mode::Preview, Limits::default()),
+                replay.now,
+            ))
+            .unwrap();
+            assert_eq!(report.failures, 0, "{:?}", report.lines);
+            let lines = stage(&report);
+            assert!(
+                !lines
+                    .iter()
+                    .any(|line| line.starts_with("status cgwalters-forge/bootc#45:"))
+            );
+            assert!(
+                !lines
+                    .iter()
+                    .any(|line| line.starts_with("status bootc-dev/bootc#1030:")
+                        && line.contains("In Progress"))
+            );
+        }
+    }
+
+    #[test]
+    fn closing_pull_with_unread_labels_is_not_status_evidence() {
+        let mut refs = json!({"totalCount": 1, "nodes": [{
+            "number": 1, "state": "OPEN", "headRefName": "work/1", "body": "",
+            "labels": {"nodes": [], "pageInfo": {"hasNextPage": true}}
+        }]});
+        let (open, read, total) = pulls(&refs).unwrap();
+        assert!(open.is_empty());
+        assert_eq!((read, total), (0, 1));
+
+        refs["nodes"][0]["labels"]["nodes"] = json!([{"name": "upstream-mirror"}]);
+        let (open, read, total) = pulls(&refs).unwrap();
+        assert!(open.is_empty());
+        assert_eq!((read, total), (1, 1));
+    }
+
+    #[test]
+    fn upstream_mirror_is_not_promotion_handoff_evidence() {
+        const REPO: &str = "cgwalters-forge/composefs-rs";
+        let (mut replay, config) = crate::promote::tests::handoff_scenario();
+        let fork = replay
+            .requests
+            .iter_mut()
+            .find(|entry| {
+                entry["request"]["get"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("/pulls/34"))
+            })
+            .unwrap();
+        fork["answer"]["body"]["labels"] = json!([{"name": "upstream-mirror"}]);
+        // Status must not carry the handoff forward or read its receipts.
+        replay.requests.retain(|entry| {
+            !entry["request"]["get"]
+                .as_str()
+                .is_some_and(|path| path.contains("/issues/34/comments"))
+        });
+        let facts = crate::pass::tests::facts(REPO, 31, "2026-10-23T00:00:00Z");
+        let at = key(&facts.issue);
+        let mut items = BTreeMap::from([(at.clone(), facts)]);
+        assert!(
+            crate::promote::handoff::enrich(&replay, &config, &mut items)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(items[&at].promotion, None);
     }
 
     /// A preview of the recorded board derives every rule's change and
@@ -1508,8 +1652,59 @@ mod tests {
             };
             let project = json!({"id": "PVT_kwDOE9oHIs4BlJLc", "number": 1,
                 "owner": {"login": "cgwalters-forge"}});
-            Ok(json!({"node": {"id": node["id"], "project": project, "status": status}}))
+            let content = json!({"body": node["fresh_body"], "labels": content["labels"]});
+            Ok(
+                json!({"node": {"id": node["id"], "project": project, "status": status, "content": content}}),
+            )
         }
+    }
+
+    #[test]
+    fn upstream_mirror_marked_after_snapshot_is_not_written() {
+        let mut board = Board {
+            replay: replay(),
+            since: BTreeMap::new(),
+            writes: RefCell::new(vec![]),
+            refuse_second_mutation: None,
+        };
+        let id = board.node("cgwalters-forge/bootc", &json!(45))["id"].clone();
+        let item = board
+            .replay
+            .requests
+            .iter_mut()
+            .filter_map(|entry| {
+                entry["answer"]
+                    .pointer_mut("/data/node/items/nodes")?
+                    .as_array_mut()
+            })
+            .flatten()
+            .find(|item| item["id"] == id)
+            .unwrap();
+        item["fresh_body"] = json!("Mirror-of: https://github.com/example/project/pull/42");
+        let limits = Limits {
+            dispatch: Some(0),
+            ..Limits::default()
+        };
+        let report = block(run(
+            &board,
+            &board,
+            &config(),
+            State::default(),
+            (Mode::Local, limits),
+            board.replay.now,
+        ))
+        .unwrap();
+        assert_eq!(report.failures, 0, "{:?}", report.lines);
+        assert!(
+            stage(&report).contains(&"status cgwalters-forge/bootc#45: skipped: upstream mirror")
+        );
+        assert!(
+            board
+                .writes
+                .borrow()
+                .iter()
+                .all(|write| write["item"] != id)
+        );
     }
 
     /// An applying pass writes the first changes `--max-writes` allows and
