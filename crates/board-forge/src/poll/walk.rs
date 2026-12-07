@@ -1076,6 +1076,17 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         workflow: &str,
         start: &Start,
     ) -> Result<Option<Handle>> {
+        self.dispatch_observing(dispatcher, workflow, start, |_| {})
+    }
+
+    /// Observe the POST's answer before dispatch classification loses its detail.
+    pub(super) fn dispatch_observing(
+        &mut self,
+        dispatcher: &R,
+        workflow: &str,
+        start: &Start,
+        mut observe: impl FnMut(&Result<(u16, Value)>),
+    ) -> Result<Option<Handle>> {
         let git_ref = self.apply.as_ref().and_then(|a| a.git_ref.clone());
         let target = Target {
             caller: self.config.dispatch_repo.clone(),
@@ -1099,7 +1110,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             self.spend_write()
         };
         match github.start(start, admit, |path, body| {
-            dispatcher.send("POST", &format!("{API_ROOT}{path}"), body)
+            let response = dispatcher.send("POST", &format!("{API_ROOT}{path}"), body);
+            observe(&response);
+            response
         }) {
             StartOutcome::Started(run) => Ok(Some(run)),
             StartOutcome::Unnamed => Ok(None),

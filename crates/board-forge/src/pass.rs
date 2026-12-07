@@ -12485,6 +12485,14 @@ impl crate::github::GraphQl for Replay {
 
 mod active;
 mod authentication;
+
+#[cfg(test)]
+pub(crate) fn guarded_rest<'a>(
+    inner: &'a impl Rest,
+    lost: Option<&'a Cell<bool>>,
+) -> impl Rest + 'a {
+    authentication::Guarded { inner, lost }
+}
 pub mod authored;
 pub use authentication::Degradation;
 mod blockers;

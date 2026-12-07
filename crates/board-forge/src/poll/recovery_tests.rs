@@ -568,80 +568,163 @@ fn recovery_exhausted_rounds_dispatch_triage_without_operator_parking() {
 }
 
 #[test]
-fn recovery_dispatch_refusal_releases_only_its_own_reservation() {
-    for (blocked, status, cleanup_fails) in [
-        (true, None, false),
-        (false, Some(401), false),
-        (false, Some(401), true),
-        (false, Some(403), false),
-        (false, None, false),
+fn recovery_dispatch_reservations_across_passes() {
+    use crate::github::HttpAuthenticationRejected;
+    use crate::pass::Degradation::CredentialAuthenticationLost;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Dispatch {
+        Blocked,
+        Refused,
+        RefusedStatus,
+        Ambiguous,
+        StopWithoutRefusal,
+        OtherRefusal,
+        Accepted,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Cleanup {
+        Healthy,
+        Failed,
+        Missing,
+        SharedCredential,
+    }
+
+    struct Client<'a> {
+        fake: &'a Fake,
+        comments: RefCell<BTreeMap<u64, Value>>,
+        next_id: Cell<u64>,
+        dispatch: Cell<Dispatch>,
+        cleanup: Cleanup,
+    }
+
+    impl Rest for Client<'_> {
+        fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
+            let mut response = self.fake.get(url, validator)?;
+            if url.ends_with("/issues/470/comments?per_page=100") {
+                response.body = json!(self.comments.borrow().values().collect::<Vec<_>>());
+            }
+            Ok(response)
+        }
+
+        fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+            let answer = self.fake.send(method, url, body);
+            if url == DISPATCHES {
+                return match self.dispatch.get() {
+                    Dispatch::Blocked => panic!("dispatch reached a stopped client"),
+                    Dispatch::Refused => Err(HttpAuthenticationRejected.into()),
+                    Dispatch::RefusedStatus => Ok((401, json!({"message": "dispatch denied"}))),
+                    Dispatch::Ambiguous => bail!("dispatch response lost"),
+                    Dispatch::StopWithoutRefusal => bail!(CredentialAuthenticationLost),
+                    Dispatch::OtherRefusal => Ok((403, json!({"message": "dispatch denied"}))),
+                    Dispatch::Accepted => Ok((200, json!({"workflow_run_id": 1234}))),
+                };
+            }
+            let mut comments = self.comments.borrow_mut();
+            if method == "POST" && url.ends_with("/issues/470/comments") {
+                let id = self.next_id.get();
+                self.next_id.set(id + 1);
+                comments.insert(id, json!({"id": id, "user": {"login": BOT}, "body": body["body"]}));
+                return Ok((201, json!({"id": id})));
+            }
+            if let Some((_, id)) = url.split_once("/issues/comments/") {
+                let id = id.parse::<u64>().unwrap();
+                match method {
+                    "PATCH" => comments.get_mut(&id).unwrap()["body"] = body["body"].clone(),
+                    "DELETE" => {
+                        ensure!(self.cleanup != Cleanup::Failed, "cleanup failed");
+                        if self.cleanup == Cleanup::Missing {
+                            return Ok((404, json!({"message": "Not Found"})));
+                        }
+                        comments.remove(&id).unwrap();
+                        return Ok((204, Value::Null));
+                    }
+                    _ => panic!("unexpected comment write: {method} {url}"),
+                }
+            }
+            answer
+        }
+    }
+
+    use Cleanup::*;
+    use Dispatch::*;
+    let reserve = &["POST", "PATCH"][..];
+    let release = &["POST", "PATCH", "DELETE"][..];
+    for (first_dispatch, enabled, cleanup, existing, writes, resumes) in [
+        (Blocked, true, Healthy, false, &[][..], true),
+        (Refused, true, Healthy, false, release, true),
+        (Refused, false, Healthy, false, release, true),
+        (RefusedStatus, false, Healthy, false, release, true),
+        (Refused, true, Failed, false, release, false),
+        (Refused, false, Missing, false, release, false),
+        (Refused, true, SharedCredential, false, reserve, false),
+        (Ambiguous, true, Healthy, false, reserve, false),
+        (StopWithoutRefusal, true, Healthy, false, reserve, false),
+        (OtherRefusal, true, Healthy, false, reserve, false),
+        (Refused, true, Healthy, true, &[][..], false),
     ] {
-        struct Client<'a> {
-            fake: &'a Fake,
-            blocked: bool,
-            status: Option<u16>,
-            cleanup_fails: bool,
-        }
-
-        impl Rest for Client<'_> {
-            fn check_request_admission(&self) -> Result<()> {
-                if self.blocked {
-                    bail!(crate::pass::Degradation::CredentialAuthenticationLost);
-                }
-                Ok(())
-            }
-
-            fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
-                self.fake.get(url, validator)
-            }
-
-            fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
-                let answer = self.fake.send(method, url, body);
-                if url.ends_with("/dispatches") {
-                    return match self.status {
-                        Some(401) => Err(crate::pass::Degradation::CredentialAuthenticationLost.into()),
-                        Some(status) => Ok((status, json!({"message": "dispatch denied"}))),
-                        None => Err(anyhow::anyhow!("dispatch answer lost")),
-                    };
-                }
-                if method == "DELETE" && self.cleanup_fails {
-                    bail!("cleanup failed");
-                }
-                answer
-            }
-        }
-
+        let tag = format!("{first_dispatch:?}, enabled={enabled}, {cleanup:?}, existing={existing}");
         let mut fake = github();
-        fake.page(&format!("repos/{REPO}/issues/470/comments?per_page=100"), None, None, json!([]));
+        fake.pulls.insert(470, pull("pull-470", json!({"contexts": {"ci": {"conclusion": "FAILURE"}}})));
+        let previous = json!({"rounds": FIX_ROUNDS, "sha": "older"});
+        let comment = |id, state| json!({"id": id, "user": {"login": BOT}, "body": marker_body(state, "Before this pass")});
+        let mut comments = BTreeMap::from([(5, comment(5, &previous))]);
+        if existing {
+            let mut reserved = previous.clone();
+            reserved["recovery"] = json!({"head": HEAD, "at": "2026-10-12T01:00:00Z", "pending": true, "attempts": 1});
+            comments.insert(6, comment(6, &reserved));
+        }
         let dispatch = Fake::default();
-        let primary = Client { fake: &fake, blocked: false, status: None, cleanup_fails };
-        let dispatcher = Client { fake: &dispatch, blocked, status, cleanup_fails: false };
+        let primary = Client { fake: &fake, comments: RefCell::new(comments.clone()), next_id: Cell::new(99), dispatch: Cell::new(Accepted), cleanup };
+        let dispatcher = Client { fake: &dispatch, comments: RefCell::default(), next_id: Cell::new(99), dispatch: Cell::new(first_dispatch), cleanup: Healthy };
         let mut cfg = config();
         cfg.policy = recovery_policy();
-        let mut pass = Pass::new(&primary, &fake, &cfg, now());
-        pass.apply = Some(Apply { dispatcher: &dispatcher, workflow: "dispatch.yml".into(), pools: vec![], git_ref: None });
-        let mut p = pull("pull-470", json!({}));
-        p["number"] = 470.into();
-        let error = pass.start_triage(REPO, &p, (&Marker::default(), &[]), "test refusal").unwrap_err();
-        let writes = fake.writes.borrow();
-        let methods: Vec<_> = writes.iter().map(|(w, _)| w.split_once(' ').unwrap().0).collect();
-        if blocked {
-            assert!(methods.is_empty(), "stopped before claiming: {writes:?}");
-            assert!(dispatch.writes.borrow().is_empty());
-        } else {
-            assert_eq!(dispatch.writes.borrow().len(), 1);
-            if status == Some(401) {
-                assert_eq!(methods, ["POST", "PATCH", "DELETE"]);
-                assert!(writes[2].0.ends_with("/issues/comments/99"));
-            } else {
-                assert_eq!(methods, ["POST", "PATCH"]);
-            }
+        let run = |at| {
+            let dispatch_lost = Cell::new(dispatcher.dispatch.get() == Blocked);
+            let primary_lost = Cell::new(false);
+            let primary_flag = if cleanup == SharedCredential { &dispatch_lost } else { &primary_lost };
+            let primary = crate::pass::guarded_rest(&primary, enabled.then_some(primary_flag));
+            let dispatcher = crate::pass::guarded_rest(&dispatcher, enabled.then_some(&dispatch_lost));
+            run_capped(&primary, &fake, &cfg, State::default(), (&[], &[REPO.into()]), applying(&dispatcher), None, at).unwrap()
+        };
+
+        let first = run(now());
+        let attempts = usize::from(!existing && first_dispatch != Blocked);
+        assert_eq!(dispatch.writes.borrow().len(), attempts, "{tag}: {:?}", first.lines);
+        assert_eq!(first.dispatched, if matches!(first_dispatch, Refused | RefusedStatus) { 0 } else { attempts }, "{tag}");
+        let primary_writes = fake.writes.take();
+        let methods: Vec<_> = primary_writes.iter().map(|(w, _)| w.split_once(' ').unwrap().0).collect();
+        assert_eq!(methods, writes, "{tag}: {:?}", first.lines);
+        if cleanup != Healthy {
+            let cause = match cleanup {
+                Failed => "cleanup failed",
+                Missing => "HTTP status 404",
+                SharedCredential => "credential authentication lost",
+                Healthy => unreachable!(),
+            };
+            assert!(first.lines.iter().any(|line| line.contains("could not release the triage reservation:") && line.contains(cause)), "{tag}: {:?}", first.lines);
         }
-        assert_eq!(pass.dispatched, usize::from(!blocked && status != Some(401)));
-        if cleanup_fails {
-            let diagnostic = format!("{error:#}");
-            assert!(diagnostic.contains("cleanup failed"), "{diagnostic}");
-            assert!(diagnostic.contains("credential authentication lost"), "{diagnostic}");
+        let after_first = primary.comments.borrow().clone();
+        assert_eq!(after_first[&5], comments[&5], "{tag}");
+        if resumes || existing {
+            assert_eq!(after_first, comments, "{tag}");
+        }
+
+        dispatcher.dispatch.set(Accepted);
+        let second = run(now() + time::Duration::minutes(5));
+        assert_eq!(second.errors, 0, "{tag}: {:?}", second.lines);
+        assert_eq!(second.dispatched, usize::from(resumes), "{tag}: {:?}", second.lines);
+        assert_eq!(dispatch.writes.borrow().len(), attempts + usize::from(resumes), "{tag}");
+        if resumes {
+            let saved: Vec<_> = primary.comments.borrow().values().cloned().collect();
+            let marker = find_marker(&saved, BOT).state();
+            assert_eq!(marker["recovery"]["run"], 1234, "{tag}");
+            assert_eq!(marker["recovery"]["attempts"], 1, "{tag}");
+        } else {
+            assert!(second.lines.iter().any(|line| line.contains("dispatch outcome unknown, not dispatched twice")), "{tag}: {:?}", second.lines);
+            assert!(fake.writes.borrow().is_empty(), "{tag}");
+            assert_eq!(*primary.comments.borrow(), after_first, "{tag}");
         }
     }
 }
