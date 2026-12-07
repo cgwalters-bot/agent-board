@@ -3823,6 +3823,31 @@ fn unreleased_ancestor_pins_move_with_the_release() {
             ],
             uses(&old, " # tool v0.5.1, for X"),
         ),
+        // The comment goes outside a quoted ref, named, as pins_in reads it.
+        (
+            "o/tool",
+            [
+                uses(&old, " # v0.5.1"),
+                uses(&format!("{new}\""), " # from main").replace("o/tool/", "\"o/tool/"),
+            ],
+            uses(&format!("{old}\""), " # tool v0.5.1").replace("o/tool/", "\"o/tool/"),
+        ),
+        // A fork at the same commit is not the release's to move; a link to
+        // the commit is.
+        (
+            "o/tool",
+            [
+                uses(&old, " # v0.5.1"),
+                format!(
+                    "{}uses: fork/tool/.github/workflows/a.yml@{new}\nsee o/tool/blob/{new}\n",
+                    uses(&new, " # from main")
+                ),
+            ],
+            format!(
+                "{}uses: fork/tool/.github/workflows/a.yml@{new}\nsee o/tool/blob/{old}\n",
+                uses(&old, " # v0.5.1")
+            ),
+        ),
     ] {
         let texts = texts.map(|t| t.replace("o/tool/", &format!("{target}/")));
         let files: Vec<_> = texts.iter().map(|t| ("f".to_owned(), t.clone())).collect();
@@ -3830,6 +3855,19 @@ fn unreleased_ancestor_pins_move_with_the_release() {
         let expected = expected.replace("o/tool/", &format!("{target}/"));
         assert_eq!(adopted[1].1, expected, "{texts:?}");
         assert!(pin_of(&adopted, target, "tool").is_ok(), "{texts:?}");
+    }
+    // A branch named from a commit, or a repository whose name ends in the
+    // target's, is left for pin_of to stall on.
+    for other in [
+        uses(&format!("{new}-fix"), ""),
+        uses(&new, " # from main").replace("o/tool/", "xo/tool/"),
+    ] {
+        let files = [uses(&old, " # v0.5.1"), other].map(|t| ("f".to_owned(), t));
+        let adopted = adopt_unreleased(&files, "o/tool", "tool", |commit| {
+            stall(format!("asked about {commit}"))
+        })
+        .unwrap();
+        assert_eq!(adopted, files);
     }
 }
 

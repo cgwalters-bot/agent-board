@@ -1472,9 +1472,9 @@ const FROM_MAIN: &str = " # from main";
 /// that [`repin`] moves them together. A wrapper fix that needs unreleased
 /// code pins it from main until a release carries it (actions#361); `released`
 /// stalls unless the commit is in the release being pinned, which would
-/// otherwise drop code the wrapper needs. Files with no such pin, or not
-/// exactly one versioned pin for [`pin_of`] to stall on, are returned as
-/// they are.
+/// otherwise drop code the wrapper needs. Files with no such pin, with a
+/// ref that only starts with a commit, or not exactly one versioned pin for
+/// [`pin_of`] to stall on, are returned as they are.
 pub fn adopt_unreleased(
     files: &[(String, String)],
     target: &str,
@@ -1483,7 +1483,11 @@ pub fn adopt_unreleased(
 ) -> Result<Vec<(String, String)>> {
     let found: Vec<_> = files
         .iter()
-        .flat_map(|(_, text)| pins_in(text, target, project))
+        .flat_map(|(_, text)| {
+            pins_in(text, target, project)
+                .into_iter()
+                .map(move |(at, pin, version)| (ours(text, at, target, pin), pin, version))
+        })
         .collect();
     let versioned: BTreeSet<_> = found
         .iter()
@@ -1497,25 +1501,43 @@ pub fn adopt_unreleased(
     let [(pin, version)] = versioned.into_iter().collect::<Vec<_>>()[..] else {
         return Ok(files.to_vec());
     };
+    if found
+        .iter()
+        .any(|&(ends, _, version)| !ends && version.is_none())
+    {
+        return Ok(files.to_vec());
+    }
     for commit in &unversioned {
         released(commit)?;
     }
-    let pinned = match (pin.starts_with('v'), bare_is_project(target, project)) {
-        (true, _) => pin.to_owned(),
-        (false, true) => format!("{pin}{BARE_VERSION}{version}"),
-        (false, false) => format!("{pin} # {project} v{version}"),
-    };
     let mut out = vec![];
     for (path, text) in files {
         let mut moved = String::with_capacity(text.len());
         let mut copied = 0;
-        for (at, commit, version) in pins_in(text, target, project) {
-            if version.is_some() {
+        for (at, commit, beside) in pins_in(text, target, project) {
+            if beside.is_some() {
                 continue;
             }
             moved.push_str(&text[copied..at]);
-            moved.push_str(&pinned);
+            moved.push_str(pin);
             copied = at + commit.len();
+            // A quoted ref closes before its comment, where pins_in reads
+            // only a named version.
+            let quote = text[copied..]
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '"' | '\''));
+            if let Some(quote) = quote {
+                moved.push(quote);
+                copied += 1;
+            }
+            match (pin.starts_with('v'), bare_is_project(target, project)) {
+                (true, _) => {}
+                (false, true) if quote.is_none() => {
+                    moved.push_str(&format!("{BARE_VERSION}{version}"));
+                }
+                (false, _) => moved.push_str(&format!(" # {project} v{version}")),
+            }
             if text[copied..].starts_with(FROM_MAIN) {
                 copied += FROM_MAIN.len();
             }
@@ -1525,12 +1547,50 @@ pub fn adopt_unreleased(
         // or a check of the source commit; a tag only in a pin.
         if !pin.starts_with('v') {
             for commit in &unversioned {
-                moved = moved.replace(commit, pin);
+                moved = replace_of(&moved, target, commit, pin);
             }
         }
         out.push((path.clone(), moved));
     }
     Ok(out)
+}
+
+/// Whether the pin at `at` in `text` is the whole ref of `target` itself:
+/// not of a repository whose name ends in it, and not a branch that starts
+/// with 40 hex digits.
+fn ours(text: &str, at: usize, target: &str, pin: &str) -> bool {
+    let name = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let owner = text[..at].rfind(target).map(|i| &text[..i]);
+    owner.is_some_and(|before| !before.ends_with(name))
+        && !text[at + pin.len()..].starts_with(|c: char| name(c) || c == '/')
+}
+
+/// `text` with each `old` that is `target`'s replaced by `new`: in the
+/// token naming `target` (`TARGET/blob/OLD`, `TARGET@OLD`), or after it on
+/// its line with no other repository named between (`TARGET && SHA == OLD`).
+/// Another repository's ref at the same commit, such as a fork's, stays.
+fn replace_of(text: &str, target: &str, old: &str, new: &str) -> String {
+    let name = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, _) in text.match_indices(old) {
+        let line = text[..start].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+        let before = &text[line..start];
+        let ours = before
+            .rmatch_indices(target)
+            .map(|(i, _)| (&before[..i], &before[i + target.len()..]))
+            .find(|(head, gap)| !head.ends_with(name) && !gap.starts_with(name))
+            .is_some_and(|(_, gap)| {
+                !gap.contains(char::is_whitespace) || !gap.contains(['/', '@'])
+            });
+        if ours {
+            out.push_str(&text[copied..start]);
+            out.push_str(new);
+            copied = start + old.len();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// Moves every pin of `target`'s workflows in `files` to `to.pin`, and the
