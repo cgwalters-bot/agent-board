@@ -604,6 +604,23 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
         return Ok(());
     }
     let own = args.apply.then(|| apply_mode(limits)).transpose()?;
+    // Refuse before forge writes if the configured state cannot be saved
+    // afterward because its directory is missing or is not a directory.
+    if let (Some(None), Some(state)) = (&own, &config.state) {
+        let parent = Path::new(state)
+            .parent()
+            .with_context(|| format!("state file {state} has no parent directory"))?;
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        ensure!(
+            parent.is_dir(),
+            "state file parent {} must be an existing directory; create it or change the configured state path",
+            parent.display()
+        );
+    }
     writeln!(
         out,
         "pass: {}",

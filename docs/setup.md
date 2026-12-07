@@ -566,10 +566,11 @@ just build-agent-board "$(just agent-board-pin)"
 "$RUNNER_TEMP/agent-board/bin/agent-board" pass --config .github/pass.json
 ```
 
-An applying local pass (`--apply` with both caps) writes the configured
-`state` file only after its forge writes, and does not create its directory:
-create the state file's parent directory first, or the pass reports the failed
-state write at the end, after it has acted.
+An applying local GitHub pass (`--apply` with both caps) checks that the
+configured `state` file's parent exists and is a directory before looking up
+credentials or contacting GitHub. Create the directory yourself before running
+the pass. A bare filename uses the current directory. The pass still writes
+state only after its forge writes; preview does not require the directory.
 
 [tracker-justfile]: https://github.com/cgwalters-forge/tracker/blob/d06775e754ba848bfa946f955125fac314b55cff/Justfile
 [tracker-pin]: https://github.com/cgwalters-forge/tracker/blob/d06775e754ba848bfa946f955125fac314b55cff/Justfile#L1556-L1568
