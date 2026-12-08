@@ -19028,22 +19028,26 @@ fn two_days((mut config, mut replay): (Config, Replay)) -> (Config, Forge) {
         .requests
         .push(json!({"request": {"get": format!("{API_ROOT}user")},
         "answer": {"status": 200, "link": null, "body": {"login": "cgwalters-bot"}}}));
-    // The next day's searches look back from it.
-    let searches: Vec<Value> = (replay.requests.iter())
-        .filter(|e| text(e, "/request/get").contains("updated%3A%3E%3D2026-07-25"))
-        .map(|e| {
-            let mut e = e.clone();
-            let url = text(&e, "/request/get").replace("2026-07-25", "2026-07-26");
-            e["request"]["get"] = url.into();
-            e
-        })
-        .collect();
-    replay.requests.extend(searches);
+    repeat_maintain_searches(&mut replay, "2026-07-26");
     let forge = Forge {
         replay,
         ..Forge::new(None, false)
     };
     (config, forge)
+}
+
+/// Repeat the first day's repository searches with a later cutoff.
+fn repeat_maintain_searches(replay: &mut Replay, cutoff: &str) {
+    let searches: Vec<Value> = (replay.requests.iter())
+        .filter(|e| text(e, "/request/get").contains("updated%3A%3E%3D2026-07-25"))
+        .map(|e| {
+            let mut e = e.clone();
+            let url = text(&e, "/request/get").replace("2026-07-25", cutoff);
+            e["request"]["get"] = url.into();
+            e
+        })
+        .collect();
+    replay.requests.extend(searches);
 }
 
 /// The maintain lines of a preview over `forge` the next day, from `state`,
@@ -19238,84 +19242,157 @@ fn maintain_reviews_due_incoming_past_200() {
     }
 }
 
-/// A digest past 200 incoming pull requests keeps every acknowledged head
-/// still listed in its record. Once the pull requests that pushed the count
-/// past 200 close, the next digest reviews the genuinely new ones, none
-/// acknowledged before among them.
+/// A digest keeps every still-listed acknowledged head and leaves omitted
+/// heads due, even through a day when the record has no room.
 #[test]
 fn maintain_keeps_acknowledged_heads_past_200() {
-    // up/a's and up/b's 185 were acknowledged; up/c's 100 are new.
-    let counts = [100, 85, 100];
-    let (config, mut forge) = two_days(over_cap(counts, vec![]));
-    forge.ids.set(forge.ids.get() + 1);
-    let key = ("cgwalters-forge/bot-ops".to_owned(), 9);
-    let id = forge.ids.get();
-    let seeded = over_cap_record(id, [counts[0], counts[1], 0]);
-    forge
-        .added
-        .borrow_mut()
-        .entry(key)
-        .or_default()
-        .push(seeded);
-    let report = apply(&forge, &config);
-    assert_eq!(report.failures, 0, "{:#?}", report.lines);
-    let lines = maintain_lines(&report);
-    let due = format!(
-        "maintain: digest due: 100 of 285 incoming pull request(s) changed since \
-         {DIGEST}#issuecomment-{id}; reviews {}",
-        pull_keys("up/c", 1..=15).join(", ")
-    );
-    let only = "maintain: reviews only 15: the 200 heads a record keeps hold 185 acknowledged \
-                and still listed";
-    let at = (lines.iter().position(|l| *l == due)).unwrap_or_else(|| panic!("{lines:#?}"));
-    assert_eq!(lines[at + 1], only, "{lines:#?}");
-    let comments = forge.comments_on("cgwalters-forge/bot-ops", 9);
-    let record = (comments.iter())
-        .find(|c| c.starts_with(maintain::PLAN_MARKER))
-        .and_then(|c| plan::fenced_json(c, maintain::PLAN_BLOCK).unwrap())
-        .unwrap();
-    assert_eq!(record["from"], "2026-10-23T09:00:00Z");
-    let heads = record["heads"].as_object().unwrap();
-    assert_eq!(heads.len(), 185);
-    for (repo, n) in [("up/a", 1), ("up/b", 85)] {
-        assert_eq!(
-            heads[&format!("{repo}#{n}")],
-            json!(over_cap_head(repo, n)[..12])
+    // On day one, only up/c is due. Later, change one listing (if any)
+    // and check the exact selection in listing order.
+    let cases = [
+        (
+            "overflow closes",
+            [100, 85, 100],
+            15,
+            None,
+            Some(("up/c", 101..=110)),
+            "10 of 195",
+            101..=110,
+        ),
+        (
+            "overflow stays open",
+            [100, 85, 100],
+            15,
+            Some(85),
+            Some(("up/a", 3..=100)),
+            "85 of 283",
+            16..=17,
+        ),
+        (
+            "review cap only",
+            [100, 75, 25],
+            20,
+            None,
+            None,
+            "5 of 200",
+            21..=25,
+        ),
+    ];
+    for (name, counts, first, held_due, listing, later_due, later_reviews) in cases {
+        let (config, mut forge) = two_days(over_cap(counts, vec![]));
+        let id = forge.ids.get() + 1;
+        forge.ids.set(id);
+        let seeded = over_cap_record(id, [counts[0], counts[1], 0]);
+        let old_heads = plan::fenced_json(text(&seeded, "/body"), maintain::PLAN_BLOCK)
+            .unwrap()
+            .unwrap()["heads"]
+            .clone();
+        let key = ("cgwalters-forge/bot-ops".to_owned(), 9);
+        forge.added.borrow_mut().insert(key, vec![seeded]);
+        let comments = |forge: &Forge| forge.comments_on("cgwalters-forge/bot-ops", 9);
+        let record = |forge: &Forge| {
+            comments(forge)
+                .iter()
+                .find(|c| c.starts_with(maintain::PLAN_MARKER))
+                .and_then(|c| plan::fenced_json(c, maintain::PLAN_BLOCK).unwrap())
+                .unwrap()
+        };
+        let total: u64 = counts.iter().sum();
+        let due = |count: u64, total: u64| {
+            format!("{count} of {total} incoming pull request(s) changed since")
+        };
+
+        let report = apply(&forge, &config);
+        assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+        let lines = maintain_lines(&report);
+        let expected = format!(
+            "maintain: digest due: {} {DIGEST}#issuecomment-{id}; reviews {}",
+            due(counts[2], total),
+            pull_keys("up/c", 1..=first).join(", ")
         );
+        assert!(lines.contains(&expected.as_str()), "{name}: {lines:#?}");
+        let assessed: Vec<_> = (1..=first)
+            .map(|n| (format!("up/c#{n}"), over_cap_head("up/c", n)))
+            .collect();
+        let first_record = record(&forge);
+        assert_eq!(first_record["from"], "2026-10-23T09:00:00Z", "{name}");
+        assert_eq!(first_record["heads"], old_heads, "{name}");
+        let pending: BTreeMap<_, _> = assessed.iter().cloned().collect();
+        assert_eq!(first_record["pending"]["heads"], json!(pending), "{name}");
+        let assessed: Vec<_> = assessed
+            .iter()
+            .map(|(pr, sha)| (pr.as_str(), sha.clone()))
+            .collect();
+        post_on_digest(&forge, "cgwalters-bot", digest_of(&assessed, &[]));
+
+        let day = time::Duration::days(1);
+        let mut now = forge.replay.now + day;
+        let mut state = report.state.unwrap();
+        let acknowledged = format!("assessed {first} of {first} planned pull request(s)");
+        if let Some(held_due) = held_due {
+            // The digest filled the ledger. Keep every listing unchanged
+            // and apply, so an erroneous dispatch or record write can show up.
+            let before = comments(&forge);
+            let held = block(run(
+                &forge,
+                &forge,
+                &config,
+                state,
+                (Mode::Actions(&own()), Limits::default()),
+                now,
+            ))
+            .unwrap();
+            assert_eq!(held.failures, 0, "{name}: {:#?}", held.lines);
+            let lines = maintain_lines(&held);
+            assert!(lines[1].contains(&acknowledged), "{lines:#?}");
+            let expected = format!(
+                "maintain: {} {DIGEST}#issuecomment-{id}; none reviewed: the 200 heads a record keeps hold 200 acknowledged and still listed",
+                due(held_due, total)
+            );
+            assert_eq!(lines[2], expected, "{lines:#?}");
+            assert_eq!(forge.dispatches().len(), 1);
+            // The record still has exactly the day-one heads and pending;
+            // none of the 85 omitted heads was added to either map.
+            assert_eq!(comments(&forge), before);
+            state = held.state.unwrap();
+            now += day;
+            repeat_maintain_searches(&mut forge.replay, "2026-07-27");
+        }
+        if let Some((repo, numbers)) = listing {
+            answer(&mut forge.replay, &over_cap_listing(repo))["body"] =
+                over_cap_pulls(repo, numbers);
+        }
+        // Supply fresh usage so the later selection can actually dispatch.
+        forge.replay.now = now;
+        let mut snapshot = usage(&mut forge.replay);
+        let stamp = now.format(&Rfc3339).unwrap();
+        snapshot["updated_at"] = json!(stamp);
+        for pool in snapshot["pools"].as_object_mut().unwrap().values_mut() {
+            pool["observed_at"] = json!(stamp);
+        }
+        set_usage(&mut forge.replay, &snapshot);
+        let later = block(run(
+            &forge,
+            &forge,
+            &config,
+            state,
+            (Mode::Actions(&own()), Limits::default()),
+            now,
+        ))
+        .unwrap();
+        assert_eq!(later.failures, 0, "{name}: {:#?}", later.lines);
+        let lines = maintain_lines(&later);
+        assert!(lines[1].contains(&acknowledged), "{name}: {lines:#?}");
+        let expected = format!(
+            "maintain: digest due: {later_due} incoming pull request(s) changed since {DIGEST}#issuecomment-{id}; reviews {}",
+            pull_keys("up/c", later_reviews.clone()).join(", ")
+        );
+        assert_eq!(lines[2], expected, "{name}: {lines:#?}");
+        assert_eq!(forge.dispatches().len(), 2, "{name}: {lines:#?}");
+        let pending: BTreeMap<_, _> = later_reviews
+            .map(|n| (format!("up/c#{n}"), over_cap_head("up/c", n)))
+            .collect();
+        assert_eq!(record(&forge)["pending"]["heads"], json!(pending), "{name}");
     }
-    let pending = record["pending"]["heads"].as_object().unwrap();
-    assert_eq!(
-        pending.keys().cloned().collect::<Vec<_>>(),
-        pull_keys("up/c", [1, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7, 8, 9])
-    );
-    let assessed: Vec<(&str, String)> = (pending.iter())
-        .map(|(pr, head)| (pr.as_str(), head.as_str().unwrap().to_owned()))
-        .collect();
-    post_on_digest(&forge, "cgwalters-bot", digest_of(&assessed, &[]));
-    // up/c's close, and ten new ones open there.
-    answer(&mut forge.replay, &over_cap_listing("up/c"))["body"] =
-        over_cap_pulls("up/c", 101..=110);
-    let next = block(run(
-        &forge,
-        &forge,
-        &config,
-        report.state.unwrap(),
-        (Mode::Preview, Limits::default()),
-        forge.replay.now + time::Duration::days(1),
-    ))
-    .unwrap();
-    assert_eq!(next.failures, 0, "{:#?}", next.lines);
-    let lines = maintain_lines(&next);
-    assert!(
-        lines[1].contains("assessed 15 of 15 planned pull request(s)"),
-        "{lines:#?}"
-    );
-    let due = "maintain: digest due: 10 of 195 incoming pull request(s) changed since";
-    let reviews = format!("; reviews {}", pull_keys("up/c", 101..=110).join(", "));
-    assert!(lines[2].starts_with(due), "{lines:#?}");
-    assert!(lines[2].ends_with(&reviews), "{lines:#?}");
-    let more = lines.iter().filter(|l| l.contains("heads a record keeps"));
-    assert_eq!(more.count(), 0, "{lines:#?}");
 }
 
 /// Genuine read errors past 200 incoming pull requests still fail the
