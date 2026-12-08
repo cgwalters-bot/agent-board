@@ -130,6 +130,7 @@ impl Quiet {
             ran,
             moved_at: timestamp(self.moved_at.as_deref()),
             waiting: WaitReason::Person,
+            blocked_by: None,
         };
         let line = format!("{repo}#{number} {} wait: {reason}", short(head));
         Some((line, self.in_flight, Some(wait), Some(stepped)))
@@ -217,6 +218,7 @@ mod tests {
             ran: false,
             moved_at: timestamp(Some(UPDATED)),
             waiting: WaitReason::Person,
+            blocked_by: None,
         };
         let wait = kind.map(|kind| Wait {
             repository: REPO.into(),

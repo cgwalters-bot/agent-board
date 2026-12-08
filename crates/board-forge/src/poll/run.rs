@@ -247,6 +247,7 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
         pass.rest.under_way(false);
         outcome.dispatched = pass.dispatched;
         outcome.merged = pass.merged;
+        outcome.terminal.extend(pass.terminal);
         outcome.reviewing = pass.reviewing;
         outcome.state = selected_state.unwrap_or(state);
         return Ok(outcome);
@@ -547,6 +548,7 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
     }
     outcome.dispatched = pass.dispatched;
     outcome.merged = pass.merged;
+    outcome.terminal.extend(std::mem::take(&mut pass.terminal));
     outcome.reviewing = pass.reviewing;
     let Cursors {
         operator_cursor,

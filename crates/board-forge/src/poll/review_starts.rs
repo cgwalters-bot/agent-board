@@ -135,7 +135,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 "the review job's run https://github.com/{repo}/actions/runs/{id}{REVIEWS_THE_HEAD}"
             );
             return Ok(Some((
-                step("wait", why).followed(run_wait_since(run)),
+                step("wait", why).follow_run(run_active(run), run_wait_since(run)),
                 None,
             )));
         }
@@ -263,7 +263,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 "the review job's run https://github.com/{repo}/actions/runs/{id}{REVIEWS_THE_HEAD}"
             );
             return Ok(Some((
-                step("wait", why).followed(run_wait_since(newest)),
+                step("wait", why).follow_run(run_active(newest), run_wait_since(newest)),
                 None,
             )));
         }

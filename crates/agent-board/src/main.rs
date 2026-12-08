@@ -31,6 +31,7 @@ mod review;
 mod review_setup;
 mod supervise;
 mod triage;
+mod why;
 
 use anyhow::{Context, Result, bail, ensure};
 use board_core::{Capability, Policy, Snapshot};
@@ -189,6 +190,8 @@ enum Command {
     Supervise(supervise::Supervise),
     /// How loaded the --owner organization is: runner jobs, agent runs, pools, merge queues, needs-you and, with --project, the board (read-only; GH_TOKEN reads).
     Status(org_status::Status),
+    /// What blocks each of the bot's open pull requests, from the pass's state store with no forge reads: each `open-pr-cap` chain followed to its root, grouped by what holds the root (display only; docs/pass/state-store.md#the-state-store).
+    Why(why::Why),
     /// One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply).
     ReleaseTrain(release_train::ReleaseTrain),
     /// Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md).
@@ -1422,6 +1425,27 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             );
             supervise::run(args)
         }
+        Command::Why(args) => {
+            ensure!(
+                cli.repo.is_none()
+                    && cli.snapshot.is_none()
+                    && cli.owner.is_none()
+                    && cli.project.is_none()
+                    && cli.board_config.is_none(),
+                "why reads only --store"
+            );
+            validate_json_fields(&cli)?;
+            if let Some(expression) = &cli.jq {
+                compile_jq(expression)?;
+            }
+            let why = board_forge::why::read(&args.store)?;
+            if cli.json.is_some() {
+                render(why.to_json(), &cli)
+            } else {
+                write!(io::stdout().lock(), "{}", why.text())?;
+                Ok(())
+            }
+        }
         Command::Status(args) => {
             ensure!(
                 cli.repo.is_none() && cli.snapshot.is_none(),
@@ -1725,6 +1749,8 @@ fn validate_json_fields(cli: &Cli) -> Result<()> {
             overlap::FIELDS
         } else if matches!(cli.command, Command::Changes(_)) {
             board_forge::changes::diff::FIELDS
+        } else if matches!(cli.command, Command::Why(_)) {
+            board_forge::why::FIELDS
         } else if matches!(cli.command, Command::Item { .. } | Command::Ask { .. }) {
             &[
                 "identity",

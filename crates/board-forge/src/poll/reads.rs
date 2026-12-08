@@ -1455,6 +1455,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             ran: self.apply.is_none(),
             moved_at: moved_at(listed),
             waiting: WaitReason::Person,
+            blocked_by: None,
         });
         let line = format!("{repo}#{number} {} skip: {reason}", short(head));
         (line, false, Some(wait), stepped)
@@ -1875,7 +1876,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         &mut self,
         marker: &Marker,
         head: &str,
-    ) -> Result<Option<&'static str>> {
+    ) -> Result<Option<(&'static str, bool)>> {
         if marker.stopped || marker.sha.is_none() || marker.sha.as_deref() == Some(head) {
             return Ok(None);
         }
@@ -1883,13 +1884,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             // A legacy marker without a time has no window to wait out.
             return Ok(timestamp(marker.at.as_deref())
                 .is_some_and(|at| (self.now - at).whole_seconds() <= FIX_RUN_TIMEOUT_SECONDS)
-                .then_some("an unnamed fix run may still be in flight"));
+                .then_some(("an unnamed fix run may still be in flight", false)));
         };
         let repo = self.config.dispatch_repo.clone();
         let error = match self.get(&format!("repos/{repo}/actions/runs/{run}")) {
             Ok(found) => {
                 return Ok((found["status"] != "completed")
-                    .then_some("a recorded fix run is still in flight"));
+                    .then_some(("a recorded fix run is still in flight", run_active(&found))));
             }
             Err(error) if error.is::<crate::github::NotFound>() => error,
             Err(error) => return Err(error),
@@ -1898,9 +1899,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let list = format!("{API_ROOT}repos/{repo}/actions/runs?per_page=1");
         match self.get_url(&list, |_| Value::Null, false) {
             Ok(_) => Ok(None),
-            Err(probe) if probe.is::<crate::github::NotFound>() => Ok(Some(
+            Err(probe) if probe.is::<crate::github::NotFound>() => Ok(Some((
                 "a recorded fix run is hidden from this token and may still be in flight",
-            )),
+                false,
+            ))),
             Err(probe) => Err(probe.context(format!(
                 "telling a deleted fix run from a hidden one after: {error:#}"
             ))),

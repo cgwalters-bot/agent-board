@@ -43,6 +43,7 @@ pub mod stop;
 pub mod store;
 pub mod supervise;
 pub mod upstream;
+pub mod why;
 pub use github::{github_item_url, is_github_login, parse_github_item, validate_github_project};
 
 /// The attribution every bot-posted text ends with, the poll's and the

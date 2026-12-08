@@ -538,6 +538,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 ran,
                 moved_at: moved_at(pull),
                 waiting: WaitReason::Followed { since: None },
+                blocked_by: None,
             }),
         ))
     }

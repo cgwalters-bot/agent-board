@@ -39,6 +39,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if review_only {
             self.review_turn_candidate(repo, number, &pull)?;
         }
+        let terminal = matches!(pull["state"].as_str(), Some("CLOSED" | "MERGED"));
+        if terminal {
+            self.terminal.insert((repo.to_ascii_lowercase(), number));
+        }
         if pull["state"] == "OPEN"
             && let Some(why) = self.stack_hold(&pull)
         {
@@ -47,11 +51,19 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if self.config.policy.pull.is_some()
             && (is_held(&pull) || labelled(&pull) || review_hold(self.config, &pull).is_some())
         {
+            let reason = "explicit selection does not release a hold";
+            let (_, _, _, stepped) = self.person_skip(
+                repo,
+                number,
+                merge_only || pull["state"] != "OPEN",
+                &pull,
+                reason,
+            );
             return Ok((
-                format!("{repo}#{number} skip: explicit selection does not release a hold"),
+                format!("{repo}#{number} skip: {reason}"),
                 false,
                 None,
-                None,
+                stepped,
             ));
         }
         if nodes(&pull, "/labels/nodes")
@@ -120,6 +132,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // included, is skipped. This narrows the window to the reads between
         // here and the write; it does not close it.
         if pull["state"] != "OPEN" {
+            if !terminal && matches!(pull["state"].as_str(), Some("CLOSED" | "MERGED")) {
+                self.terminal.insert((repo.to_ascii_lowercase(), number));
+            }
             if observe_overlap {
                 self.observe_overlap(repo, number, overlap_recovery::Observation::Unread);
             }
@@ -129,6 +144,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 None,
                 None,
             ));
+        }
+        if terminal {
+            // The fresh read of a stopped pull can supersede the first read.
+            self.terminal.remove(&(repo.to_ascii_lowercase(), number));
         }
         if let Some(why) = self.stack_hold(&pull) {
             return Ok(self.person_skip(repo, number, merge_only, &pull, &why));
@@ -158,7 +177,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             {
                 return Err(PrioritySkip("fix rounds exhausted").into());
             }
-            if let Some(why) = self.prior_fix_running(&marker, head)? {
+            if let Some((why, _)) = self.prior_fix_running(&marker, head)? {
                 return Err(PrioritySkip(why).into());
             }
         }
@@ -316,9 +335,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             let untimed = judge_checks(&pull, base_required, !*queued, None, &runner_timeouts);
             if checks.failed.len() > untimed.failed.len()
-                && let Some(why) = self.prior_fix_running(&marker, head)?
+                && let Some((why, active)) = self.prior_fix_running(&marker, head)?
             {
-                let decision = step("wait", why).followed(None);
+                let decision = step("wait", why).follow_run(active, None);
                 if self.config.policy.maintainer_report.is_some() {
                     self.report_pulls.insert(
                         (repo.to_owned(), number),
@@ -338,6 +357,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         ran: false,
                         moved_at: moved_at(&pull),
                         waiting: decision.waiting,
+                        blocked_by: None,
                     }),
                 ));
             }
@@ -565,8 +585,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         );
                     }
                     Some(run) if run["status"] != "completed" => {
-                        decision =
-                            step("wait", "draft round pending on the previous head").followed(None);
+                        decision = step("wait", "draft round pending on the previous head")
+                            .follow_run(run_active(&run), None);
                     }
                     Some(run) if run["conclusion"] != "success" => {
                         decision = draft_handoff(UNSUCCESSFUL_DRAFT_ROUND);
@@ -850,7 +870,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             None
         };
         let pressure_blocker = pressure_blocker.map(|(older, reason)| {
-            decision = step("wait", reason);
+            decision = Decision {
+                blocked_by: Some(older),
+                ..step("wait", reason)
+            };
             older
         });
         // A fix can push its new head before it finishes, and a verdict on
@@ -873,10 +896,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             // A stack stop, for example, can replace the decision to wait
             // even on the current head. It must not erase a live receipt.
-            decision = step("wait", running_fix_reason(&marker, head))
-                .followed(timestamp(marker.at.as_deref()).max(run_wait_since(run)));
-        } else if check_prior_fix && let Some(why) = self.prior_fix_running(&marker, head)? {
-            decision = step("wait", why).followed(None);
+            decision = step("wait", running_fix_reason(&marker, head)).follow_run(
+                run_active(run),
+                timestamp(marker.at.as_deref()).max(run_wait_since(run)),
+            );
+        } else if check_prior_fix
+            && let Some((why, active)) = self.prior_fix_running(&marker, head)?
+        {
+            decision = step("wait", why).follow_run(active, None);
         }
         // Repairs and their triage share the fix scope checks here. The caller
         // independently checks each dispatched kind against its own bounds.
@@ -1609,6 +1636,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             ran,
             moved_at: moved_at(&pull),
             waiting: decision.waiting,
+            blocked_by: decision.blocked_by.map(|older| format!("{repo}#{older}")),
         });
         if self.config.policy.maintainer_report.is_some() {
             self.report_pulls.insert(

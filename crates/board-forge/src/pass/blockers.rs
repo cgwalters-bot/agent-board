@@ -281,6 +281,7 @@ mod tests {
             action,
             reason: reason.into(),
             ran,
+            blocked_by: None,
             moved_at: at("2026-10-20T00:00:00Z"),
             waiting: match reason {
                 "fix round 1 is running for abc" | "auto-merge already on" => {

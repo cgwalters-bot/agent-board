@@ -295,7 +295,7 @@ remain open; this inventory is not an implementation claim for proposed behavior
 | `cost.hourUtc` | The hour (0–23 UTC) from which the pass [publishes](../cost.md#publishing) each of the last seven days' cost reports missing from `epics.repository`'s `data` branch; needs `epics`; section absent (off) |
 | `cost.cache` | A directory keeping each read run summary by run id; absent, none |
 | `state` | Optional disposable poll-cache path; absent means fresh reads |
-| `store` | The [state store](state-store.md#the-state-store)'s SQLite path, distinct from `state` and `livingStatus`, which an applying pass records its dispatch records, triage verdicts, plans, holds and changes watermarks in; GitHub only; absent (off) |
+| `store` | The [state store](state-store.md#the-state-store)'s SQLite path, distinct from `state` and `livingStatus`, which an applying pass records its dispatch records, triage verdicts, plans, holds and changes watermarks in, and its stage 2 steps beside it in `PATH-steps`; GitHub only; absent (off) |
 | `changeSweepHours` | Hours, 1–168, between full [pull request walks](change-walk.md#change-driven-pull-request-walk) and between fresh decisions for unchanged [idle epics](../pass.md#change-driven-epic-replans); needs `store` and `state`; GitHub only; 0 or absent (off) |
 | `publicState` | `true`: persist only the PR walk's position, as a number ([public state](public-state.md#public-state)); needs `state`, does not allow `store`; GitHub only; absent (off) |
 | `pr.reviewWorkflow` | Existing trusted review workflow; absent counts only operator reviews |

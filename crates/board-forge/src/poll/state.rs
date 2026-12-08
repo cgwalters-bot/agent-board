@@ -7,6 +7,14 @@ use super::*;
 /// back as a failing check.
 pub(crate) const FAILED_CHECK: [&str; 2] = ["check ", " failed"];
 
+/// Whether a step's `reason` names a failing check ([`FAILED_CHECK`]).
+pub(crate) fn names_failed_check(reason: &str) -> bool {
+    let [before, after] = FAILED_CHECK;
+    (reason.split([',', ';']))
+        .map(str::trim)
+        .any(|part| part.starts_with(before) && part.ends_with(after))
+}
+
 /// `OWNER/REPO` as it may be put into an API path: anything else could point
 /// a token-bearing request at another endpoint.
 pub fn validate_repository(repo: &str) -> Result<()> {

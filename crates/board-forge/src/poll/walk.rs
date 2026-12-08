@@ -36,6 +36,8 @@ pub(super) struct Pass<'a, R, G> {
     pub(super) stop_lapses: usize,
     /// See [`Outcome::merged`].
     pub(super) merged: usize,
+    /// Confirmed terminal pull requests, excluding merge queue admissions.
+    pub(super) terminal: BTreeSet<(String, u64)>,
     /// Preview merge decisions, including followed non-bot authors.
     pub(super) preview_merges: usize,
     /// Each merge queue read, by repository and base branch: whether all its
@@ -322,6 +324,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             stalled_heads_reported: 0,
             stop_lapses: 0,
             merged: 0,
+            terminal: BTreeSet::new(),
             preview_merges: 0,
             queues: BTreeMap::new(),
             base_checks: BTreeMap::new(),

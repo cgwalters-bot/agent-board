@@ -4079,6 +4079,153 @@ fn pass_apply_refuses_sqlite_companion_aliases_before_touching_store() {
         assert!(!dir.join(cache).exists());
         assert_eq!(std::fs::read(&store_path).unwrap(), saved_store);
     }
+    // The steps database is only displayed, and never written through a
+    // link, so neither its suffix on another file nor a link at its path
+    // stops the pass.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("nowhere", dir.join("pass.db-steps")).unwrap();
+        let output = command()
+            .args([
+                "pass",
+                "--config",
+                "config.json",
+                "--cache",
+                "unrelated-steps",
+            ])
+            .current_dir(&dir)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .assert()
+            .failure()
+            .get_output()
+            .clone();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!error.contains("--cache must"), "{error}");
+        assert!(!error.contains("must not be symlinks"), "{error}");
+        let link = std::fs::symlink_metadata(dir.join("pass.db-steps")).unwrap();
+        assert!(link.is_symlink());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `why` answers from the store alone, read only, following a chain to its
+/// operator-review root; a missing store is an error, never created.
+#[test]
+fn why_groups_blocked_pull_requests_from_the_store() {
+    use board_forge::store::{self, Step, Steps, Waiting};
+
+    let dir = std::env::temp_dir().join(format!("agent-board-why-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pass.db");
+    let step = |reason: &str, operator: Option<&str>, blocked_by: Option<&str>| Step {
+        head: "abc".into(),
+        action: "wait".into(),
+        reason: reason.into(),
+        ran: false,
+        waiting: Waiting::Person,
+        since: None,
+        operator: operator.map(Into::into),
+        blocked_by: blocked_by.map(Into::into),
+    };
+    let cap = |older: &str| {
+        let reason = format!("open-pr-cap: land {older} first; overlapping paths");
+        step(&reason, None, Some(older))
+    };
+    let mut steps = Steps::default();
+    for (item, step) in [
+        (
+            "o/r#3333",
+            step("operator review pending", Some("needs-human"), None),
+        ),
+        ("o/r#3340", cap("o/r#3333")),
+        ("o/r#3350", cap("o/r#3340")),
+        (
+            "o/r#12",
+            step("no approving review of the head yet", None, None),
+        ),
+    ] {
+        steps.steps.insert(item.into(), step);
+    }
+    let written = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    store::record_steps(&path, &steps, written).unwrap();
+    let saved = std::fs::read(store::steps_path(&path)).unwrap();
+    let store = path.to_str().unwrap();
+
+    let output = command()
+        .args(["why", "--store", store])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "steps recorded 2027-01-15T08:00:00Z; {}\n\
+             operator review:\n  o/r#3333 wait: operator review pending\n    behind it: o/r#3340, o/r#3350\n\
+             other:\n  o/r#12 wait: no approving review of the head yet\n",
+            board_forge::why::NOTICE
+        )
+    );
+    let output = command()
+        .args(["why", "--store", store, "--json", "written,groups"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["written"], "2027-01-15T08:00:00Z");
+    assert_eq!(json["groups"][0]["cause"], "operator-review");
+    assert_eq!(json["groups"][0]["root"], "o/r#3333");
+    assert_eq!(
+        json["groups"][0]["behind"],
+        serde_json::json!(["o/r#3340", "o/r#3350"])
+    );
+    assert_eq!(json["groups"][1]["step"]["waiting"], "person");
+    assert_eq!(std::fs::read(store::steps_path(&path)).unwrap(), saved);
+
+    // `--jq` prints strings raw, so a forged row's escapes must not reach it.
+    let forged = dir.join("forged.db");
+    let mut steps = Steps::default();
+    let reason = "x\n\u{1b}[2K\u{9b}2K\u{202e}y";
+    steps
+        .steps
+        .insert("o/r#1\r".into(), step(reason, None, None));
+    store::record_steps(&forged, &steps, written).unwrap();
+    let output = command()
+        .args([
+            "why",
+            "--store",
+            forged.to_str().unwrap(),
+            "--json",
+            "groups",
+        ])
+        .args(["--jq", ".groups[0] | .root, .step.reason"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "o/r#1\nx[2K2Ky\n"
+    );
+
+    let missing = dir.join("missing.db");
+    let output = command()
+        .args(["why", "--store", missing.to_str().unwrap()])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains(&format!(
+            "steps {}: no database; fetch the pass's store artifact or run an applying pass",
+            store::steps_path(&missing).display()
+        )),
+        "{error}"
+    );
+    assert!(!store::steps_path(&missing).exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

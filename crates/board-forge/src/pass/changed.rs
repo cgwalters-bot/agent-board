@@ -1580,6 +1580,7 @@ mod tests {
             ran: false,
             moved_at: None,
             waiting: poll::WaitReason::Person,
+            blocked_by: None,
         };
         type Case<'a> = (
             &'a str,

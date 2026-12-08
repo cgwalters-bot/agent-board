@@ -129,6 +129,32 @@ fn check_output_path(
     others: &[&Path],
     fold_case: bool,
 ) -> Result<()> {
+    check_output_aliases(
+        option,
+        output,
+        config_path,
+        config,
+        bounds,
+        others,
+        fold_case,
+    )?;
+    // Before a file exists, identity cannot rule out an alias with a journal.
+    ensure!(
+        config.store.is_none() || !board_forge::store::has_companion_suffix(output),
+        "{option} must not use a SQLite companion suffix when store is configured"
+    );
+    Ok(())
+}
+
+fn check_output_aliases(
+    option: &str,
+    output: &Path,
+    config_path: &Path,
+    config: &Config,
+    bounds: &[PathBuf],
+    others: &[&Path],
+    fold_case: bool,
+) -> Result<()> {
     #[cfg(unix)]
     fn same_file(left: &Path, right: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
@@ -199,12 +225,33 @@ fn check_output_path(
             path.display()
         );
     }
-    // Before either spelling exists, file identity cannot reveal an alias
-    // through case folding or another mount of the store's directory.
-    ensure!(
-        store.is_none() || !board_forge::store::has_companion_suffix(&output),
-        "{option} must not use a SQLite companion suffix when store is configured"
-    );
+    Ok(())
+}
+
+/// The sidecar is optional. Existing pass inputs and outputs keep their paths,
+/// including when the sidecar or one of its SQLite companions would alias them.
+fn check_steps_path(
+    store: &Path,
+    config_path: &Path,
+    config: &Config,
+    bounds: &[PathBuf],
+    others: &[&Path],
+) -> Result<()> {
+    let steps = board_forge::store::steps_path(store);
+    for output in board_forge::store::companion_paths(&steps)
+        .iter()
+        .chain([&steps])
+    {
+        check_output_aliases(
+            "steps database",
+            output,
+            config_path,
+            config,
+            bounds,
+            others,
+            true,
+        )?;
+    }
     Ok(())
 }
 
@@ -757,6 +804,30 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                                 );
                             }
                         }
+                        if args.apply
+                            && stored
+                            && let Some(store) = &config.store
+                            && let Some(steps) = &report.records.borrow().steps
+                        {
+                            let others: Vec<_> =
+                                [args.cache.as_deref(), args.passes_out.as_deref()]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect();
+                            match check_steps_path(
+                                Path::new(store),
+                                path,
+                                &config,
+                                &bounds,
+                                &others,
+                            ) {
+                                Ok(()) => save_steps(store, steps, now),
+                                Err(error) => eprintln!(
+                                    "warning: stage 2 steps not recorded: {}",
+                                    board_forge::why::clean(&format!("{error:#}"))
+                                ),
+                            }
+                        }
                         Ok(report)
                     });
                     // Last, once every file the pass writes exists: an alias
@@ -875,8 +946,8 @@ fn load_changes(path: &str) -> Option<board_forge::changes::diff::State> {
     }
 }
 
-/// Record the pass's dispatch records, triage verdicts, plans, holds and
-/// changes watermarks in the store.
+/// Record the pass's dispatch records, triage verdicts, plans, holds,
+/// and changes watermarks in the store.
 /// No decision reads it yet, so a store that cannot be saved only warns:
 /// the pass's own writes are done, and the next pass rebuilds it.
 /// Whether the store was saved.
@@ -901,6 +972,31 @@ fn save_store(path: &str, report: &Report, now: time::OffsetDateTime) -> bool {
             eprintln!("warning: store {path} not saved: {error:#}");
             false
         }
+    }
+}
+
+/// Record stage 2's steps beside the store; display only, so a failure
+/// only warns.
+fn save_steps(path: &str, steps: &board_forge::store::Steps, now: time::OffsetDateTime) {
+    let store = std::path::Path::new(path);
+    let file = board_forge::store::steps_path(store);
+    let file = file.display();
+    // SQLite's diagnostics can quote the cached database's own text.
+    use board_forge::why::clean;
+    match board_forge::store::record_steps(store, steps, now) {
+        Ok(saved) => {
+            if let Some(why) = &saved.rebuilt {
+                eprintln!("store: rebuilt {file} ({})", clean(why));
+            }
+            if saved.full {
+                eprintln!("warning: {file} is at its size bound; stage 2's steps not recorded");
+            }
+            eprintln!("store: {} step(s)", saved.steps);
+        }
+        Err(error) => eprintln!(
+            "warning: {file} not saved: {}",
+            clean(&format!("{error:#}"))
+        ),
     }
 }
 
@@ -1133,6 +1229,7 @@ mod next_tests {
             )
         };
         passes_out("passes.json").unwrap();
+        passes_out("other.db-steps").unwrap();
         for path in ["pass.db-journal", "pass.db-wal", "pass.db-shm"] {
             let error = check_cache_path(Path::new(path), config_path, &config, &[]).unwrap_err();
             assert_eq!(
@@ -1302,5 +1399,29 @@ mod next_tests {
         ] {
             assert!(decode(&extra).is_err(), "{extra:?}");
         }
+    }
+
+    #[test]
+    fn optional_step_recording_yields_to_pass_outputs() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-board-step-collision-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        let store = dir.join("pass.db");
+        let cache = board_forge::store::steps_path(&store);
+        let mut config =
+            Config::parse_sources(include_str!("../../../fixtures/pass/config.json")).unwrap();
+        config.state = Some(dir.join("state.json").to_str().unwrap().into());
+        config.store = Some(store.to_str().unwrap().into());
+        check_steps_path(&store, &config_path, &config, &[], &[]).unwrap();
+        check_cache_path(&cache, &config_path, &config, &[]).unwrap();
+        for path in [
+            cache,
+            dir.join("PASS.DB-STEPS"),
+            dir.join("pass.db-steps-journal"),
+        ] {
+            assert!(check_steps_path(&store, &config_path, &config, &[], &[&path]).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

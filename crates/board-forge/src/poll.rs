@@ -398,7 +398,7 @@ const OWNER_BRANCHES_MAX: usize = 4096;
 // branch's rules, not an auto-merge fallback; GitHub owns revalidation after
 // admission. Auto-merge remains excluded because it can admit a later push.
 pub(crate) const MERGE: &str = "mutation($id: ID!, $head: GitObjectID!) { mergePullRequest(input: {pullRequestId: $id, mergeMethod: REBASE, expectedHeadOid: $head}) { clientMutationId } }";
-const ENQUEUE: &str = "mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) { clientMutationId } }";
+pub(crate) const ENQUEUE: &str = "mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) { clientMutationId } }";
 // A head behind a base that requires it up to date, which GitHub refuses to
 // merge (#273), is rebased onto the base instead; the new head is reviewed
 // again before it merges.
