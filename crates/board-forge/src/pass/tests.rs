@@ -4822,6 +4822,8 @@ fn change_sweep_walk(midstream: bool, action_first: bool, quiet_waits: bool, lim
         .unwrap()
     };
     let mut state = State::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("changes.db");
     let mut visited = BTreeSet::new();
     let mut passes = 0;
     let mut cut_within_fork = false;
@@ -4865,7 +4867,8 @@ fn change_sweep_walk(midstream: bool, action_first: bool, quiet_waits: bool, lim
             }
         }
         state = State::from_json(&report.state.unwrap().to_json()).unwrap();
-        state.changes = report.records.borrow().changes.clone();
+        crate::store::save(&store, &report.records.borrow(), clock).unwrap();
+        state.changes = crate::store::changes(&store).unwrap();
         if let Some(cursor) = &state.share_cursor {
             let (repo, number) = cursor.rsplit_once('#').unwrap_or((cursor, ""));
             cut_within_fork |= midstream && !number.is_empty() && number != "1";
@@ -4917,7 +4920,16 @@ fn change_sweep_walk(midstream: bool, action_first: bool, quiet_waits: bool, lim
         narrowed.lines
     );
     let mut state = State::from_json(&narrowed.state.unwrap().to_json()).unwrap();
-    state.changes = narrowed.records.borrow().changes.clone();
+    // A plausible cache watermark cannot postpone the next trusted sweep.
+    let mut forged = crate::store::Records {
+        changes: narrowed.records.borrow().changes.clone(),
+        ..Default::default()
+    };
+    for mark in forged.changes.as_mut().unwrap().repositories.values_mut() {
+        mark.since = Some(due.format(&Rfc3339).unwrap());
+    }
+    crate::store::save(&store, &forged, due).unwrap();
+    state.changes = crate::store::changes(&store).unwrap();
     let full = run(state, due, limit);
     assert_eq!(full.failures, 0, "{:#?}", full.lines);
     assert!(
