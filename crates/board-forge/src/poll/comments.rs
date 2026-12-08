@@ -4863,6 +4863,7 @@ pub(super) mod tests {
                 stalled_heads_reported: 0,
                 stop_lapses: 0,
                 merged: 0,
+                terminal: BTreeSet::new(),
                 preview_merges: 0,
                 queues: BTreeMap::new(),
                 base_checks: BTreeMap::new(),

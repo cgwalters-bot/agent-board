@@ -79,6 +79,7 @@ fn step(number: u64, reason: &str) -> poll::Stepped {
         ran: false,
         moved_at: None,
         waiting: poll::WaitReason::Person,
+        blocked_by: None,
     }
 }
 

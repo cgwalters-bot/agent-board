@@ -640,7 +640,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             repository: repo.into(),
             number,
             head: assessment.assessed_head.clone(),
-            kind: "promote",
+            kind: PROMOTE_KIND,
             reason: "drafts to inspect and promote".into(),
             review_bucket: Some(assessment),
             approval: None,

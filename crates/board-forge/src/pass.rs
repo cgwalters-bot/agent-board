@@ -7169,7 +7169,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 true,
             );
             return match result {
-                Ok(outcome) => self.finish_follow(outcome),
+                Ok(outcome) => self.finish_follow(outcome, None),
                 Err(error) => {
                     self.report.error("--pull", &error);
                     0
@@ -7292,6 +7292,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         // without `state` none is kept: the clock takes turns instead.
         let kept = config.state.is_some();
         let mut cursor = (config.authored.filter(|_| kept)).and(state.authored_cursor.clone());
+        let mut discovered = None;
         if let Some(per_pass) = config.authored {
             // This pass's, not the last's: a pass without `state` has no last.
             let named = self.authored_named().unwrap_or_default();
@@ -7319,6 +7320,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 }
             };
             let found = read.len();
+            discovered = Some(
+                self.follows
+                    .iter()
+                    .chain(&config.deferred_midstreams)
+                    .chain(&read)
+                    .map(|repo| repo.to_ascii_lowercase())
+                    .collect(),
+            );
             let new: Vec<String> = (read.into_iter())
                 .filter(|repo| {
                     !never(repo) && !self.follows.iter().any(|r| r.eq_ignore_ascii_case(repo))
@@ -7366,6 +7375,12 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
         if self.follows.is_empty() && !config.notifications {
             self.line("follow: no repositories".into());
+            if discovered.is_some() {
+                self.report.records.borrow_mut().steps = Some(crate::store::Steps {
+                    discovered,
+                    ..Default::default()
+                });
+            }
             if self.epic_observations() && state.changes_sweep.is_some() {
                 self.report.state = Some(state);
             }
@@ -7409,7 +7424,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 outcome.state.authored_cursor = cursor;
                 self.changes_walked(&mut outcome);
                 self.overlap = outcome.overlap.take().map(|pending| (poll, pending));
-                self.finish_follow(outcome)
+                self.finish_follow(outcome, discovered)
             }
             Err(error) if budget_spent(&error) => {
                 self.report.state = Some(deferred_state.clone());
@@ -7445,13 +7460,25 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 outcome.state.share_cursor = Some(cursor.clone());
             }
             outcome.hold_deferred_reviews();
-            self.finish_follow(outcome)
+            self.finish_follow(outcome, None)
         } else {
             starts
         }
     }
 
-    fn finish_follow(&mut self, outcome: poll::Outcome) -> usize {
+    fn finish_follow(
+        &mut self,
+        outcome: poll::Outcome,
+        discovered: Option<BTreeSet<String>>,
+    ) -> usize {
+        // A `--pull` walk decides one pull request: none is walked in full.
+        let walked: &[String] = match self.config.pull {
+            Some(_) => &[],
+            None => &self.follows,
+        };
+        let mut steps = crate::store::Steps::of(walked, &outcome);
+        steps.discovered = discovered;
+        self.report.records.borrow_mut().steps = Some(steps);
         self.report.open_pr_counts.borrow_mut().extend(
             outcome
                 .open_pr_counts

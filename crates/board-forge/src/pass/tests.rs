@@ -27445,6 +27445,127 @@ pub(super) fn followed(
     }
 }
 
+#[test]
+fn why_tracks_selected_holds_and_terminal_merges_but_keeps_enqueued_pulls() {
+    const REPO: &str = AUTHORED_REPO;
+    const OTHER: &str = AUTHORED_NEXT;
+    for enqueue in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pass.db");
+        let mut cfg = config(json!({"wip": 0, "follow": [REPO, OTHER],
+            "pr": {"fixPools": ["claude"]}}));
+        cfg.epics = None;
+        let run = |cfg: &Config, fields, enqueue| {
+            let mut forge = Forge::new(None, false);
+            followed(&mut forge.replay, (REPO, 9), fields, json!([]));
+            followed(
+                &mut forge.replay,
+                (OTHER, 10),
+                json!({"mergeable": "CONFLICTING"}),
+                json!([{"id": 1, "user": {"login": "cgwalters-bot"},
+                    "body": "<!-- tracker-poll: {\"rounds\":1,\"sha\":\"abc\",\"run\":7} -->"}]),
+            );
+            for (url, body) in [
+                ("user".to_owned(), json!({"login": "cgwalters-bot"})),
+                (format!("repos/{REPO}"), json!({"allow_rebase_merge": true})),
+                (
+                    format!("repos/{}/actions/runs/7", cfg.dispatch_repo),
+                    json!({"status": "in_progress"}),
+                ),
+            ] {
+                forge
+                    .replay
+                    .requests
+                    .push(json!({"request": {"get": format!("{API_ROOT}{url}")},
+                    "answer": {"status": 200, "body": body}}));
+            }
+            if enqueue {
+                let rules = format!("{API_ROOT}repos/{REPO}/rules/branches/main");
+                let entry = forge
+                    .replay
+                    .requests
+                    .iter_mut()
+                    .find(|e| e["request"]["get"] == rules)
+                    .unwrap();
+                entry["answer"]["body"] = json!([{"type": "merge_queue"}]);
+                forge.replay.requests.push(json!({
+                    "request": graphql_key(poll::ENQUEUE, &json!({"id": "PR_9", "head": "abc"})),
+                    "answer": {"data": {"enqueuePullRequest": {"clientMutationId": null}}},
+                }));
+            }
+            let now = forge.replay.now;
+            let report = block(super::run(
+                &forge,
+                &forge,
+                cfg,
+                State::default(),
+                (Mode::Actions(&own()), Limits::default()),
+                now,
+            ))
+            .unwrap();
+            assert_eq!(report.failures, 0, "{:#?}", report.lines);
+            crate::store::record_steps(&path, report.records.borrow().steps.as_ref().unwrap(), now)
+                .unwrap();
+            crate::why::read(&path).unwrap()
+        };
+        let reviews = json!({"nodes": [{"state": "APPROVED",
+            "author": {"__typename": "User", "login": "cgwalters"}, "commit": {"oid": "abc"},
+            "submittedAt": "2026-10-23T00:00:00Z", "body": "Approved"}],
+            "pageInfo": {"hasPreviousPage": false}});
+        let first = run(
+            &cfg,
+            json!({"mergeable": "UNKNOWN", "reviews": reviews}),
+            false,
+        );
+        assert!(
+            first
+                .groups
+                .iter()
+                .any(|group| group.root == format!("{OTHER}#10")
+                    && group.cause == crate::why::Cause::RunInFlight),
+            "{:?}",
+            first.groups
+        );
+        let key = format!("{REPO}#9");
+        let find = |why: &crate::why::Why| why.groups.iter().position(|group| group.root == key);
+        let group = &first.groups[find(&first).unwrap()];
+        assert_eq!(group.cause, crate::why::Cause::Other);
+        assert!(
+            group
+                .step
+                .as_ref()
+                .unwrap()
+                .reason
+                .contains("not known yet")
+        );
+        cfg.pull = Some(poll::PullSelector {
+            repository: REPO.into(),
+            number: 9,
+        });
+        let held = run(
+            &cfg,
+            json!({"labels": {"nodes": [{"name": "hold"}], "pageInfo": {"hasNextPage": false}}}),
+            false,
+        );
+        assert_eq!(held.groups.len(), 2);
+        assert_eq!(
+            held.groups[find(&held).unwrap()]
+                .step
+                .as_ref()
+                .unwrap()
+                .reason,
+            "explicit selection does not release a hold"
+        );
+        let last = run(&cfg, json!({"reviews": reviews}), enqueue);
+        assert_eq!(find(&last).is_some(), enqueue, "{:?}", last.groups);
+        assert_eq!(last.groups.len(), 1 + usize::from(enqueue));
+        if enqueue {
+            let step = last.groups[find(&last).unwrap()].step.as_ref().unwrap();
+            assert_eq!((step.action.as_str(), step.ran), ("merge", true));
+        }
+    }
+}
+
 /// The search for the bot's open pull requests (`authored`): its pages, each
 /// URL with the link to the next and the pull requests found, by repository
 /// and number.
@@ -27640,6 +27761,47 @@ fn authored_forge() -> Forge {
 
 const AUTHORED_REPO: &str = "cgwalters-forge/agentic-job";
 const AUTHORED_NEXT: &str = "cgwalters-forge/zzz";
+
+#[test]
+fn why_prunes_missing_authored_repositories_only_after_complete_discovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pass.db");
+    let mut cfg = config(json!({"wip": 0, "authored": 1, "pr": {"fixPools": ["claude"]}}));
+    cfg.epics = None;
+    for (pulls, incomplete, expected) in [
+        (&[(AUTHORED_REPO, 9)][..], false, 1),
+        (&[][..], true, 1),
+        (&[][..], false, 0),
+    ] {
+        let mut forge = authored_forge();
+        for (url, link, mut body) in authored_search(&[pulls]) {
+            forge.replay.requests.retain(|e| e["request"]["get"] != url);
+            body["incomplete_results"] = json!(incomplete);
+            forge.replay.requests.push(json!({"request": {"get": url},
+                "answer": {"status": 200, "link": link, "body": body}}));
+        }
+        let now = forge.replay.now;
+        let report = block(run(
+            &forge,
+            &forge,
+            &cfg,
+            State::default(),
+            (Mode::Actions(&own()), Limits::default()),
+            now,
+        ))
+        .unwrap();
+        assert_eq!(
+            report.failures,
+            usize::from(incomplete),
+            "{:#?}",
+            report.lines
+        );
+        if let Some(steps) = &report.records.borrow().steps {
+            crate::store::record_steps(&path, steps, now).unwrap();
+        }
+        assert_eq!(crate::why::read(&path).unwrap().groups.len(), expected);
+    }
+}
 
 /// `forge` with its open epics those of the recording, tracker#596's body
 /// replaced with `body`: three live epics, one of whose sub-issues
@@ -33587,6 +33749,11 @@ fn single_pull_keeps_authored_review_census() {
             if active || !applying {
                 assert!(forge.writes.borrow().is_empty());
             }
+            // One pull request walked: the store drops no other's step.
+            let records = report.records.borrow();
+            let steps = records.steps.as_ref().expect("stage 2 steps");
+            assert!(steps.walked.is_empty(), "{:?}", steps.walked);
+            drop(records);
             assert!(
                 !report
                     .lines

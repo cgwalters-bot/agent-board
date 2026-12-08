@@ -136,6 +136,7 @@ mod tests {
             ran: false,
             moved_at: None,
             waiting,
+            blocked_by: None,
         };
         let steps = vec![
             step(1, "fix", poll::WaitReason::Person),

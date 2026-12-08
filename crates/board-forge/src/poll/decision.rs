@@ -28,6 +28,9 @@ pub struct Decision {
     pub fix_limit: bool,
     /// Exhaustion of a review fix, not of a rebase, continuation or queue retry.
     pub(super) fix_exhausted: bool,
+    /// The older pull request of the same repository an `open-pr-cap` wait
+    /// waits to land ([`Pass::pressure_ahead`]).
+    pub blocked_by: Option<u64>,
 }
 
 /// Wait semantics decided by the poll, independent of diagnostic wording.
@@ -36,6 +39,10 @@ pub enum WaitReason {
     Person,
     Unreviewed,
     Followed {
+        since: Option<OffsetDateTime>,
+    },
+    /// A run observed in an active Actions status.
+    Run {
         since: Option<OffsetDateTime>,
     },
     /// A known, overlapping entry in this repository's merge queue.
@@ -74,6 +81,22 @@ impl Decision {
         self.waiting = WaitReason::Followed { since };
         self
     }
+
+    pub(super) fn follow_run(mut self, active: bool, since: Option<OffsetDateTime>) -> Self {
+        self.waiting = if active {
+            WaitReason::Run { since }
+        } else {
+            WaitReason::Followed { since }
+        };
+        self
+    }
+}
+
+pub(super) fn run_active(run: &Value) -> bool {
+    matches!(
+        run["status"].as_str(),
+        Some("queued" | "in_progress" | "waiting" | "pending" | "requested")
+    )
 }
 
 pub(super) fn unreviewed(reason: impl Into<String>) -> Decision {
@@ -110,6 +133,7 @@ pub(super) fn step(action: &'static str, reason: impl Into<String>) -> Decision 
         counted: false,
         fix_limit: false,
         fix_exhausted: false,
+        blocked_by: None,
     }
 }
 
@@ -222,7 +246,7 @@ pub(super) fn supervisor_text(cause: crate::stop::Cause, reason: &str) -> String
 
 /// Unicode bidirectional formatting characters, which `char::is_control`
 /// misses: in a run's excerpt they could visually reorder the bot's text.
-pub(super) fn is_bidi_control(c: char) -> bool {
+pub(crate) fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -384,7 +408,8 @@ pub(super) fn started(
         )
         .empty_round(config, marker);
     }
-    step("wait", running_fix_reason(marker, head)).followed(since)
+    step("wait", running_fix_reason(marker, head))
+        .follow_run(fix_run.is_some_and(run_active), since)
 }
 
 pub(super) fn running_fix_reason(marker: &Marker, head: &str) -> String {
@@ -627,6 +652,7 @@ pub(super) fn decide_followup(
                     counted: false,
                     fix_limit: false,
                     fix_exhausted: false,
+                    blocked_by: None,
                 };
                 let refits = !config.policy.agent_recovery
                     && config.policy.unstall
@@ -671,6 +697,7 @@ pub(super) fn decide_followup(
                     counted: false,
                     fix_limit: false,
                     fix_exhausted: false,
+                    blocked_by: None,
                 };
             }
         }
@@ -749,6 +776,7 @@ pub(super) fn decide_followup(
                 counted: false,
                 fix_limit: false,
                 fix_exhausted: false,
+                blocked_by: None,
             };
         }
         // The diagnostic round is one more, counted in `rounds` as the next
@@ -771,6 +799,7 @@ pub(super) fn decide_followup(
                 counted: false,
                 fix_limit: false,
                 fix_exhausted: false,
+                blocked_by: None,
             };
         }
         if marker.rounds >= rounds || marker.diagnosed {
@@ -810,6 +839,7 @@ pub(super) fn decide_followup(
             counted: false,
             fix_limit: false,
             fix_exhausted: false,
+            blocked_by: None,
         };
     }
     let unwritten = undescribed(pull);
@@ -1274,6 +1304,8 @@ pub struct Outcome {
     /// The step this pass decided for each followed pull request of the
     /// bot it decided one for.
     pub steps: Vec<Stepped>,
+    /// Confirmed terminal pull requests, keyed by lower-case repository and number.
+    pub(crate) terminal: BTreeSet<(String, u64)>,
     /// The pull requests, repository lower case, whose stop lapse
     /// `--max-writes` or `stopLapses` held back: a held step, though their
     /// own step waits on the operator ([`Pass::stop_lapse`]).
@@ -1366,6 +1398,9 @@ impl Outcome {
     }
 }
 
+/// The [`Wait::kind`] of a midstream draft waiting for promotion.
+pub const PROMOTE_KIND: &str = "promote";
+
 /// A followed pull request that waits on the operator, at the head the
 /// pass read: `approve` (its approval of the head, under
 /// [`OPERATOR_APPROVAL_LABEL`]), `withheld` (the review job withheld its
@@ -1407,6 +1442,8 @@ pub struct Stepped {
     pub moved_at: Option<OffsetDateTime>,
     /// The decision's typed wait semantics, including its start clock.
     pub waiting: WaitReason,
+    /// [`Decision::blocked_by`] as an `OWNER/REPO#N` key.
+    pub blocked_by: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1462,7 +1499,9 @@ impl Stepped {
             "needs-human" => Progress::Person,
             "blocked" => Progress::Waiting,
             "skip" | "wait" => match self.waiting {
-                WaitReason::Followed { .. } | WaitReason::Queue { .. } => Progress::Waiting,
+                WaitReason::Followed { .. } | WaitReason::Run { .. } | WaitReason::Queue { .. } => {
+                    Progress::Waiting
+                }
                 WaitReason::Unreviewed => Progress::Unreviewed,
                 WaitReason::Person => Progress::Person,
             },
@@ -1474,7 +1513,7 @@ impl Stepped {
     /// A new round/claim on an old head is not already a stale wait.
     pub fn waiting_since(&self) -> Option<OffsetDateTime> {
         match self.waiting {
-            WaitReason::Followed { since } => self.moved_at.max(since),
+            WaitReason::Followed { since } | WaitReason::Run { since } => self.moved_at.max(since),
             _ => self.moved_at,
         }
     }
@@ -1541,7 +1580,7 @@ pub(super) fn operator_wait(
         {
             Some("approve")
         }
-        "wait" if decision.reason == PROMOTE_WAIT => Some("promote"),
+        "wait" if decision.reason == PROMOTE_WAIT => Some(PROMOTE_KIND),
         "wait" if decision.reason == UNTESTED_WAIT => Some("untested"),
         "wait" if decision.reason.starts_with(recurring_blockers::WAIT_PREFIX) => {
             Some("needs-human")

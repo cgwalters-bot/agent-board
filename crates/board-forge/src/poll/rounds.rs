@@ -462,6 +462,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         json!({"id": id, "head": head}),
                     )?;
                     self.merged += 1;
+                    self.terminal.insert((repo.to_ascii_lowercase(), number));
                     Ok(Some("merged".into()))
                 }
             }
@@ -787,6 +788,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         let elapsed = age(receipt["checks_at"].as_str());
         let mut waiting = false;
+        let mut active = false;
         let mut unstarted = false;
         let mut failed = false;
         let mut stale = false;
@@ -810,6 +812,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 waiting = true;
             } else if data["status"] != "completed" {
                 waiting = true;
+                active |= run_active(&data);
             } else if data["conclusion"] != "success" {
                 failed = true;
             }
@@ -825,7 +828,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             RERUN_WINDOW_SECONDS
         };
         Ok(Some(if elapsed.is_some_and(|age| age < limit) {
-            step("wait", RERUN_UNFINISHED).followed(timestamp(receipt["checks_at"].as_str()))
+            step("wait", RERUN_UNFINISHED)
+                .follow_run(active, timestamp(receipt["checks_at"].as_str()))
         } else {
             step(
                 "needs-human",

@@ -960,10 +960,13 @@ fn check_retry_recovery_is_bounded_without_repeating_posts() {
             .find(|step| step.number == 470)
             .unwrap();
         if expected == " wait:" {
+            let since = timestamp(at);
             assert_eq!(
                 step.waiting,
-                WaitReason::Followed {
-                    since: timestamp(at)
+                if status == "in_progress" {
+                    WaitReason::Run { since }
+                } else {
+                    WaitReason::Followed { since }
                 }
             );
             assert_eq!(step.progress(), Progress::Waiting);
@@ -2282,25 +2285,23 @@ fn the_pass_starts_a_review_of_a_head_with_no_run() {
             .iter()
             .find(|step| step.number == 470)
             .unwrap();
-        let since = if line == wait(REVIEW_RESERVED) || line == wait(REVIEW_CLAIMED) {
-            Some(recent)
+        let waiting = if line == wait(REVIEW_RESERVED) || line == wait(REVIEW_CLAIMED) {
+            Some(WaitReason::Followed {
+                since: timestamp(Some(recent)),
+            })
         } else if line
             == wait(&format!(
                 "the review job's run https://github.com/{REPO}/actions/runs/77 reviews the head"
             ))
         {
-            Some("2026-10-12T01:00:00Z")
+            Some(WaitReason::Run {
+                since: timestamp(Some("2026-10-12T01:00:00Z")),
+            })
         } else {
             None
         };
-        if let Some(since) = since {
-            assert_eq!(
-                step.waiting,
-                WaitReason::Followed {
-                    since: timestamp(Some(since))
-                },
-                "{name}"
-            );
+        if let Some(waiting) = waiting {
+            assert_eq!(step.waiting, waiting, "{name}");
             assert_eq!(step.progress(), Progress::Waiting, "{name}");
         } else if step.action == "wait" {
             assert_eq!(step.progress(), Progress::Unreviewed, "{name}");

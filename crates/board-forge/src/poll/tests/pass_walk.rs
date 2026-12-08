@@ -1346,7 +1346,7 @@ fn round_wait_clocks_and_outage_refund() {
             now(),
         );
         assert_eq!(decision.action, "wait");
-        assert_eq!(decision.waiting, WaitReason::Followed { since: expected });
+        assert_eq!(decision.waiting, WaitReason::Run { since: expected });
     }
     let marker = Marker {
         run: Some(7),
@@ -1374,6 +1374,7 @@ fn round_wait_clocks_and_outage_refund() {
             ran: true,
             moved_at: None,
             waiting,
+            blocked_by: None,
         };
         assert_eq!(
             step.progress(),
@@ -1435,6 +1436,7 @@ fn wait_progress_table() {
         ran,
         moved_at: None,
         waiting,
+        blocked_by: None,
     };
     for (waiting, progress) in [
         (WaitReason::Followed { since: None }, Waiting),
@@ -2130,7 +2132,10 @@ fn prior_fix_running_table() {
         let mut pass = Pass::new(&fake, &fake, &cfg, now());
         match (pass.prior_fix_running(&marker, HEAD), expected) {
             (Ok(None), Ok(None)) => {}
-            (Ok(Some(why)), Ok(Some(want))) => assert!(why.contains(want), "{case}: {why}"),
+            (Ok(Some((why, active))), Ok(Some(want))) => {
+                assert!(why.contains(want), "{case}: {why}");
+                assert_eq!(active, marker.run == Some(1), "{case}");
+            }
             (Err(error), Err(want)) => {
                 assert!(format!("{error:#}").contains(want), "{case}: {error:#}")
             }

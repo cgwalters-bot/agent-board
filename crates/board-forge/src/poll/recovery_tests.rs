@@ -370,6 +370,10 @@ fn open_pr_cap_keeps_landing_work_and_serializes_oldest_paths() {
                  let held = !exempt && shared && action != "merge" && cap.is_some_and(|cap| cap <= 2);
                 assert_eq!(out.steps[1].action, if held { "wait" } else { action }, "{cap:?}/{shared}/{action}: {:?}", out.lines);
                 if held { assert!(out.steps[1].reason.contains("open-pr-cap: land")); }
+                // The chain is carried as data, not parsed from the reason.
+                let blocked_by = held.then(|| format!("{REPO}#470"));
+                assert_eq!(out.steps[1].blocked_by, blocked_by, "{cap:?}/{shared}/{action}");
+                assert_eq!(out.steps[0].blocked_by, None);
             }
         }
     }

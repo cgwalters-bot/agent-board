@@ -272,14 +272,9 @@ fn held_pull(reason: &str) -> Option<&str> {
 
 /// Whether stage 2's step on `pull` says a check of it failed.
 fn failing(steps: &[poll::Stepped], pull: &str) -> bool {
-    let [before, after] = poll::FAILED_CHECK;
     let step = (steps.iter())
         .find(|s| format!("{}#{}", s.repository, s.number).eq_ignore_ascii_case(pull));
-    step.is_some_and(|s| {
-        (s.reason.split([',', ';']))
-            .map(str::trim)
-            .any(|part| part.starts_with(before) && part.ends_with(after))
-    })
+    step.is_some_and(|s| poll::names_failed_check(&s.reason))
 }
 
 /// What blocks the open item `key`, or none where a run is on it: its own

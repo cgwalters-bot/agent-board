@@ -1085,6 +1085,7 @@ mod tests {
             action,
             reason: reason.into(),
             ran,
+            blocked_by: None,
             moved_at: OffsetDateTime::parse("2026-10-28T08:00:00Z", &Rfc3339).ok(),
             waiting: if action == "wait" {
                 poll::WaitReason::Followed { since: None }

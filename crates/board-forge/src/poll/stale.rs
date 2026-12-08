@@ -222,6 +222,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             json!({"state": "closed"}),
             0,
         )?;
+        self.terminal.insert((repo.to_ascii_lowercase(), number));
         Ok("closed".into())
     }
 }

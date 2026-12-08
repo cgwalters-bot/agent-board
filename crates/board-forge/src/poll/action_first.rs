@@ -128,6 +128,7 @@ pub(crate) fn run_approved_capped<R: Rest, G: Transport>(
     rest.under_way(false);
     outcome.dispatched = pass.dispatched;
     outcome.merged = pass.merged;
+    outcome.terminal.extend(pass.terminal);
     outcome.preview_merges = pass.preview_merges;
     outcome.updated = pass.updated;
     outcome.pressure = pass.pressure;
