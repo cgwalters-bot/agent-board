@@ -395,10 +395,16 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
         // Past the share, the rest wait for the next pass, which starts
         // with them; what the last pass held there is kept.
         // Its review runs still hold their slots.
+        // A repository's earlier pull requests come after a turn that
+        // reached it.
+        let first_turn = !matches!(turn, Turn::Before(_));
         if pass.cut.is_some() {
             pass.count_reviews(repo, &mut outcome);
             outcome.undecided.insert(repo.to_ascii_lowercase());
             waiting.insert(repo.to_ascii_lowercase());
+            if first_turn {
+                outcome.unreached.insert(repo.to_ascii_lowercase());
+            }
             continue;
         }
         let result = pass.follow_turn(repo, turn, &mut outcome);
@@ -411,6 +417,10 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
             pass.count_reviews(repo, &mut outcome);
             outcome.undecided.insert(repo.to_ascii_lowercase());
             waiting.insert(repo.to_ascii_lowercase());
+            // A cut at the repository itself, not one of its pull requests.
+            if first_turn && pass.cut.as_deref() == Some(repo.to_ascii_lowercase().as_str()) {
+                outcome.unreached.insert(repo.to_ascii_lowercase());
+            }
         }
         match result {
             Ok(()) => {}
@@ -445,6 +455,15 @@ pub(crate) fn run_capped_after_direction<R: Rest, G: Transport>(
             "pull requests: quietWaits decided {} unchanged pull request(s) waiting on the operator from their listings",
             pass.quiet_replayed
         ));
+    }
+    // Apart from a pull request it reached and left to GitHub, as a stalled
+    // auto-merge skip says, the run log names those it never reached.
+    for repo in &outcome.unreached {
+        if !outcome.decided.iter().any(|(decided, _)| decided == repo) {
+            outcome
+                .lines
+                .push(format!("{repo} skip: deferred, not reached this pass"));
+        }
     }
     // As the other cursors, only an applying pass moves it.
     let share_cursor = match &pass.cut {

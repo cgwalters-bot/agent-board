@@ -2227,3 +2227,243 @@ fn stacked_pull_request_recovery() {
         }
     }
 }
+
+/// Auto-merge left on past [`AUTO_MERGE_STALL_SECONDS`] with no queue entry
+/// says so only where the pass would merge the pull request itself; every
+/// other gate keeps the plain skip, and actionFirst's refresh of a behind or
+/// dirty head is unchanged.
+#[test]
+fn stalled_auto_merge_table() {
+    const STALE: &str = "2026-10-12T00:00:00Z";
+    const FRESH: &str = "2026-10-12T01:45:00Z";
+    let stalled = format!(
+        "{AUTO_MERGE_STALLED}120m but not queued: head {}, mergeStateStatus CLEAN",
+        short(HEAD)
+    );
+    let removed = json!({"nodes": [{"createdAt": "2026-10-11T00:00:00Z", "reason": "FAILED_CHECKS",
+            "beforeCommit": {"oid": "a".repeat(40)}}]});
+    let files = json!({"nodes": [{"path": ".github/pass.json", "changeType": "MODIFIED"}],
+            "pageInfo": {"hasNextPage": false}});
+    let older = json!({"nodes": [review("APPROVED", job(), "older", "VERDICT: APPROVE")]});
+    // A new approval of the head starts GitHub's admission over.
+    let mut recent = review("APPROVED", job(), HEAD, "VERDICT: APPROVE");
+    recent["submittedAt"] = "2026-10-12T01:45:00Z".into();
+    // Name, enabledAt, change, policy, action and reason.
+    for (name, enabled, change, policy, action, reason) in [
+        (
+            "fresh",
+            FRESH,
+            json!({}),
+            json!({}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "stalled and ready",
+            STALE,
+            json!({}),
+            json!({}),
+            "skip",
+            stalled.clone(),
+        ),
+        (
+            "approved within the threshold",
+            STALE,
+            json!({"reviews": {"nodes": [recent]}}),
+            json!({}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "stalled after a queue removal",
+            STALE,
+            json!({"timelineItems": removed}),
+            json!({}),
+            "skip",
+            format!("{stalled}, last removed from the merge queue: FAILED_CHECKS at aaaaaaaaaaaa"),
+        ),
+        (
+            "queued",
+            STALE,
+            json!({"mergeQueueEntry": {"state": "QUEUED"}}),
+            json!({}),
+            "skip",
+            QUEUED.to_owned(),
+        ),
+        (
+            "not approved at the head",
+            STALE,
+            json!({"reviews": older}),
+            json!({}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "a failing required check",
+            STALE,
+            json!({"contexts": {"ci": {"conclusion": "FAILURE"}}}),
+            json!({}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "a pending required check",
+            STALE,
+            json!({"contexts": {"ci": {"status": "IN_PROGRESS", "conclusion": null}}}),
+            json!({}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "an operator-path hold",
+            STALE,
+            json!({"files": files}),
+            json!({"operatorPaths": [".github/pass.json"]}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "noMerge",
+            STALE,
+            json!({}),
+            json!({"noMerge": [REPO]}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "a draft",
+            STALE,
+            json!({"isDraft": true}),
+            json!({}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "behind",
+            STALE,
+            json!({"mergeStateStatus": BEHIND}),
+            json!({}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "dirty",
+            STALE,
+            json!({"mergeStateStatus": "DIRTY"}),
+            json!({}),
+            "skip",
+            AUTO_MERGE.to_owned(),
+        ),
+        (
+            "behind with actionFirst",
+            STALE,
+            json!({"mergeStateStatus": BEHIND}),
+            json!({"actionFirst": true}),
+            "update",
+            "behind auto-merge PR; refresh its branch before auto-merge can proceed".to_owned(),
+        ),
+        (
+            "dirty with actionFirst",
+            STALE,
+            json!({"mergeStateStatus": "DIRTY", "mergeable": CONFLICTING}),
+            json!({"actionFirst": true}),
+            "fix",
+            "conflicts with main".to_owned(),
+        ),
+    ] {
+        let mut cfg = config();
+        cfg.policy = PollPolicy::from_json(&policy).unwrap();
+        let mut p = pull("pull-470", change);
+        p["autoMergeRequest"] = json!({"enabledAt": enabled});
+        let checks = classify_checks(&p, &required());
+        let run = review_run(&p);
+        let decision = decide(
+            &cfg,
+            &p,
+            &checks,
+            &Marker::default(),
+            (None, run.as_ref()),
+            &Outages::Off,
+            now(),
+        );
+        assert_eq!(
+            (decision.action, decision.reason.as_str()),
+            (action, reason.as_str()),
+            "{name}"
+        );
+    }
+}
+
+/// The pass says whether the base requires a merge queue on a stalled
+/// auto-merge skip from the rules it read for the checks, at no request of
+/// its own, and writes nothing.
+#[test]
+fn stalled_auto_merge_names_the_queue_rule_without_another_read() {
+    let rules = format!("{API_ROOT}repos/{REPO}/rules/branches/main");
+    for (enabled, queue, said) in [
+        ("2026-10-12T01:45:00Z", true, None),
+        (
+            "2026-10-12T00:00:00Z",
+            true,
+            Some("; the base requires a merge queue"),
+        ),
+        (
+            "2026-10-12T00:00:00Z",
+            false,
+            Some("; the base requires no merge queue"),
+        ),
+    ] {
+        let mut fake = github();
+        if queue {
+            fake.rest
+                .get_mut(&rules)
+                .unwrap()
+                .3
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type": "merge_queue"}));
+        }
+        let p = fake.pulls.get_mut(&470).unwrap();
+        p["autoMergeRequest"] = json!({"enabledAt": enabled});
+        p["timelineItems"] = json!({"nodes": []});
+        let dispatcher = Fake::default();
+        let outcome = run(
+            &fake,
+            &fake,
+            &config(),
+            State::default(),
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+        let line = (outcome.lines.iter())
+            .find(|l| l.starts_with(&format!("{REPO}#470 ")))
+            .unwrap();
+        match said {
+            Some(said) => {
+                assert!(
+                    line.contains(&format!(" skip: {AUTO_MERGE_STALLED}")),
+                    "{line}"
+                );
+                assert!(line.ends_with(said), "{line}");
+            }
+            None => assert!(line.ends_with(&format!(" skip: {AUTO_MERGE}")), "{line}"),
+        }
+        let reads = fake
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(url, _)| *url == rules)
+            .count();
+        assert_eq!(reads, 1, "{enabled}");
+        assert!(
+            fake.writes.borrow().is_empty(),
+            "{:?}",
+            fake.writes.borrow()
+        );
+        assert!(dispatcher.writes.borrow().is_empty());
+    }
+}

@@ -789,6 +789,12 @@ fn the_share_stops_the_walk_and_the_next_pass_starts_there() {
             "pull requests: the stage's request share is spent at {at}; {waiting} repositories wait for the next pass, which starts there"
         )
     };
+    let unreached = |outcome: &Outcome| -> Vec<String> {
+        let suffix = " skip: deferred, not reached this pass";
+        (outcome.lines.iter())
+            .filter_map(|l| l.strip_suffix(suffix).map(str::to_owned))
+            .collect()
+    };
 
     // Room for the first repository's listing only: its pull request
     // is not walked, and the other repository is not reached.
@@ -796,6 +802,7 @@ fn the_share_stops_the_walk_and_the_next_pass_starts_there() {
     assert!(read(REPO) && !read(OTHER) && !walked(&first));
     let at = format!("{REPO}#470");
     assert!(first.lines.contains(&spent(&at, 2)), "{:?}", first.lines);
+    assert_eq!(unreached(&first), [OTHER], "{:?}", first.lines);
     assert_eq!(first.errors, 0, "{:?}", first.lines);
     assert!(first.undecided.contains(REPO) && first.undecided.contains(OTHER));
     assert_eq!(first.state.share_cursor.as_deref(), Some(at.as_str()));
@@ -814,6 +821,7 @@ fn the_share_stops_the_walk_and_the_next_pass_starts_there() {
         second.lines
     );
     assert_eq!(second.state.share_cursor.as_deref(), Some(OTHER));
+    assert_eq!(unreached(&second), [OTHER], "{:?}", second.lines);
 
     // The third starts there and wraps around to the first repository.
     let third = pass(second.state.clone(), 1, true);
@@ -821,11 +829,13 @@ fn the_share_stops_the_walk_and_the_next_pass_starts_there() {
     assert!(third.lines.contains(&spent(REPO, 1)), "{:?}", third.lines);
     assert!(third.undecided.contains(REPO) && !third.undecided.contains(OTHER));
     assert_eq!(third.state.share_cursor.as_deref(), Some(REPO));
+    assert_eq!(unreached(&third), [REPO], "{:?}", third.lines);
 
     // With room for all, everything is walked and the cursor dropped.
     let whole = pass(third.state.clone(), usize::MAX, true);
     assert!(read(REPO) && read(OTHER) && walked(&whole));
     assert!(!whole.lines.iter().any(|l| l.starts_with("pull requests: ")));
+    assert!(unreached(&whole).is_empty(), "{:?}", whole.lines);
     assert_eq!(whole.state.share_cursor, None);
 }
 

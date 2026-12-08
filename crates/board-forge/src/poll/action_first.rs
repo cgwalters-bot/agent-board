@@ -257,6 +257,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             if !room || !self.discovery_room(0) {
                 next.get_or_insert_with(|| repo.to_ascii_lowercase());
                 outcome.undecided.insert(repo.to_ascii_lowercase());
+                outcome.unreached.insert(repo.to_ascii_lowercase());
                 continue;
             }
             match self.screen(repo) {
@@ -267,6 +268,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                     outcome.undecided.insert(repo.to_ascii_lowercase());
                     if crate::pass::budget_spent(&error) {
                         next.get_or_insert_with(|| repo.to_ascii_lowercase());
+                        outcome.unreached.insert(repo.to_ascii_lowercase());
                     } else {
                         outcome.error(repo, &error);
                     }
@@ -304,6 +306,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 self.count_reviews(repo, outcome);
                 if self.cut.is_some() {
                     outcome.undecided.insert(repo.to_ascii_lowercase());
+                    outcome.unreached.insert(repo.to_ascii_lowercase());
                     continue;
                 }
                 let key = repo.to_ascii_lowercase();
@@ -352,10 +355,13 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             }
             self.count_reviews(repo, outcome);
             outcome.undecided.insert(repo.to_ascii_lowercase());
-            if self.cut.is_some()
-                || missing.contains(&repo.to_ascii_lowercase())
+            if missing.contains(&repo.to_ascii_lowercase())
                 || self.envelope.as_ref().is_some_and(|e| !e.admits(repo))
             {
+                continue;
+            }
+            if self.cut.is_some() {
+                outcome.unreached.insert(repo.to_ascii_lowercase());
                 continue;
             }
             if read == UPSTREAM_REPOSITORIES {

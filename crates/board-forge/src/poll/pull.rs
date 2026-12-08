@@ -566,6 +566,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
             }
         }
+        // The base's rules are read already, so a stall says whether they
+        // require a merge queue at no request of its own.
+        if decision.action == "skip" && decision.reason.starts_with(AUTO_MERGE_STALLED) {
+            decision.reason.push_str(if *queued {
+                "; the base requires a merge queue"
+            } else {
+                "; the base requires no merge queue"
+            });
+        }
         if decision.action == "merge" && !queued {
             if pull["autoMergeRequest"].is_object() {
                 decision = step("wait", AUTO_MERGE_QUEUE_REQUIRED);

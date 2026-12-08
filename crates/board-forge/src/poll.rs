@@ -331,6 +331,15 @@ const REVIEWS_THE_HEAD: &str = " reviews the head";
 /// The skips of a pull request already on its way to a merge.
 const QUEUED: &str = "already queued";
 const AUTO_MERGE: &str = "auto-merge already on";
+/// The start of the skip of a pull request auto-merge has not queued though
+/// the pass would merge it ([`decide`]).
+const AUTO_MERGE_STALLED: &str = "auto-merge on ";
+/// How long auto-merge may leave a ready pull request out of the queue before
+/// the pass says so. GitHub enqueues one within a minute or two of it becoming
+/// mergeable, and passes run at least [`MIN_INTERVAL_SECONDS`] apart, so half
+/// an hour is several passes past ordinary admission lag yet soon enough that
+/// one stall shows in the run logs of the hour it began.
+const AUTO_MERGE_STALL_SECONDS: i64 = 30 * 60;
 const AUTO_MERGE_QUEUE_REQUIRED: &str = "auto-merge recovery requires a merge queue on the base";
 /// Why a head the review job withheld its approval of ([`WITHHELD`]) waits.
 const WITHHELD_WAIT: &str =

@@ -174,3 +174,33 @@ request would otherwise wait with nothing to say so:
 It adds no new kind of write: re-runs, branch updates and continuation
 rounds keep their claims, `--max-dispatch`, `--max-writes`, the fix
 bounds and pacing. Forgejo refuses it, as the other stage 2 options.
+
+## Stalled auto-merge
+
+The pass leaves a pull request with auto-merge on to GitHub (`skip: auto-merge
+already on`). Approved, green pull requests on a base that requires a merge
+queue have still sat outside the queue until someone enqueued them by hand, and
+that plain skip could not tell them apart from one whose auto-merge was just
+enabled. After auto-merge has been on for 30 minutes, and the head has gone
+that long without a new commit or review, a pull request with no queue entry
+is checked against the gates the pass would use to merge it: not a draft,
+approved at the head, no operator-path, `noMerge` or ownership hold, required
+checks green and not `BEHIND` or `DIRTY`. If it passes, the skip says so:
+
+    OWNER/REPO#N SHA skip: auto-merge on 95m but not queued: head SHA, mergeStateStatus CLEAN, last removed from the merge queue: FAILED_CHECKS at SHA; the base requires a merge queue
+
+The removal clause appears only when there has been a removal. The line shows
+only on a pass that reads the pull request: with `changeSweepHours`, an
+unchanged one waits for a sweep pass. A pull request that
+`pr.recoverAutoMergeQueue` can recover is enqueued instead of reported. Whether the
+queue is required comes from the base rules the pass already read for its
+checks, so this costs no request. A repository the request share cut off before
+its walk began gets `OWNER/REPO skip: deferred, not reached this pass`. Between
+the two lines, the run log shows whether the pass never reached a pull request
+or reached it and left it to GitHub.
+
+This diagnostic writes nothing and needs no setting. The pass does not
+re-enqueue or toggle auto-merge here. Only `pr.recoverAutoMergeQueue`
+([queue-only admission](../poll.md#queue-only-repository-admission)) enqueues,
+and only where it already applied. A bounded re-enqueue under `pr.unstall` is a
+separate follow-up, and it needs a captured occurrence of this line as evidence.

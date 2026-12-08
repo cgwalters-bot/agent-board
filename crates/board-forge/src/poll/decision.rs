@@ -406,6 +406,39 @@ pub(super) fn recoverable_auto_merge(config: &Config, pull: &Value) -> bool {
         && !text(pull, "/headRefOid").is_empty()
 }
 
+/// The skip of a pull request auto-merge has left out of the merge queue for
+/// longer than [`AUTO_MERGE_STALL_SECONDS`], since it was enabled and since
+/// the head's last commit or review; [`decide`] says it only where the pass
+/// would merge the pull request itself. A read-only diagnostic: the pass
+/// still leaves auto-merge to GitHub.
+fn stalled_auto_merge(pull: &Value, now: OffsetDateTime) -> Option<String> {
+    let enabled = timestamp(pull["autoMergeRequest"]["enabledAt"].as_str())?;
+    let since = moved_at(pull).map_or(enabled, |moved| moved.max(enabled));
+    if (now - since).whole_seconds() <= AUTO_MERGE_STALL_SECONDS
+        || !pull["mergeQueueEntry"].is_null()
+    {
+        return None;
+    }
+    let mut reason = format!(
+        "{AUTO_MERGE_STALLED}{}m but not queued: head {}, mergeStateStatus {}",
+        (now - enabled).whole_minutes(),
+        short(text(pull, "/headRefOid")),
+        text(pull, "/mergeStateStatus")
+    );
+    if let Some(removal) = nodes(pull, "/timelineItems/nodes").last() {
+        let why = text(removal, "/reason");
+        reason.push_str(&format!(
+            ", last removed from the merge queue: {}",
+            if why.is_empty() { "no reason given" } else { why }
+        ));
+        let commit = text(removal, "/beforeCommit/oid");
+        if !commit.is_empty() {
+            reason.push_str(&format!(" at {}", short(commit)));
+        }
+    }
+    Some(reason)
+}
+
 /// A fix round the poll started whose run failed or pushed no new head is
 /// charged to the fix budget and followed by the next fix round rather than
 /// stopped for the operator (agent-board#1294): the failure is usually
@@ -494,7 +527,22 @@ pub fn decide(
         && review_at_head(pull, config, review_run) == Some(Review::Approved);
     let recover = recoverable_auto_merge(config, pull);
     if auto_merge && !auto_refresh && !recover {
-        return step("skip", AUTO_MERGE).followed(None);
+        let reason = stalled_auto_merge(pull, now)
+            .filter(|_| {
+                decide_followup(
+                    config,
+                    pull,
+                    checks,
+                    marker,
+                    (fix_run, review_run),
+                    outages,
+                    now,
+                )
+                .action
+                    == "merge"
+            })
+            .unwrap_or_else(|| AUTO_MERGE.into());
+        return step("skip", reason).followed(None);
     }
     let mut decision = decide_followup(
         config,
@@ -1282,6 +1330,10 @@ pub struct Outcome {
     /// step for some pull request: outside its envelope, or a read that
     /// failed. Any of those may wait on the operator too.
     pub undecided: BTreeSet<String>,
+    /// The followed repositories, lower case, whose walk the request share
+    /// cut off before it began: each gets a line saying it was not reached
+    /// unless the pass decided a step for one of its pull requests after all.
+    pub(crate) unreached: BTreeSet<String>,
     /// The followed repositories, lower case, and how many of their pull
     /// requests this pass left unvisited as unchanged
     /// ([`PollPolicy::changed`]); unlike `undecided`, their walk finished.

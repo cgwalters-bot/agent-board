@@ -36,6 +36,7 @@ and the [prompt and policy migration audit](#prompt-and-policy-migration-audit) 
 
 [Operator questions](pass/operator-questions.md), [infrastructure stops](pass/infrastructure-stops.md),
 [blockers](pass/blockers.md), [revisits](pass/revisits.md), [reruns](pass/reruns.md),
+[stalled auto-merge](pass/reruns.md#stalled-auto-merge),
 [start failures](pass/start-failures.md) and [stall alarms](pass/stall-alarms.md).
 
 ## Pull requests
