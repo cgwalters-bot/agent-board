@@ -425,11 +425,19 @@ fn stalled_auto_merge(pull: &Value, now: OffsetDateTime) -> Option<String> {
         short(text(pull, "/headRefOid")),
         text(pull, "/mergeStateStatus")
     );
-    if let Some(removal) = nodes(pull, "/timelineItems/nodes").last() {
+    // Only a removal during this auto-merge request says GitHub queued it.
+    if let Some(removal) = nodes(pull, "/timelineItems/nodes")
+        .last()
+        .filter(|r| timestamp(r["createdAt"].as_str()).is_some_and(|at| at >= enabled))
+    {
         let why = text(removal, "/reason");
         reason.push_str(&format!(
             ", last removed from the merge queue: {}",
-            if why.is_empty() { "no reason given" } else { why }
+            if why.is_empty() {
+                "no reason given"
+            } else {
+                why
+            }
         ));
         let commit = text(removal, "/beforeCommit/oid");
         if !commit.is_empty() {

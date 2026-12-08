@@ -2240,8 +2240,10 @@ fn stalled_auto_merge_table() {
         "{AUTO_MERGE_STALLED}120m but not queued: head {}, mergeStateStatus CLEAN",
         short(HEAD)
     );
-    let removed = json!({"nodes": [{"createdAt": "2026-10-11T00:00:00Z", "reason": "FAILED_CHECKS",
-            "beforeCommit": {"oid": "a".repeat(40)}}]});
+    let removed = |at: &str| {
+        json!({"nodes": [{"createdAt": at, "reason": "FAILED_CHECKS",
+            "beforeCommit": {"oid": "a".repeat(40)}}]})
+    };
     let files = json!({"nodes": [{"path": ".github/pass.json", "changeType": "MODIFIED"}],
             "pageInfo": {"hasNextPage": false}});
     let older = json!({"nodes": [review("APPROVED", job(), "older", "VERDICT: APPROVE")]});
@@ -2277,10 +2279,18 @@ fn stalled_auto_merge_table() {
         (
             "stalled after a queue removal",
             STALE,
-            json!({"timelineItems": removed}),
+            json!({"timelineItems": removed("2026-10-12T00:10:00Z")}),
             json!({}),
             "skip",
             format!("{stalled}, last removed from the merge queue: FAILED_CHECKS at aaaaaaaaaaaa"),
+        ),
+        (
+            "a removal before this request",
+            STALE,
+            json!({"timelineItems": removed("2026-10-11T00:00:00Z")}),
+            json!({}),
+            "skip",
+            stalled.clone(),
         ),
         (
             "queued",
@@ -2394,9 +2404,9 @@ fn stalled_auto_merge_table() {
     }
 }
 
-/// The pass says whether the base requires a merge queue on a stalled
-/// auto-merge skip from the rules it read for the checks, at no request of
-/// its own, and writes nothing.
+/// The pass reports a stalled auto-merge only where the base requires a
+/// merge queue, from the rules it read for the checks, at no request of its
+/// own, and writes nothing.
 #[test]
 fn stalled_auto_merge_names_the_queue_rule_without_another_read() {
     let rules = format!("{API_ROOT}repos/{REPO}/rules/branches/main");
@@ -2407,11 +2417,8 @@ fn stalled_auto_merge_names_the_queue_rule_without_another_read() {
             true,
             Some("; the base requires a merge queue"),
         ),
-        (
-            "2026-10-12T00:00:00Z",
-            false,
-            Some("; the base requires no merge queue"),
-        ),
+        // Without a required queue the pass would not merge it either.
+        ("2026-10-12T00:00:00Z", false, None),
     ] {
         let mut fake = github();
         if queue {

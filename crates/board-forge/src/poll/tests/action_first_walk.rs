@@ -120,6 +120,8 @@ fn action_first_partial_ordinary_walk_preserves_unread_ask_coverage() {
     // This feeds needs::Coverage.reviews_complete: published approval
     // asks for #471 must be carried forward, not treated as resolved.
     assert!(outcome.undecided.contains(REPO));
+    // Its walk began, so the run log does not call it unreached.
+    assert!(outcome.unreached.is_empty(), "{:?}", outcome.unreached);
 }
 
 /// A real request-counted share, beginning at discovery (activity has
