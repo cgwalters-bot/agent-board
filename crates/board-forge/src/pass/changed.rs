@@ -104,6 +104,17 @@ pub struct Sweep {
     queue_waits: QueueWaits,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     base_waits: BaseWaits,
+    /// Last full idle decision per live epic, never imported from the store.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) idle_epics: BTreeMap<String, IdleEpic>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IdleEpic {
+    pub at: String,
+    pub version: String,
+    pub why: String,
 }
 
 impl Sweep {
@@ -147,6 +158,7 @@ impl Sweep {
                 active: true,
                 queue_waits: BTreeMap::new(),
                 base_waits: BTreeMap::new(),
+                idle_epics: BTreeMap::new(),
             },
             false,
         )
@@ -162,6 +174,8 @@ pub(super) struct Read {
     /// The pull request numbers of each repository stage 2 may narrow its
     /// walk to; empty on a full walk.
     changed: BTreeMap<String, BTreeSet<u64>>,
+    /// Actual diff numbers, without stage 2's wait wakes, before its commit.
+    epic_changes: BTreeMap<String, BTreeSet<u64>>,
     /// Whether this pass walks every pull request.
     sweep: bool,
     /// The last full walk's time, kept where this one is not one.
@@ -169,12 +183,28 @@ pub(super) struct Read {
     coverage: Sweep,
     repositories: BTreeSet<String>,
     scope_read: bool,
+    store_read: bool,
     /// The base tips stage 0 read, which new base waits record.
     tips: BaseTips,
 }
 
 /// A repository and base branch to its tip; `None` where the branch is gone.
 type BaseTips = BTreeMap<(String, String), Option<String>>;
+
+impl Read {
+    pub(super) fn epic_item_quiet(&self, repo: &str, number: u64) -> bool {
+        let repo = repo.to_ascii_lowercase();
+        // Out of scope relies on the live issue/Project observation instead.
+        // In scope, no complete diff from a committed mark means unknown.
+        self.scope_read
+            && self.store_read
+            && (!self.repositories.contains(&repo)
+                || self
+                    .epic_changes
+                    .get(&repo)
+                    .is_some_and(|items| !items.contains(&number)))
+    }
+}
 
 pub(super) fn check(config: &Config) -> Result<()> {
     let hours = config.change_sweep_hours;
@@ -253,24 +283,29 @@ fn sweep_due(swept: Option<&str>, hours: u64, now: OffsetDateTime) -> bool {
 /// `state` had committed before the read; a repository read from its first
 /// window is walked whole, as nothing says what changed before it.
 fn changed(diffs: &[Diff], state: &diff::State, waits: &Sweep) -> BTreeMap<String, BTreeSet<u64>> {
-    let mut changed = BTreeMap::new();
-    for repository in diffs.iter().flat_map(|d| &d.repositories) {
-        let key = repository.repository.to_ascii_lowercase();
-        if !narrowed(state, &key) {
-            continue;
-        }
-        let queue = (waits.queue_waits.get(&key).into_iter().flatten())
+    let mut changed = diff_numbers(diffs, state);
+    for (key, numbers) in &mut changed {
+        let queue = (waits.queue_waits.get(key).into_iter().flatten())
             .filter_map(|(&number, blocker)| blocker.is_none().then_some(number));
-        let base = (waits.base_waits.get(&key).into_iter().flatten())
+        let base = (waits.base_waits.get(key).into_iter().flatten())
             .filter_map(|(&number, wait)| wait.oid.is_none().then_some(number));
-        let numbers = (repository.items.iter())
-            .filter_map(|item| item.reference.rsplit_once('#')?.1.parse().ok())
-            .chain(queue)
-            .chain(base)
-            .collect();
-        changed.insert(key, numbers);
+        numbers.extend(queue.chain(base));
     }
     changed
+}
+
+fn diff_numbers(diffs: &[Diff], state: &diff::State) -> BTreeMap<String, BTreeSet<u64>> {
+    (diffs.iter().flat_map(|d| &d.repositories))
+        .filter_map(|repository| {
+            let key = repository.repository.to_ascii_lowercase();
+            narrowed(state, &key).then(|| {
+                let numbers = (repository.items.iter())
+                    .filter_map(|item| item.reference.rsplit_once('#')?.1.parse().ok())
+                    .collect();
+                (key, numbers)
+            })
+        })
+        .collect()
 }
 
 /// Whether `state` had committed `repository`'s watermark before the read,
@@ -400,6 +435,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
     pub(super) fn changes(&mut self, state: &mut State) {
         let hours = self.config.change_sweep_hours;
         let stored = state.changes.take();
+        let store_read = stored.is_some();
         if hours == 0 {
             state.changes_sweep = None;
             state.changes_swept = None;
@@ -431,6 +467,11 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             coverage.active = true;
         }
         wake_queue_waits(&diffs, &mut coverage.queue_waits, &mut coverage.base_waits);
+        let epic_changes = if self.epic_observations() {
+            diff_numbers(&diffs, &watermarks)
+        } else {
+            BTreeMap::new()
+        };
         let (mut changed, mut tips) = Default::default();
         if !sweep {
             let unread;
@@ -466,11 +507,13 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             diffs,
             state: watermarks,
             changed,
+            epic_changes,
             sweep,
             swept,
             coverage,
             repositories,
             scope_read,
+            store_read,
             tips,
         });
     }
@@ -836,6 +879,7 @@ mod tests {
                 active: true,
                 queue_waits: BTreeMap::new(),
                 base_waits: BTreeMap::new(),
+                idle_epics: BTreeMap::new(),
             });
             let (resumed, compatible) = Sweep::resume(previous, "scope".into(), &repos, now);
             assert_eq!(compatible, valid, "{name}");
@@ -1121,6 +1165,7 @@ mod tests {
             active: true,
             queue_waits: BTreeMap::new(),
             base_waits: BTreeMap::new(),
+            idle_epics: BTreeMap::new(),
         };
         Read {
             changed: if sweep {
@@ -1129,12 +1174,14 @@ mod tests {
                 changed(&diffs, &state, &coverage)
             },
             diffs,
+            epic_changes: BTreeMap::new(),
             state,
             sweep,
             swept: Some("2027-01-15T06:00:00Z".into()),
             coverage,
             repositories: ["o/a".into(), "o/b".into()].into(),
             scope_read: true,
+            store_read: true,
             tips: BTreeMap::new(),
         }
     }

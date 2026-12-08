@@ -78,8 +78,8 @@ an applying pass would, but writes neither the store nor `state`. Stage 0
 spends at most 10% of the pass's requests (65 of 650), so a busy or forged
 diff leaves stage 2 its share for the full walk; where it stops (`changes:
 the stage's request share is spent at R; …`), R and the repositories after
-it are walked whole. Epic replans are not narrowed yet: the diff does not say which epic a
-changed sub-issue belongs to.
+it are walked whole. See [epic eligibility](../pass.md#change-driven-epic-replans)
+for how stage 3 uses the same diff.
 
 Caller: `cgwalters-forge/tracker`, `.github/pass.json`, set
 `changeSweepHours` (for example `6`) where `store` and `state` are set.

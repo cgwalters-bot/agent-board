@@ -52,6 +52,29 @@ and the [prompt and policy migration audit](#prompt-and-policy-migration-audit) 
 [maintain](pass/maintain.md), [daily sessions](pass/daily-sessions.md) and
 [the weekly sweep](pass/weekly-sweep.md).
 
+### Change-driven epic replans
+
+With [`changeSweepHours`](pass/change-walk.md#change-driven-pull-request-walk),
+stage 3 can skip re-reading an epic's comment thread when a previous full
+decision found its plan applied and nothing left to replan. The live epic
+listing and complete sub-issue census map stage 0 changes to their epics,
+including closed children and children in other repositories. For items
+outside the diff scope, the live version is the change detector. The Project
+read still detects membership and field edits that don't update the issue.
+A missing or too-recent version, incomplete or ambiguous relationship, or
+unread diff for a repository in scope never counts as unchanged. A missing
+store also forces a fresh decision, even for epics outside the diff scope.
+
+The idle result expires after `changeSweepHours` from the last full decision,
+not from the last time it was reused. Backstop reads take the existing epic
+stage's request share. Epics already verified idle can stay cheap on later
+passes while those not reached remain due. Verified observations live in
+trusted `state`, not in the `store`, and don't survive a scope reset. Neither
+the diff nor the idle observation can authorize any action. Apply, recovery,
+run completion, direction changes, cooldowns, and fresh pre-action checks
+still take the ordinary path. With `epics.heldPlanHours`, even an idle epic
+can become due on a timer, so its comment thread is always read.
+
 ## What the operator sees
 
 [The holds snapshot](pass/holds.md), [needs you](pass/needs-you.md), [today](pass/today.md),

@@ -7366,6 +7366,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
         if self.follows.is_empty() && !config.notifications {
             self.line("follow: no repositories".into());
+            if self.epic_observations() && state.changes_sweep.is_some() {
+                self.report.state = Some(state);
+            }
             return intake_starts;
         }
         poll.policy.no_merge.extend(swept.iter().cloned());

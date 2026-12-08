@@ -6,6 +6,8 @@ use crate::pass::tests::{
 };
 use std::cell::{Cell, RefCell};
 
+mod changes;
+
 /// The plan tracker#890 applied, and its receipt, as recorded.
 const PLAN_890: &str = "6366132099@2026-10-23T13:34:49Z";
 const RECEIPT_890: &str = "#issuecomment-6366266811";
@@ -4069,7 +4071,11 @@ fn empty_890(replay: &mut Replay) {
 /// tracker#890's sub-issues as its apply's fingerprint recorded them, so
 /// that nothing changed since and it is not planned again.
 fn unchanged_890(replay: &mut Replay) {
-    let mut pairs: Vec<(String, String)> = (subs_mut(replay, 890)["nodes"].as_array())
+    unchanged_epic(replay, 890, COMMENTS_890);
+}
+
+fn unchanged_epic(replay: &mut Replay, number: u64, needle: &str) {
+    let mut pairs: Vec<(String, String)> = (subs_mut(replay, number)["nodes"].as_array())
         .unwrap()
         .iter()
         .map(|n| {
@@ -4080,7 +4086,7 @@ fn unchanged_890(replay: &mut Replay) {
         .collect();
     pairs.sort_unstable();
     let marker = "<!-- agent-board-epic-fingerprint: ";
-    let receipt = (comments(replay, COMMENTS_890).iter_mut())
+    let receipt = (comments(replay, needle).iter_mut())
         .find(|c| text(c, "/body").starts_with(marker))
         .unwrap();
     let body = text(receipt, "/body");

@@ -82,6 +82,8 @@ const APPLY_REQUESTS: usize = 16;
 const ACTION_REQUESTS: usize = 11;
 /// Changed sub-issues a line names before it counts the rest.
 const NAMED: usize = 3;
+/// Bound the display-only reason retained for a verified idle decision.
+const IDLE_EPIC_REASON_LIMIT: usize = 512;
 
 /// A page of the open epics of a repository, with the board's Priority,
 /// Status and Why of each; [`EPIC_SUBS_QUERY`] reads their sub-issues.
@@ -142,6 +144,25 @@ pub(super) fn focused(query: &str, focus: bool) -> String {
     match focus {
         true => query.replacen(PLAIN_FIELDS, FOCUS_FIELDS, 1),
         false => query.to_owned(),
+    }
+}
+
+/// Read live versions even for children outside stage 0, and enough Project
+/// fields to notice changes that leave the issue's updatedAt alone.
+fn observed_query(query: &str, focus: bool, observe: bool) -> String {
+    let query = focused(query, focus || observe);
+    if observe && query.contains("subIssues(first:") {
+        query
+            .replacen("issue(number: $number) {", "issue(number: $number) { number repository { nameWithOwner }", 1)
+            .replacen("priority: fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name } }", concat!(
+                "priority: fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name } }\n",
+                "status: fieldValueByName(name: \"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } }\n",
+                "why: fieldValueByName(name: \"Why\") { ... on ProjectV2ItemFieldTextValue { text } }",
+            ), 1)
+    } else if observe {
+        query.replacen("pageInfo {", "totalCount pageInfo {", 1)
+    } else {
+        query
     }
 }
 
@@ -223,6 +244,8 @@ pub struct EpicFacts {
     /// read only with `holds.epicFocus` ([`focused`]).
     pub detail: Detail,
     pub sub_details: BTreeMap<String, Detail>,
+    /// A complete live observation of the epic and each direct sub-issue.
+    pub(super) observation: Option<String>,
 }
 
 /// An issue's title and when it last changed, where read.
@@ -280,7 +303,74 @@ fn time(node: &Value, key: &str) -> Option<OffsetDateTime> {
         .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
 }
 
+/// An absent card is evidence only after a complete, unambiguous Project read.
+fn observed_card(node: &Value, board: Option<&Board>) -> Option<Value> {
+    let Some(board) = board else {
+        return Some(Value::Null);
+    };
+    let items = node["projectItems"]["nodes"].as_array()?;
+    if node["projectItems"]["totalCount"].as_u64()? != items.len() as u64 {
+        return None;
+    }
+    let mut card = Value::Null;
+    for item in items {
+        let owner = item.pointer("/project/owner/login")?.as_str()?;
+        let number = item.pointer("/project/number")?.as_u64()?;
+        if !owner.eq_ignore_ascii_case(&board.owner) || number != board.project {
+            continue;
+        }
+        if !card.is_null() {
+            return None;
+        }
+        let field = |name, key| match item.get(name)? {
+            Value::Null => Some(Value::Null),
+            value => Some(json!(value.get(key)?.as_str()?)),
+        };
+        card = json!([
+            field("priority", "name")?,
+            field("status", "name")?,
+            field("why", "text")?
+        ]);
+    }
+    Some(card)
+}
+
+fn observation(node: &Value, board: Option<&Board>, now: OffsetDateTime) -> Option<String> {
+    let observe = |node: &Value| {
+        let issue = issue_ref(node).ok()?;
+        let at = time(node, "updatedAt")?;
+        // An edit in the same second can keep GitHub's reported version.
+        if issue.number == 0 || now - at <= cache::READ_SKEW {
+            return None;
+        }
+        Some((
+            key(&issue),
+            json!([
+                node["updatedAt"],
+                node["state"],
+                observed_card(node, board)?
+            ]),
+        ))
+    };
+    let (epic, version) = observe(node)?;
+    let mut children = BTreeMap::new();
+    for child in node["subIssues"]["nodes"].as_array()? {
+        let (child, version) = observe(child)?;
+        if child == epic || children.insert(child, version).is_some() {
+            return None;
+        }
+    }
+    Some(format!(
+        "{:x}",
+        Sha256::digest(json!([epic, version, node["labels"], children]).to_string())
+    ))
+}
+
 impl EpicFacts {
+    fn children(&self) -> impl Iterator<Item = &IssueRef> {
+        self.census.sub_issues.iter().chain(&self.census.closed)
+    }
+
     fn from_node(node: &Value, board: Option<&Board>) -> Result<Self> {
         let issue = issue_ref(node)?;
         let (labels, labels_complete) = labels(node)?;
@@ -347,6 +437,7 @@ impl EpicFacts {
             priorities,
             detail: Detail::from_node(node),
             sub_details,
+            observation: None,
         })
     }
 }
@@ -1101,6 +1192,27 @@ fn underused(snapshot: Option<&Value>, pool: &str, now: OffsetDateTime) -> bool 
 }
 
 impl<'a, C: Rest + Transport> Scheduler<'a, C> {
+    pub(super) fn epic_observations(&self) -> bool {
+        self.config.change_sweep_hours > 0
+            && self
+                .config
+                .epics
+                .as_ref()
+                .is_some_and(|e| e.held_plan_hours == 0)
+    }
+
+    fn idle_epics(&mut self) -> Option<&mut BTreeMap<String, changed::IdleEpic>> {
+        Some(
+            &mut self
+                .report
+                .state
+                .as_mut()?
+                .changes_sweep
+                .as_mut()?
+                .idle_epics,
+        )
+    }
+
     /// Stage 3: the live epics in Priority order, each applied, recovered,
     /// planned or left. Returns the runs it started, or that `--max-dispatch`
     /// held, which take their slots from stage 4.
@@ -1109,7 +1221,8 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             return 0;
         };
         let mut turn = Turn::default();
-        match self.epics_within(&epics.repository, earlier, git_ref, &mut turn) {
+        let prior = self.idle_epics().map(std::mem::take).unwrap_or_default();
+        match self.epics_within(&epics.repository, earlier, git_ref, &mut turn, prior) {
             Ok(()) => {}
             // The census met the stage's share: the epics wait for the next
             // pass, with the holds left unpublished as partial.
@@ -1442,6 +1555,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         earlier: usize,
         git_ref: &str,
         turn: &mut Turn,
+        mut idle: BTreeMap<String, changed::IdleEpic>,
     ) -> Result<()> {
         // Stage 2 read it already, for `authored` ([`Self::authored_named`]).
         let listed = match self.epic_listing.take() {
@@ -1557,6 +1671,51 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 None
             }
         };
+        // The live census is the reverse relationship lookup: match each
+        // child (including closed or cross-repository children) to its epic.
+        // Do not narrow on ambiguous ownership or a partial epic listing.
+        let mut children = BTreeSet::new();
+        let observed = self.epic_observations()
+            && slots.is_some()
+            && unread.is_empty()
+            && (self.config.direction.is_none() || self.direction.is_some())
+            && live.iter().all(|f| {
+                f.children()
+                    .all(|c| children.insert(c.to_string().to_ascii_lowercase()))
+            });
+        let mut versions = BTreeMap::new();
+        if let (true, Some(diff)) = (observed, &self.changes) {
+            for facts in &live {
+                if let Some(version) = &facts.observation
+                    && facts.census.open
+                    && facts.labels_complete
+                    && slots
+                        .as_ref()
+                        .is_some_and(|(_, s)| !s.busy.contains_key(&key(&facts.issue)))
+                {
+                    let version = format!(
+                        "{:x}",
+                        Sha256::digest(json!([version, self.direction_hash()]).to_string())
+                    );
+                    let quiet = diff.epic_item_quiet(&facts.issue.repository, facts.issue.number)
+                        && facts
+                            .children()
+                            .all(|c| diff.epic_item_quiet(&c.repo, c.number));
+                    versions.insert(key(&facts.issue), (version, quiet));
+                }
+            }
+        }
+        let now = self.now;
+        let interval = time::Duration::hours(self.config.change_sweep_hours as i64);
+        idle.retain(|name, seen| {
+            versions
+                .get(name)
+                .is_some_and(|(version, quiet)| *quiet && version == &seen.version)
+                && !seen.why.is_empty()
+                && seen.why.len() <= IDLE_EPIC_REASON_LIMIT
+                && crate::changes::parse_time(&seen.at)
+                    .is_ok_and(|at| at <= now && now - at < interval)
+        });
         for (n, facts) in live.iter().enumerate() {
             let bounds = self.client.bounds;
             if bounds.left.get() < START_REQUESTS || Instant::now() > bounds.admit_by {
@@ -1579,9 +1738,29 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 ));
                 break;
             }
-            self.caused(format!("epic {}", facts.issue.display()), |s| {
-                s.epic(facts, project.as_ref(), slots.as_ref(), &target, turn);
+            let name = key(&facts.issue);
+            if let Some(seen) = idle.get(&name) {
+                self.line(format!("epic {}: {}", facts.issue.display(), seen.why));
+                continue;
+            }
+            let why = self.caused(format!("epic {}", facts.issue.display()), |s| {
+                s.epic(facts, project.as_ref(), slots.as_ref(), &target, turn)
             });
+            if let (Some(why), Some((version, _))) = (why, versions.remove(&name))
+                && why.len() <= IDLE_EPIC_REASON_LIMIT
+            {
+                idle.insert(
+                    name,
+                    changed::IdleEpic {
+                        at: stamp(now),
+                        version,
+                        why,
+                    },
+                );
+            }
+        }
+        if let Some(saved) = self.idle_epics() {
+            *saved = idle;
         }
         for waited in self.waited.iter_mut().chain(&mut self.held_epic) {
             waited.later = Some((project.clone(), slots.clone(), target.clone()));
@@ -1647,9 +1826,13 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let field = board.map_or("Priority", |b| b.priority_field.as_str());
         let mut cursor = Value::Null;
         let mut out = Vec::new();
+        let observe = only.is_none() && self.epic_observations();
+        let query = observed_query(EPICS_QUERY, self.config.epic_focus(), observe);
+        let mut seen = BTreeSet::new();
+        let mut complete = true;
         for _ in 0..EPIC_PAGES {
             let data = self.client.graphql(
-                &focused(EPICS_QUERY, self.config.epic_focus()),
+                &query,
                 json!({"owner": owner, "name": name, "label": EPIC_LABEL, "field": field,
                     "first": EPICS_PER_PAGE, "cursor": cursor}),
             )?;
@@ -1661,6 +1844,13 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 .as_array()
                 .context("epics have no nodes")?
             {
+                if observe {
+                    complete &= issue_ref(node).is_ok_and(|issue| {
+                        issue.repository.eq_ignore_ascii_case(repository)
+                            && issue.number > 0
+                            && seen.insert(issue.number)
+                    });
+                }
                 if labels(node)?
                     .0
                     .iter()
@@ -1676,19 +1866,33 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 // A failed read fails the stage, as the listing's does; only
                 // sub-issues that cannot be read whole hold the one epic.
                 let subs = match wanted {
-                    true => self.sub_issues(&issue, field)?,
+                    true => self.sub_issues(&issue, field, observe)?,
                     false => Ok(Vec::new()),
                 };
                 let facts = subs.and_then(|subs| {
                     let mut node = node.clone();
                     let total = subs.len();
                     node["subIssues"] = json!({"nodes": subs, "totalCount": total});
-                    EpicFacts::from_node(&node, board)
+                    let mut facts = EpicFacts::from_node(&node, board)?;
+                    if observe {
+                        facts.observation = observation(&node, board, self.now);
+                    }
+                    Ok(facts)
                 });
                 out.push(facts.map_err(|e| (issue, e)));
             }
             match connection["pageInfo"]["hasNextPage"].as_bool() {
-                Some(false) => return Ok(out),
+                Some(false) => {
+                    if observe
+                        && (!complete
+                            || connection["totalCount"].as_u64() != Some(seen.len() as u64))
+                    {
+                        for facts in out.iter_mut().filter_map(|facts| facts.as_mut().ok()) {
+                            facts.observation = None;
+                        }
+                    }
+                    return Ok(out);
+                }
                 Some(true) => cursor = connection["pageInfo"]["endCursor"].clone(),
                 None => bail!("epics have no pageInfo"),
             }
@@ -1702,17 +1906,32 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     /// The sub-issues of the epic `issue`, open and closed, a page of
     /// [`SUBS_PER_PAGE`] a request, with the board's `field` of each: an
     /// error where a read fails, else why they cannot be read whole.
-    fn sub_issues(&self, issue: &ItemRef, field: &str) -> Result<Result<Vec<Value>>> {
+    fn sub_issues(
+        &self,
+        issue: &ItemRef,
+        field: &str,
+        observe: bool,
+    ) -> Result<Result<Vec<Value>>> {
         let (owner, name) = (issue.repository.split_once('/')).context("epic repository")?;
         let mut cursor = Value::Null;
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
+        let query = observed_query(EPIC_SUBS_QUERY, self.config.epic_focus(), observe);
         for _ in 0..SUB_PAGES {
             let data = self.client.graphql(
-                &focused(EPIC_SUBS_QUERY, self.config.epic_focus()),
+                &query,
                 json!({"owner": owner, "name": name, "number": issue.number, "field": field,
                     "first": SUBS_PER_PAGE, "cursor": cursor}),
             )?;
+            if observe
+                && !issue_ref(&data["repository"]["issue"])
+                    .is_ok_and(|found| key(&found) == key(issue))
+            {
+                return Ok(Err(anyhow::anyhow!(
+                    "sub-issue page did not identify {}",
+                    issue.display()
+                )));
+            }
             match sub_page(&data, issue, &mut seen, &mut out) {
                 Ok(Some(next)) => cursor = next,
                 Ok(None) => return Ok(Ok(out)),
@@ -1833,7 +2052,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         slots: Option<&(BTreeSet<u64>, Slots)>,
         target: &Target,
         turn: &mut Turn,
-    ) {
+    ) -> Option<String> {
         let name = facts.issue.display();
         let comments = match plan::issue_comments(&self.client, &facts.issue) {
             Ok(comments) => comments,
@@ -1843,7 +2062,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     &error,
                     format!("fail epic {name}: {error:#}"),
                 );
-                return;
+                return None;
             }
         };
         let busy = slots.and_then(|(_, s)| s.busy.get(&key(&facts.issue)));
@@ -1879,23 +2098,26 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             match (release, next) {
                 (Some(asked), next) => {
                     if !self.release_epic(facts, &asked, &next) {
-                        return;
+                        return None;
                     }
                     next
                 }
                 (None, Next::Idle(why)) => {
                     self.line(format!("epic {name}: {why}"));
-                    return;
+                    return comments
+                        .iter()
+                        .all(|c| c.changed <= self.now)
+                        .then_some(why);
                 }
                 (None, Next::Said(why)) => {
                     let why = format!("{}; {why}", held.reason);
                     self.epic_held(facts, Hold::new(held.kind, why));
-                    return;
+                    return None;
                 }
                 (None, next) => {
                     let why = format!("{}; otherwise {}", held.reason, next.otherwise());
                     self.epic_held(facts, Hold::new(held.kind, why));
-                    return;
+                    return None;
                 }
             }
         } else {
@@ -1905,6 +2127,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             Next::Idle(why) => {
                 self.line(format!("epic {name}: {why}"));
                 self.keep_held(facts, &comments, busy, reuse);
+                return comments
+                    .iter()
+                    .all(|c| c.changed <= self.now)
+                    .then_some(why);
             }
             Next::Said(why) => self.line(format!("epic {name}: {why}")),
             Next::Hold(hold) => self.epic_held(facts, hold),
@@ -1947,11 +2173,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 replan,
             } => {
                 let pages = comments.len() / 100 + 1;
-                let Some(refused) =
-                    self.apply_epic(facts, project, (&id, &url, changed), pages, turn)
-                else {
-                    return;
-                };
+                let refused = self.apply_epic(facts, project, (&id, &url, changed), pages, turn)?;
                 let not = format!("plan {id} is not applied: {}", refused.error);
                 if direction {
                     let why = format!("{not}; a person replaces it");
@@ -2067,14 +2289,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                             let why =
                                 format!("its planning run {run} could not be read: {error:#}");
                             self.epic_held(facts, Hold::new(HoldKind::Unreadable, why));
-                            return;
+                            return None;
                         }
                     },
                 };
                 let Some((from, how)) = ended else {
                     let why = format!("its planning request {record} waits for its plan");
                     self.epic_held(facts, Hold::new(HoldKind::Dispatched, why));
-                    return;
+                    return None;
                 };
                 let none = format!("its planning request {record} got no plan");
                 if let Some(earlier) = retried {
@@ -2086,7 +2308,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                         "Q: Planning this epic got no plan twice ({said}). What should change?"
                     );
                     self.ask_epic(facts, &held, &question);
-                    return;
+                    return None;
                 }
                 let until = from + time::Duration::seconds(RETRY_SECONDS);
                 if self.now < until {
@@ -2101,7 +2323,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     // The pass retries it by itself: not the operator's yet.
                     let hold = Hold::new(HoldKind::EpicUnplanned, why).operator(false);
                     self.epic_held(facts, hold);
-                    return;
+                    return None;
                 }
                 let why = format!("{none}, retried once");
                 let ask = (why.as_str(), Intro::Retry(record.clone()), reuse);
@@ -2117,6 +2339,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             ),
             Next::Done(why) => self.finish_epic(facts, &why),
         }
+        None
     }
 
     /// When the caller's run `id` finished and how, or `None` while it runs.

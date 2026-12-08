@@ -444,6 +444,7 @@ impl<C: ForgejoTransport> Schedule<'_, C> {
                 // Only the GitHub pass's `holds.epicFocus` reads them.
                 detail: Default::default(),
                 sub_details: BTreeMap::new(),
+                observation: None,
             },
             thread,
             listed,
