@@ -265,8 +265,9 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         ] {
             off.display_only.classify(source, name.to_owned(), Bool);
         }
-        off.display_only
-            .classify(source, "pr.stopLapses".to_owned(), Positive);
+        for name in ["pr.stopLapses", "pr.staleReviewReruns"] {
+            off.display_only.classify(source, name.to_owned(), Positive);
+        }
     }
     Ok(off)
 }

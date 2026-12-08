@@ -83,6 +83,13 @@ pub struct Marker {
     pub review_head: Option<String>,
 
     pub review_at: Option<String>,
+
+    /// The head a fresh review of a stale change request was reserved for
+    /// and when ([`Pass::stale_review`]): as with `review_head`, later passes
+    /// look for it among all the bot's markers, so it is not read into this.
+    pub re_review: Option<String>,
+
+    pub re_review_at: Option<String>,
 }
 
 /// The merge queue as the marker records it: every removal the poll acted on
@@ -258,6 +265,10 @@ impl Marker {
         if let Some(head) = &self.review_head {
             state["review_head"] = plain(head).into();
             state["review_at"] = json!(self.review_at);
+        }
+        if let Some(head) = &self.re_review {
+            state["re_review"] = plain(head).into();
+            state["re_review_at"] = json!(self.re_review_at);
         }
         state
     }
@@ -449,6 +460,8 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
             pending: Vec::new(),
             review_head: None,
             review_at: None,
+            re_review: None,
+            re_review_at: None,
         };
         if latest.id.is_none() || marker.id > latest.id {
             latest = marker;

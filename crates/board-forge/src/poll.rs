@@ -46,6 +46,7 @@ mod recurring_blockers;
 pub mod report;
 mod reviews;
 pub mod stale;
+mod stale_reviews;
 
 pub use overlap_recovery::Seen as OverlapObservation;
 pub use reviews::routed_review_workflow;
@@ -310,6 +311,20 @@ const REVIEW_RESERVED: &str =
 const REVIEW_CLAIMED: &str = "review start claim is awaiting its reservation";
 
 const CHECK_RERUN: &str = "check rerun";
+
+/// The step that asks the review job for a fresh review of a head whose
+/// change request went stale ([`Pass::stale_review`]).
+const RE_REVIEW: &str = "re-review";
+/// The most `staleReviewReruns` may ask for: fresh reviews one pass asks for.
+pub const STALE_REVIEW_RERUN_LIMIT: usize = 10;
+/// `staleReviewHours` where it is not set.
+pub const STALE_REVIEW_HOURS: u64 = 24;
+/// The most `staleReviewHours` may be: GitHub re-runs a run only within
+/// [`GITHUB_RERUN_SECONDS`] of its creation, so an older change request
+/// could never be refreshed by its own run.
+pub const STALE_REVIEW_HOURS_LIMIT: u64 = 30 * 24;
+/// How long after its creation GitHub re-runs a workflow run at all.
+const GITHUB_RERUN_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 /// The step that re-runs a round's failed run ([`started`]).
 const RUN_RERUN: &str = "run rerun";

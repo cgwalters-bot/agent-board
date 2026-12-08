@@ -90,7 +90,7 @@ pub(super) fn unreviewed(reason: impl Into<String>) -> Decision {
 pub(super) fn step_kind(action: &str) -> Option<Kind> {
     match action {
         "skip" | "wait" => None,
-        "fix" | "continue" | "rebase" | "answer" | "triage" | RUN_RERUN | REVIEW => {
+        "fix" | "continue" | "rebase" | "answer" | "triage" | RUN_RERUN | REVIEW | RE_REVIEW => {
             Some(Kind::Dispatch)
         }
         // merge, update, refund, needs-human, retitle and a review rerun.
@@ -1067,6 +1067,7 @@ pub(super) fn slim_run(run: &Value) -> Value {
         "head_branch": run["head_branch"],
         "display_title": run["display_title"],
         "status": run["status"],
+        "created_at": run["created_at"],
         "run_started_at": run["run_started_at"],
         "updated_at": run["updated_at"],
         "repository": {"full_name": run["repository"]["full_name"]},
@@ -1081,7 +1082,7 @@ pub(super) fn slim_runs(list: &Value) -> Value {
         .map_or(&[][..], Vec::as_slice);
     let slim = |run: &Value| {
         let mut slim = slim_run(run);
-        for key in ["conclusion", "run_attempt", "created_at", "workflow_id"] {
+        for key in ["conclusion", "run_attempt", "workflow_id"] {
             slim[key] = run[key].clone();
         }
         slim
@@ -1583,6 +1584,12 @@ pub(super) fn review_hold(config: &Config, pull: &Value) -> Option<ReviewHold> {
     if !config.policy.assign_holds {
         return None;
     }
+    operator_review_request(config, pull)
+}
+
+/// Whether the operator's review is requested on `pull`, or the requests
+/// were not all read, whatever `assignHolds` says: the hold it would be.
+pub(super) fn operator_review_request(config: &Config, pull: &Value) -> Option<ReviewHold> {
     if pull.pointer("/reviewRequests/pageInfo/hasNextPage") != Some(&Value::Bool(false))
         || pull
             .pointer("/reviewRequests/nodes")

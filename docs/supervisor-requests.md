@@ -564,6 +564,12 @@ Unknown actions, unknown fields and incomplete evidence refuse the whole batch
 before any write, including its reservation in the log. No request can select an
 API endpoint, configuration file, credential, assignee or arbitrary label.
 
+No request asks for a fresh review of a pull request. Re-reviews of a bot
+PR's stale change request come from the pass's own `pr.staleReviewReruns`
+setting ([reviews](pass/reviews.md#fresh-reviews-of-stale-change-requests)),
+which already owns the review claims, reservations, pacing and poll holds; the
+supervisor can only report such a PR.
+
 ## Configuration
 
 ### v1 compatibility baseline

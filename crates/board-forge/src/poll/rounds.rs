@@ -273,6 +273,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             checks_from: marker.checks_from.clone(),
             review_head: None,
             review_at: None,
+            re_review: None,
+            re_review_at: None,
         };
         self.mark_claim(
             repo,

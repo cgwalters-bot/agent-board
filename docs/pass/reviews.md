@@ -312,9 +312,34 @@ In an isolated pilot, check that the poll counts a completed native verdict
 on the requested head and that dispatching a superseded head publishes none.
 Do not set Tracker's shared `pr.reviewPools` just for this pilot: the other
 followed repositories and ordinary review admission still need coordinated
-deployment. Stale-review selection, the supervisor's per-pass cap and the
-poll hold during a refresh are follow-up work under
-[#1258](https://github.com/cgwalters-forge/agent-board/issues/1258).
+deployment.
+
+### Fresh reviews of stale change requests
+
+`pr.staleReviewReruns` (off by default,
+[#1258](https://github.com/cgwalters-forge/agent-board/issues/1258)) is the
+pass's own refresh of an old verdict, not a supervisor executor action: the
+pass already owns review claims, reservations, pacing, `wip` and the poll's
+holds. The threat it stops is one old change request of the review job's
+spending fix rounds or a stop on a head no one reviewed again. Where the
+job's counted change request on the head of the bot's fork PR is older than
+`pr.staleReviewHours` (default 24) and would alone start a fix round or stop
+it, the pass re-runs that verdict's own `pull_request_target` run whole, or
+with `pr.reviewPools` starts the job again for the head. The re-run attempt
+reviews the same head with the base-owned workflow as it was at the run's
+first event (GitHub re-runs that event), so it does not pick up a review task
+changed since; a start with `pr.reviewPools` runs the default branch as it is
+now. A verdict counts only within its run's latest attempt, so the pass counts
+the fresh review and nothing else. An approved
+head, an operator verdict, a hold or `needs-human`, the operator's review
+requested and a round in flight are never refreshed, so no counted approval
+is displaced. The request is claimed and reserved before it is sent, under a
+key apart from the head's first start, so it is asked once a head; at most
+`pr.staleReviewReruns` (0 to 10) a pass, each a `--max-dispatch` and
+`--max-writes` step. The [poll](../poll.md) gives the details.
+
+Refreshing only verdicts that predate the repository's current review task
+is not implemented: there is no trusted read of the review task's revision.
 
 [dispatch-wrapper]: https://github.com/cgwalters-forge/actions/pull/198
 

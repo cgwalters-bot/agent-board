@@ -61,6 +61,8 @@ pub struct Caps {
     pub(crate) stalled_head_reports: Cell<usize>,
     // `stopLapses`, shared the same way.
     pub(crate) stop_lapses: Cell<usize>,
+    // `staleReviewReruns`, shared the same way.
+    pub(crate) stale_review_reruns: Cell<usize>,
     written: Cell<usize>,
     held: Cell<usize>,
 }

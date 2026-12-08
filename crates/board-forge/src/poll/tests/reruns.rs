@@ -3084,3 +3084,358 @@ fn own_space_table() {
         assert_eq!(cfg.writes_in(repo), ours, "{repo}");
     }
 }
+
+/// `staleReviewReruns` (agent-board#1258): a counted change request of the
+/// review job's older than `staleReviewHours`, which alone would take a fix
+/// round, gets one fresh review of the head first: its own
+/// `pull_request_target` run is re-run whole, or with `reviewPools` the job
+/// starts again under a key apart from the head's first start. Claimed and
+/// reserved before the request, it is asked once a head.
+#[test]
+fn a_stale_change_request_gets_one_fresh_review() {
+    let follow = [REPO.to_owned()];
+    let comments = format!("repos/{REPO}/issues/470/comments?per_page=100");
+    let rerun = format!("POST repos/{REPO}/actions/runs/{REVIEW_RUN}/rerun");
+    let dispatches = format!("POST repos/{REPO}/actions/workflows/review.yml/dispatches");
+    let short_head = short(HEAD);
+    let re_review = format!("{RE_REVIEW} {REPO}#470 {short_head}:");
+    let fix = format!("{REPO}#470 {short_head} fix:");
+    let requested =
+        format!("{REPO}#470 {short_head} wait: a fresh review of {short_head} was requested");
+    let changes = json!({"contexts": {"review": {"state": "FAILURE"}}});
+    let with = |more: Value| {
+        let mut change = changes.clone();
+        for (key, value) in more.as_object().unwrap() {
+            change[key] = value.clone();
+        }
+        change
+    };
+    let claim_at = |from: String, at: &str| {
+        json!([{"id": 7, "user": {"login": BOT}, "created_at": at,
+            "body": format!("<!-- {CLAIM}: {} -->", json!({"from": from}))}])
+    };
+    let claim = |from: String| claim_at(from, "2026-10-12T01:59:00Z");
+    // After the run's creation and before the change request.
+    let retargeted =
+        with(json!({"baseChange": {"nodes": [{"createdAt": "2026-10-12T00:55:00Z"}]}}));
+    let fix_after = json!([{"id": 5, "user": {"login": BOT},
+        "body": marker_body(&json!({"rounds": 1, "sha": "older", "run": 123, "at": "2026-10-12T01:30:00Z"}), "Round.")}]);
+    let fresh_writes = |sent: &str| {
+        vec![
+            format!("POST repos/{REPO}/issues/470/comments"),
+            format!("PATCH repos/{REPO}/issues/comments/99"),
+            sent.to_owned(),
+        ]
+    };
+    let out_of_rounds = json!([{"id": 5, "user": {"login": BOT},
+        "body": marker_body(&json!({"rounds": FIX_ROUNDS, "sha": "older"}), "Old round.")}]);
+    // Name, the pull request's changes, `staleReviewReruns`, then
+    // `staleReviewHours`, `reviewPools`, the comments (null: the recorded
+    // ones), the run's changed fields, the pass (`asked`: fresh reviews
+    // asked for already, `dispatch`: `--max-dispatch`, `held`: a repository
+    // the pass does not write in, `recovery`: `agentRecovery`, `fix_run`:
+    // the status of the marker's fix run), the start of the line, what ends an
+    // apply's and the writes of an apply.
+    type Case<'a> = (
+        &'a str,
+        Value,
+        usize,
+        u64,
+        bool,
+        Value,
+        Value,
+        Value,
+        String,
+        &'a str,
+        Vec<String>,
+    );
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        ("a stale change request is re-run", changes.clone(), 1, 1, false, Value::Null, json!({}), json!({}), re_review.clone(),
+            "-> re-run", fresh_writes(&rerun)),
+        ("with reviewPools the job starts again", changes.clone(), 1, 1, true, Value::Null, json!({}), json!({}), re_review.clone(),
+            "-> started on pool-a", fresh_writes(&dispatches)),
+        ("a head out of fix rounds is re-reviewed rather than stopped", changes.clone(), 1, 1, false, out_of_rounds.clone(),
+            json!({}), json!({}), re_review.clone(), "-> re-run", fresh_writes(&rerun)),
+        ("off by default it takes a fix round", changes.clone(), 0, 1, false, Value::Null, json!({}), json!({}), fix.clone(), "", vec![]),
+        ("a young change request takes a fix round", changes.clone(), 1, 2, false, Value::Null, json!({}), json!({}), fix.clone(), "", vec![]),
+        ("an approved head is not re-reviewed", json!({}), 1, 1, false, Value::Null, json!({}), json!({}),
+            format!("{REPO}#470 {short_head} merge:"), "", vec![]),
+        ("an operator's change request is not re-reviewed",
+            with(json!({"reviews": {"nodes": [review("CHANGES_REQUESTED", user("cgwalters"), HEAD, ""), review("CHANGES_REQUESTED", job(), HEAD, "")]}})),
+            1, 1, false, Value::Null, json!({}), json!({}), fix.clone(), "", vec![]),
+        ("a held head is not re-reviewed", with(json!({"labels": {"nodes": [{"name": HOLD_LABEL}]}})), 1, 1, false,
+            Value::Null, json!({}), json!({}), format!("{REPO}#470 {short_head} skip:"), "", vec![]),
+        ("nor one held for the supervisor", with(json!({"labels": {"nodes": [{"name": crate::stop::SUPERVISOR_LABEL}]}})), 1, 1, false,
+            Value::Null, json!({}), json!({}), format!("{REPO}#470 {short_head} skip:"), "", vec![]),
+        ("nor a stopped one", with(json!({"labels": {"nodes": [{"name": LABEL}]}})), 1, 1, false,
+            out_of_rounds.clone(), json!({}), json!({}), format!("{REPO}#470 {short_head} skip: labelled {LABEL}"), "", vec![]),
+        ("a private repository's job verdict does not count", with(json!({"baseRepository": {"nameWithOwner": REPO,
+            "isPrivate": true, "defaultBranchRef": {"name": "main"}}})), 1, 1, false, Value::Null, json!({}), json!({}),
+            format!("{REPO}#470 {short_head} wait: {NO_REVIEW}"), "", vec![]),
+        ("a change request of another head is not re-reviewed",
+            json!({"reviews": {"nodes": [review("CHANGES_REQUESTED", job(), "older", "")]}}), 1, 1, false, Value::Null, json!({}),
+            json!({}), format!("{REPO}#470 {short_head} wait: {NO_REVIEW}"), "", vec![]),
+        ("a repository the pass does not write in keeps its fix round", changes.clone(), 1, 1, false, Value::Null, json!({}),
+            json!({"held": true}), fix.clone(), "", vec![]),
+        ("a fresh review claimed elsewhere is waited for", changes.clone(), 1, 1, false, claim(format!("{RE_REVIEW}:{HEAD}")),
+            json!({}), json!({}), requested.clone(), "", vec![]),
+        ("so is one claimed elsewhere with reviewPools", changes.clone(), 1, 1, true, claim(format!("{REVIEW}:{HEAD}/stale")),
+            json!({}), json!({}), requested.clone(), "", vec![]),
+        ("the cap holds", changes.clone(), 1, 1, false, Value::Null, json!({}), json!({"asked": 1}), re_review.clone(),
+            "-> held by pr.staleReviewReruns", vec![]),
+        ("--max-dispatch holds it", changes.clone(), 1, 1, false, Value::Null, json!({}), json!({"dispatch": 0}), re_review.clone(),
+            "-> held by --max-dispatch", vec![]),
+        // By its creation: a rerun moves its latest attempt's start.
+        ("a run past GitHub's rerun window is reported, not re-run", changes.clone(), 1, 1, false, Value::Null,
+            json!({"created_at": "2026-09-01T00:00:00Z", "run_started_at": "2026-10-12T00:50:00Z"}), json!({}), fix.clone(), "", vec![]),
+        ("a run kept without its creation is read again", changes.clone(), 1, 1, false, Value::Null, json!({}),
+            json!({"cached": true}), re_review.clone(), "-> re-run", fresh_writes(&rerun)),
+        // Re-run, it would review against the old base yet pass the new
+        // base's merge gate; a start with reviewPools runs on the new one.
+        ("a run created before a retarget is not re-run", retargeted.clone(), 1, 1, false, Value::Null, json!({}), json!({}),
+            fix.clone(), "", vec![]),
+        ("with reviewPools a retargeted head starts again", retargeted.clone(), 1, 1, true, Value::Null, json!({}), json!({}),
+            re_review.clone(), "-> started on pool-a", fresh_writes(&dispatches)),
+        ("an operator review request holds it without assignHolds",
+            with(json!({"reviewRequests": {"nodes": [{"requestedReviewer": {"login": "cgwalters"}}], "pageInfo": {"hasNextPage": false}}})),
+            1, 1, false, Value::Null, json!({}), json!({}), fix.clone(), "", vec![]),
+        ("with agentRecovery an exhausted head is re-reviewed rather than triaged", changes.clone(), 1, 1, false,
+            out_of_rounds.clone(), json!({}), json!({"recovery": true}), re_review.clone(), "-> re-run", fresh_writes(&rerun)),
+        ("a fix that pushed this head and still runs keeps it", changes.clone(), 1, 1, false, fix_after.clone(), json!({}),
+            json!({"fix_run": "in_progress"}), fix.clone(), "", vec![]),
+        ("one that ended does not", changes.clone(), 1, 1, false, fix_after.clone(), json!({}),
+            json!({"fix_run": "completed"}), re_review.clone(), "-> re-run", fresh_writes(&rerun)),
+        // The fresh start's run is not the verdict's, which would count again.
+        ("with reviewPools a fresh review that gave no verdict sets the old one aside", changes.clone(), 1, 1, true,
+            claim_at(format!("{REVIEW}:{HEAD}/stale"), "2026-10-12T01:10:00Z"), json!({}), json!({}),
+            format!("{REPO}#470 {short_head} wait: the fresh review of {short_head}"), "", vec![]),
+    ];
+    for (name, change, reruns, hours, pools, read, run, setup, line, done, writes) in cases {
+        for apply in [false, true] {
+            let mut fake = github();
+            fake.pulls.insert(470, pull("pull-470", change.clone()));
+            if !read.is_null() {
+                fake.page(&comments, None, None, read.clone());
+            }
+            let data = &mut fake
+                .rest
+                .get_mut(&format!("{API_ROOT}repos/{REPO}/actions/runs/{REVIEW_RUN}"))
+                .unwrap()
+                .3;
+            for (key, value) in run.as_object().unwrap() {
+                data[key] = value.clone();
+            }
+            let mut cfg = config();
+            cfg.policy.stale_review_reruns = reruns;
+            cfg.policy.stale_review_hours = hours;
+            if pools {
+                cfg.policy.review_pools = vec!["pool-a".into()];
+                fake.page(
+                    &format!("repos/{REPO}/actions/workflows/review.yml/runs?event={DISPATCH_EVENT}&created=%3E%3D2026-10-11&per_page={REVIEW_DISPATCH_READS}"),
+                    None,
+                    None,
+                    json!({"workflow_runs": []}),
+                );
+            }
+            cfg.policy.agent_recovery = setup["recovery"] == true;
+            if let Some(status) = setup["fix_run"].as_str() {
+                fake.page(
+                    &format!("repos/{}/actions/runs/123", cfg.dispatch_repo),
+                    None,
+                    None,
+                    json!({"id": 123, "status": status}),
+                );
+            }
+            if setup["held"] == true {
+                // Not our own space once the caller is elsewhere.
+                cfg.dispatch_repo = "elsewhere/tracker".into();
+                cfg.policy.own_space_only = true;
+            }
+            let caps = caps::Caps::new(caps::Limits {
+                dispatch: setup["dispatch"].as_u64().map(|n| n as usize),
+                ..Default::default()
+            });
+            caps.stale_review_reruns
+                .set(setup["asked"].as_u64().unwrap_or(0) as usize);
+            let mut state = State::default();
+            if setup["cached"] == true {
+                // Answered 304 by its ETag, as a run's that is done is.
+                let mut kept = job_run(&HEAD.into());
+                kept.as_object_mut().unwrap().remove("created_at");
+                state.responses.insert(
+                    format!("{API_ROOT}repos/{REPO}/actions/runs/{REVIEW_RUN}"),
+                    json!({"etag": "\"r1\"", "body": kept}),
+                );
+            }
+            let dispatcher = Fake::default();
+            let outcome = run_capped(
+                &fake,
+                &fake,
+                &cfg,
+                state,
+                (&[], &follow),
+                if apply { applying(&dispatcher) } else { None },
+                Some(&caps),
+                now(),
+            )
+            .unwrap();
+            assert_eq!(outcome.errors, 0, "{name}: {:?}", outcome.lines);
+            let got = outcome
+                .lines
+                .iter()
+                .find(|l| l.contains(&format!("{REPO}#470")))
+                .unwrap();
+            assert!(got.starts_with(&line), "{name} (apply {apply}): {got}");
+            if name.contains("window") {
+                assert!(
+                    got.contains("too old for GitHub to re-run"),
+                    "{name}: {got}"
+                );
+            }
+            let fresh = |w: &String| w.ends_with("/rerun") || w.ends_with("/dispatches");
+            let sent: Vec<String> = written(&fake.writes).into_iter().filter(fresh).collect();
+            // A held step says so in a preview too.
+            if apply || done.starts_with("-> held") {
+                assert!(got.ends_with(done), "{name} (apply {apply}): {got}");
+            }
+            if apply {
+                if writes.is_empty() {
+                    assert_eq!(sent, Vec::<String>::new(), "{name}");
+                } else {
+                    assert_eq!(written(&fake.writes), writes, "{name}");
+                }
+            } else {
+                assert!(fake.writes.borrow().is_empty(), "{name}");
+            }
+            // Only a fix round starts the caller's dispatch workflow.
+            assert_eq!(
+                dispatcher.writes.borrow().is_empty(),
+                !apply || line != fix,
+                "{name}"
+            );
+        }
+    }
+}
+
+/// The fresh review is asked once a head: the reservation its marker
+/// records is waited on, then the change request is left to drive the fix
+/// round as before, never re-run again; a refused rerun is said on its line
+/// and reserved too.
+#[test]
+fn a_stale_review_rerun_is_reserved_once_a_head() {
+    let follow = [REPO.to_owned()];
+    let comments = format!("repos/{REPO}/issues/470/comments?per_page=100");
+    let rerun = format!("{API_ROOT}repos/{REPO}/actions/runs/{REVIEW_RUN}/rerun");
+    let short_head = short(HEAD);
+    for refused in [false, true] {
+        let mut fake = github();
+        fake.pulls.insert(
+            470,
+            pull(
+                "pull-470",
+                json!({"contexts": {"review": {"state": "FAILURE"}}}),
+            ),
+        );
+        fake.page(&comments, None, None, json!([]));
+        if refused {
+            fake.answers.borrow_mut().insert(
+                rerun.clone(),
+                vec![(403, json!({"message": "Unable to retry this workflow run"}))],
+            );
+        }
+        let mut cfg = config();
+        cfg.policy.stale_review_reruns = 3;
+        cfg.policy.stale_review_hours = 1;
+        let dispatcher = Fake::default();
+        let first = run(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            &[],
+            &follow,
+            applying(&dispatcher),
+            now(),
+        )
+        .unwrap();
+        let got = first.lines.iter().find(|l| l.contains("#470")).unwrap();
+        let done = match refused {
+            false => "-> re-run".to_owned(),
+            true => format!(
+                "-> not re-run: POST repos/{REPO}/actions/runs/{REVIEW_RUN}/rerun: GitHub HTTP status 403: Unable to retry this workflow run"
+            ),
+        };
+        assert!(got.starts_with(RE_REVIEW) && got.ends_with(&done), "{got}");
+        let body = fake
+            .writes
+            .borrow()
+            .iter()
+            .find(|(w, _)| w.contains("PATCH") && w.ends_with("/comments/99"))
+            .unwrap()
+            .1["body"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let state = parse_marker(MARKER, &body).unwrap();
+        assert_eq!(state["re_review"], HEAD);
+        assert_eq!(state["re_review_at"], "2026-10-12T02:00:00Z");
+        fake.page(
+            &comments,
+            None,
+            None,
+            json!([{"id": 99, "user": {"login": BOT}, "created_at": "2026-10-12T02:00:00Z", "body": body}]),
+        );
+        // While the rerun may yet begin, the old verdict waits; a rerun that
+        // never began (as a refused one) leaves it the fix round it would
+        // have taken, and no pass asks again.
+        for (at, expected) in [
+            (
+                now() + time::Duration::minutes(5),
+                format!("{REPO}#470 {short_head} wait: a fresh review"),
+            ),
+            (
+                now() + time::Duration::hours(1),
+                format!("{REPO}#470 {short_head} fix:"),
+            ),
+        ] {
+            fake.writes.borrow_mut().clear();
+            let later = run(&fake, &fake, &cfg, State::default(), &[], &follow, None, at).unwrap();
+            let got = later.lines.iter().find(|l| l.contains("#470")).unwrap();
+            assert!(got.starts_with(&expected), "refused {refused}: {got}");
+            assert!(fake.writes.borrow().is_empty());
+        }
+        // A rerun that began moves the run's latest attempt past the old
+        // verdict, which no longer counts: the head waits for its review,
+        // and, ended with none, waits on as any unreviewed head does.
+        for status in ["in_progress", "completed"] {
+            let data = &mut fake
+                .rest
+                .get_mut(&format!("{API_ROOT}repos/{REPO}/actions/runs/{REVIEW_RUN}"))
+                .unwrap()
+                .3;
+            data["run_started_at"] = "2026-10-12T02:01:00Z".into();
+            data["updated_at"] = "2026-10-12T02:30:00Z".into();
+            data["status"] = status.into();
+            let rerun_of = data.clone();
+            let at = now() + time::Duration::hours(1);
+            let later = run(&fake, &fake, &cfg, State::default(), &[], &follow, None, at).unwrap();
+            let got = later.lines.iter().find(|l| l.contains("#470")).unwrap();
+            let expected = format!("{REPO}#470 {short_head} wait: {NO_REVIEW}");
+            assert!(got.starts_with(&expected), "{status}: {got}");
+            assert!(fake.writes.borrow().is_empty());
+            // A rerun still going holds a `wip` slot against the next start.
+            cfg.policy.wip = Some(Wip {
+                wip: 1,
+                active: 0,
+                held: None,
+            });
+            let mut pass = Pass::new(&fake, &fake, &cfg, at);
+            let marked = [json!({"id": 99, "user": {"login": BOT}, "body": body})];
+            pass.stale_running(&fake.pulls[&470], &marked, Some(&rerun_of));
+            assert_eq!(pass.admits().is_err(), status == "in_progress", "{status}");
+            drop(pass);
+            cfg.policy.wip = None;
+        }
+    }
+}

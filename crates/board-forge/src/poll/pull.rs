@@ -812,6 +812,39 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 };
             }
         }
+        if !review_only {
+            self.stale_running(&pull, &comments, review_run.as_ref());
+        }
+        // A stale change request of the review job's, where it alone would
+        // start a fix round or stop the head, gets a fresh review first
+        // (agent-board#1258). Not over an operator answer, a stack step or a
+        // round in flight, nor one that pushed this head and may still run.
+        if self.config.policy.stale_review_reruns > 0
+            && !merge_only
+            && !promoted
+            && !missing_data
+            && !stack_step
+            && !queue_stop
+            && retarget.is_none()
+            && stale.is_none()
+            && answer.is_empty()
+            && !recovery::pending(&marker)
+            // With `agentRecovery` exhausted rounds come as triage.
+            && matches!(decision.action, "fix" | "needs-human" | "triage")
+            && checks.failed.is_empty()
+            && pull["mergeable"] != CONFLICTING
+            && !placeholder_commits(&pull)
+            && fix_run.as_ref().is_none_or(|r| r["status"] == "completed")
+            && let Some(run) = self.stale_review(
+                repo,
+                &pull,
+                (&marker, &comments),
+                review_run.as_ref(),
+                &mut decision,
+            )?
+        {
+            review_rerun = Some((run, None));
+        }
         // Recovery can replace an exhausted fix with a fresh decision. Keep
         // its origin until the pass has planned and scoped that next step.
         let fix_exhausted = decision.fix_exhausted;
@@ -967,11 +1000,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             (true, None) => step_kind(decision.action),
         };
         // With `reviewPools` a review start or rerun is a dispatch, taken
-        // once every pull request is decided, in Priority order.
+        // once every pull request is decided, in Priority order, and so is
+        // a fresh review of a stale change request with or without them.
         let deferred = answer.is_empty()
             && retarget.is_none()
-            && !self.config.policy.review_pools.is_empty()
-            && matches!(decision.action, REVIEW | REVIEW_RERUN);
+            && (decision.action == RE_REVIEW
+                || !self.config.policy.review_pools.is_empty()
+                    && matches!(decision.action, REVIEW | REVIEW_RERUN));
         let caps = self.caps.zip(kind).filter(|_| !deferred);
         if review_only && caps.is_some_and(|(caps, kind)| caps.full(kind)) {
             return Err(PrioritySkip("dispatch capped").into());
@@ -1483,7 +1518,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // A rerun's line leads with it, `review rerun OWNER/REPO#N …`.
         let line = if action == "merge" && reason.starts_with("approved by the operator at ") {
             format!("merge {repo}#{number}: {reason}{done}")
-        } else if matches!(action, REVIEW | REVIEW_RERUN | RUN_RERUN | CHECK_RERUN) {
+        } else if matches!(
+            action,
+            REVIEW | REVIEW_RERUN | RE_REVIEW | RUN_RERUN | CHECK_RERUN
+        ) {
             format!("{action} {repo}#{number} {}: {reason}{done}", short(head))
         } else {
             format!("{repo}#{number} {} {action}: {reason}{done}", short(head))

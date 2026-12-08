@@ -1030,6 +1030,8 @@ pub(crate) fn charge_planned_fix<R: Rest, G: Transport>(
         answering: false,
         review_head: None,
         review_at: None,
+        re_review: None,
+        re_review_at: None,
         ..carried
     };
     pass.mark_claim(

@@ -140,6 +140,8 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stopRepeatedEmpty",
     "landableFirst",
     "stopLapses",
+    "staleReviewReruns",
+    "staleReviewHours",
     "fixRecommendations",
 ];
 
@@ -348,6 +350,15 @@ pub struct PollPolicy {
     /// so that the PR is followed again ([`Pass::stop_lapse`]). 0 (the
     /// default) keeps every such stop.
     pub stop_lapses: usize,
+    /// `staleReviewReruns` (agent-board#1258): the most fresh reviews one
+    /// pass asks for, of the bot's fork PRs whose counted change request by
+    /// the review job is older than `staleReviewHours`, in place of the fix
+    /// round or stop it would drive ([`Pass::stale_review`]). 0 (the
+    /// default) asks for none.
+    pub stale_review_reruns: usize,
+    /// `staleReviewHours`: how old that change request must be;
+    /// [`STALE_REVIEW_HOURS`] where unset.
+    pub stale_review_hours: u64,
     /// `fixRecommendations` (agent-board#1189): a bot PR's decision line
     /// reports the recommendation its recorded fix run left for the head
     /// ([`super::recommendations`]). Report only; off by default.
@@ -881,6 +892,10 @@ pub struct PrOptions {
     #[serde(default)]
     pub stop_lapses: usize,
     #[serde(default)]
+    pub stale_review_reruns: usize,
+    #[serde(default)]
+    pub stale_review_hours: Option<u64>,
+    #[serde(default)]
     pub fix_recommendations: bool,
 }
 
@@ -942,6 +957,10 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.stop_lapses > 0 {
             options.field("stop_lapses", &self.stop_lapses);
+        }
+        if self.stale_review_reruns > 0 {
+            options.field("stale_review_reruns", &self.stale_review_reruns);
+            options.field("stale_review_hours", &self.stale_review_hours);
         }
         if self.wait_runner_timeouts {
             options.field("wait_runner_timeouts", &true);
@@ -1116,6 +1135,15 @@ impl PrOptions {
             self.stop_lapses <= STOP_LAPSE_LIMIT,
             "{at}stopLapses is not 0 to {STOP_LAPSE_LIMIT}"
         );
+        ensure!(
+            self.stale_review_reruns <= STALE_REVIEW_RERUN_LIMIT,
+            "{at}staleReviewReruns is not 0 to {STALE_REVIEW_RERUN_LIMIT}"
+        );
+        ensure!(
+            self.stale_review_hours
+                .is_none_or(|h| (1..=STALE_REVIEW_HOURS_LIMIT).contains(&h)),
+            "{at}staleReviewHours is not 1 to {STALE_REVIEW_HOURS_LIMIT}"
+        );
         Ok(())
     }
 
@@ -1161,6 +1189,8 @@ impl PrOptions {
             stop_repeated_empty,
             landable_first,
             stop_lapses,
+            stale_review_reruns,
+            stale_review_hours,
             fix_recommendations,
         } = self.clone();
         policy.maintainers = maintainers
@@ -1205,6 +1235,8 @@ impl PrOptions {
         policy.stop_repeated_empty = stop_repeated_empty;
         policy.landable_first = landable_first;
         policy.stop_lapses = stop_lapses;
+        policy.stale_review_reruns = stale_review_reruns;
+        policy.stale_review_hours = stale_review_hours.unwrap_or(STALE_REVIEW_HOURS);
         policy.fix_recommendations = fix_recommendations;
     }
 }
@@ -1379,6 +1411,8 @@ impl PollPolicy {
             stop_repeated_empty: false,
             landable_first: false,
             stop_lapses: 0,
+            stale_review_reruns: 0,
+            stale_review_hours: STALE_REVIEW_HOURS,
             fix_recommendations: false,
             check_reruns: false,
             wait_runner_timeouts: false,

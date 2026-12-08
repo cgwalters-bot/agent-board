@@ -119,17 +119,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             text(r, "/commit/oid") == head
                 && cited_run(text(r, "/body")).is_some_and(|(at, cited)| at == repo && cited == id)
         });
-        let since_base = match base_changed(pull) {
-            None => true,
-            Some(changed) => changed
-                .zip(timestamp(run["created_at"].as_str()))
-                .is_some_and(|(changed, created)| created > changed),
-        };
         if run["status"] != "completed"
             || !REVIEW_RERUN_CONCLUSIONS.contains(&conclusion)
             || !reviews_head(pull, run, self.config)
             || cited
-            || !since_base
+            || !created_since_base(pull, run)
         {
             return Ok(None);
         }
@@ -433,7 +427,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// Whether one more start or rerun fits, of any round, triage or review:
     /// with [`PollPolicy::wip`], within the pass's `wip`, counting the runs
     /// active besides, with `reviewPools` the review job's
-    /// ([`Outcome::reviewing`]), and every run this pass started, as its
+    /// ([`Outcome::reviewing`]), without it a fresh review's rerun still
+    /// going ([`Self::stale_running`]), and every run this pass started, as its
     /// `--max-dispatch` and pacing bound them too; without, as a standalone
     /// poll or a pass with no work to schedule, within
     /// [`POLL_DISPATCH_LIMIT`]. Else why not.
@@ -457,7 +452,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if let Some(why) = wip.held.as_ref().or(unread) {
             return Err(why.clone());
         }
-        let active = wip.active + reviewing + started;
+        let active = wip.active + reviewing + self.re_reviewing + started;
         if active >= wip.wip {
             return Err(format!("wip: {active} of {} runs active", wip.wip));
         }
@@ -510,25 +505,39 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// admitted ([`Self::admits`]) before anything is written: what came of
     /// it, and whether it was taken, or in a preview would be.
     pub(super) fn take_review(&mut self, review: &Deferred) -> Result<(Option<String>, bool)> {
-        self.rest.start_kind(review.action);
+        let pools = !self.config.policy.review_pools.is_empty();
+        let stale = review.action == RE_REVIEW;
+        // A fresh review is a review start or rerun to what counts starts.
+        let kind = match (stale, pools) {
+            (true, true) => REVIEW,
+            (true, false) => REVIEW_RERUN,
+            (false, _) => review.action,
+        };
+        self.rest.start_kind(kind);
         if let Some(apply) = &self.apply {
-            apply.dispatcher.start_kind(review.action);
+            apply.dispatcher.start_kind(kind);
         }
-        if let Some(held) = self.caps.and_then(|caps| caps.check(Kind::Dispatch)) {
+        // A fresh review's claim and marker are writes besides its run.
+        let held = self.caps.and_then(|caps| {
+            caps.check(Kind::Dispatch)
+                .or_else(|| stale.then(|| caps.check(Kind::Write)).flatten())
+        });
+        if let Some(held) = held.or_else(|| stale.then(|| self.stale_full()).flatten()) {
             return Ok((Some(held), false));
         }
         if let Err(why) = self.admits() {
-            let verb = if review.action == REVIEW {
-                "started"
-            } else {
-                "re-run"
-            };
+            let verb = if kind == REVIEW { "started" } else { "re-run" };
             return Ok((Some(format!("not {verb}: {why}")), false));
         }
         let before = self.writes;
         let (repo, pull) = (review.repo.as_str(), &review.pull);
         let stack_guard =
             self.config.policy.stack_recovery && text(pull, "/author/login") == self.config.bot;
+        // A fresh review replaces a change request: one the operator or the
+        // job gave since, or a hold put on, keeps it from going ahead.
+        if stale && let Some(why) = self.stale_admission(repo, pull, review.number)? {
+            return Ok((Some(format!("not taken: {why}")), false));
+        }
         if stack_guard
             || ordinary_reviews(self.config, repo)
             || self.config.policy.hold_dependencies
@@ -577,14 +586,30 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 self.dispatched += usize::from(asked);
                 done.map(Some)
             }
+            Some(apply) if stale && !pools => {
+                let (run, _) = review
+                    .run
+                    .clone()
+                    .context("a stale review rerun without its run")?;
+                let fix = apply.pools.clone();
+                self.stale_rerun(repo, pull, (&review.marker, &review.comments), run, &fix)
+                    .map(Some)
+            }
             Some(_) => self
-                .review_start(repo, pull, (&review.marker, &review.comments))
+                .review_start(repo, pull, (&review.marker, &review.comments), stale)
                 .map(Some),
         };
+        let taken = self.apply.is_none() || self.writes > before;
         if let Some(caps) = self.caps
-            && (self.apply.is_none() || self.writes > before)
+            && taken
         {
             caps.count(Kind::Dispatch);
+            if stale {
+                caps.count(Kind::Write);
+            }
+        }
+        if stale && taken {
+            self.stale_taken();
         }
         let done = done?;
         let ran = done.as_ref().is_none_or(|d| !d.starts_with("not "));
@@ -599,12 +624,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// as a check rerun is ([`Self::rerun_checks`]): an overlapping pass
     /// that read the same comments loses the claim, and one that reads them
     /// later finds the reservation ([`Self::review_unlisted`]), so a start
-    /// whose answer was lost is never sent again.
+    /// whose answer was lost is never sent again. A `stale` start, a fresh
+    /// review ([`Self::stale_review`]), is reserved under its own key
+    /// ([`stale_reviews::stale_key`]), apart from the head's first start.
     pub(super) fn review_start(
         &mut self,
         repo: &str,
         pull: &Value,
         (marker, read): (&Marker, &[Value]),
+        stale: bool,
     ) -> Result<String> {
         let workflow = review_workflow(self.config, repo)
             .map(str::to_owned)
@@ -625,7 +653,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             "the default branch of {repo} was not read"
         );
         let head = text(pull, "/headRefOid");
-        let state = json!({"from": format!("{REVIEW}:{}", review_key(pull))});
+        let key = match stale {
+            true => stale_reviews::stale_key(head),
+            false => review_key(pull),
+        };
+        let state = json!({"from": format!("{REVIEW}:{key}")});
         let claim = match self.claim(repo, number, marker, read, (state, REVIEW_START))? {
             Ok(claim) => claim,
             Err((id, _)) => {
@@ -634,9 +666,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 ));
             }
         };
+        let at = self.now.format(&Rfc3339)?;
         let mut reserved = Marker {
-            review_head: Some(review_key(pull)),
-            review_at: Some(self.now.format(&Rfc3339)?),
+            review_head: Some(key),
+            review_at: Some(at.clone()),
+            re_review: stale.then(|| head.to_owned()),
+            re_review_at: stale.then_some(at),
             ..marker.clone()
         };
         let text = format!(

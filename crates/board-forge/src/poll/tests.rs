@@ -99,7 +99,7 @@ const REVIEW_RUN: u64 = 38545967203;
 /// reviews [`review`] and [`later`] submit.
 fn job_run(head: &Value) -> Value {
     json!({"id": REVIEW_RUN, "path": ".github/workflows/review.yml", "event": "pull_request_target",
-            "head_sha": head, "status": "completed", "run_started_at": "2026-10-12T00:50:00Z",
+            "head_sha": head, "status": "completed", "created_at": "2026-10-12T00:50:00Z", "run_started_at": "2026-10-12T00:50:00Z",
             "updated_at": "2026-10-12T01:45:00Z", "repository": {"full_name": REPO}})
 }
 

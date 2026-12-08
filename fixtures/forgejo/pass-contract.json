@@ -313,6 +313,8 @@
     "pr.reviewFailureReruns": {"verdict": "refused", "reason": "PR follow-up (stage 2) reruns GitHub Actions review runs"},
     "pr.baseFailures": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub's check rollup of the base branch"},
     "pr.stopLapses": {"verdict": "refused", "reason": "PR follow-up (stage 2) removes GitHub review requests"},
+    "pr.staleReviewReruns": {"verdict": "refused", "reason": "PR follow-up (stage 2) reruns GitHub Actions review runs"},
+    "pr.staleReviewHours": {"verdict": "refused", "reason": "PR follow-up (stage 2) reruns GitHub Actions review runs"},
     "pr.waitRunnerTimeouts": {"verdict": "refused", "reason": "PR follow-up (stage 2) reads GitHub Actions jobs and check annotations"},
     "pr.supervisorHolds": {"verdict": "refused", "reason": "PR infrastructure holds (stage 2) use the GitHub supervisor executor"},
     "pr.ownSpaceOnly": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},

@@ -1392,6 +1392,53 @@ shows, a draft, a repository the pass does not write in and a stop without a
 readable time stay held. A priority review turn does not take a PR under a
 review hold, so its lapse waits for the ordinary walk.
 
+`staleReviewReruns` (pass: `pr.staleReviewReruns`, 0 to 10, default 0 for
+off, agent-board#1258) asks for a fresh review before an old change request
+of the review job's is charged a fix round or a stop. It stops one old
+verdict spending rounds or a person's attention on a head no one reviewed
+again. It applies on the legacy review route (not
+`pr.reviewDispatchRepositories`) to the bot's PR from its fork whose step
+would be `fix`, `needs-human` or (with `agentRecovery`) `triage` only because
+of the job's counted change request on the current head (no failed check,
+conflict or placeholder subject), where that was submitted more than
+`staleReviewHours` ago (pass: `pr.staleReviewHours`, 1 to 720, default 24). A
+PR with `hold`, `needs-infra-fix` or `needs-human`, the operator's review
+requested (whatever `assignHolds` says), an operator verdict on the head, a
+fix round in flight (a fix that pushed the head included, until its run ends
+or times out), pending recovery, an operator answer, a stack step or an
+infrastructure stop is left as before, and so is one in a repository whose
+writes are the operator's (`fixPlans`, `ownSpaceOnly`). The swap comes before
+the steps that hold a fix round on overlapping work or a recurring blocker:
+those guard pushes, and a fresh review pushes nothing. The step logs `re-review OWNER/REPO#N SHA: …`
+and is taken after every PR is decided, as a deferred review start is: the PR
+is read again first and nothing is sent if it was pushed, retargeted,
+labelled, held or reviewed since. Without `pr.reviewPools` the verdict's own
+`pull_request_target` run is re-run whole (`POST …/actions/runs/ID/rerun`).
+GitHub re-runs it with its first event, so the new attempt runs the workflow
+as the base had it then, on the same head; a verdict counts only within the
+run's latest attempt, so the old change request stops counting and the fresh
+review counts. Should that attempt end with no review, the head waits for one
+as any unreviewed head does (with `reruns`, a second failure is a person's).
+With `pr.reviewPools` the review job is started again for the head from the
+default branch as it is now, reserved under `HEAD/stale`, apart from the
+head's first start. Either way the request is claimed and its marker records
+`re_review` before it is sent, so a lost answer or a refusal is never sent
+again: a fresh review is asked once a head. Until the rerun can have begun
+(10 minutes), or with `pr.reviewPools` while the new run runs, the old verdict
+waits; one whose rerun never began, as a refused one, then takes the step it
+would have. With `pr.reviewPools`, once the new run ended with no verdict the
+old one is set aside and the head waits as an unreviewed head. A run created
+more than GitHub's 30-day rerun window ago is not re-run, and the step's
+reason says so. Nor is a run created before the PR's base last changed: its
+rerun would run the old base's workflow, yet start after the change and pass
+the merge gate. At most `staleReviewReruns` are taken a pass; the rest say
+`held by pr.staleReviewReruns` and are decided again next pass. Each is a
+`--max-dispatch` and `--max-writes` step, paced as a review rerun (fix pools)
+or a review start (`pr.reviewPools`), and counted toward `wip`, a rerun
+still going included on later passes. Refreshing
+only verdicts that predate the repository's current review task is not
+implemented: there is no trusted read of the task's revision yet.
+
 `fixRecommendations` (pass: `pr.fixRecommendations`, off by default,
 agent-board#1189) reports the recommendation a blocked fix run leaves, in the
 format of the tracker's fix profile (tracker#1898): one comment with an

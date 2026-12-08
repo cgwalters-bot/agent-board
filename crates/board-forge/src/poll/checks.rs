@@ -495,6 +495,19 @@ pub(super) fn base_changed(pull: &Value) -> Option<Option<OffsetDateTime>> {
         .or(Some(None))
 }
 
+/// Whether `run` was first created after the pull request's base last
+/// changed, if it did: a rerun runs the workflow as it was at the run's first
+/// event, so one created on an older base would review against that base
+/// while its new attempt's start passes [`reviewed_on_base`].
+pub(super) fn created_since_base(pull: &Value, run: &Value) -> bool {
+    match base_changed(pull) {
+        None => true,
+        Some(changed) => changed
+            .zip(timestamp(run["created_at"].as_str()))
+            .is_some_and(|(changed, created)| created > changed),
+    }
+}
+
 /// The read force-pushes of a stack base, or of a branch GitHub no longer
 /// names while the pull request may have had a stack base, oldest first.
 pub(super) fn stack_rewrites(pull: &Value) -> impl Iterator<Item = &Value> {

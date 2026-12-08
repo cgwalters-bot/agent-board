@@ -471,17 +471,33 @@ fn stalled_head_report_cap_validation() {
         ("stopLapses", json!(20), true),
         ("stopLapses", json!(21), false),
         ("stopLapses", json!(true), false),
+        ("staleReviewReruns", json!(0), true),
+        ("staleReviewReruns", json!(10), true),
+        ("staleReviewReruns", json!(11), false),
+        ("staleReviewReruns", json!(true), false),
+        ("staleReviewHours", json!(1), true),
+        ("staleReviewHours", json!(720), true),
+        ("staleReviewHours", json!(0), false),
+        ("staleReviewHours", json!(721), false),
+        ("staleReviewHours", json!("24"), false),
     ] {
         let options = PollPolicy::from_json(&json!({key: value}));
         assert_eq!(options.is_ok(), valid, "{key} {value}");
         if let Ok(options) = options {
             let got = match key {
-                "stalledHeadReports" => options.stalled_head_reports,
-                _ => options.stop_lapses,
+                "stalledHeadReports" => options.stalled_head_reports as u64,
+                "staleReviewReruns" => options.stale_review_reruns as u64,
+                "staleReviewHours" => options.stale_review_hours,
+                _ => options.stop_lapses as u64,
             };
-            assert_eq!(got as u64, value.as_u64().unwrap());
+            assert_eq!(got, value.as_u64().unwrap());
         }
     }
+    let defaults = PollPolicy::from_json(&json!({})).unwrap();
+    assert_eq!(
+        (defaults.stale_review_reruns, defaults.stale_review_hours),
+        (0, STALE_REVIEW_HOURS)
+    );
 }
 
 #[test]
