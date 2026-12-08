@@ -36,7 +36,7 @@ jobs:
     # tailnet and inference broker must admit its job_workflow_ref. It
     # prepends tracker's shared workflow/review.md, at the commit it pins,
     # to ours.
-    uses: cgwalters-forge/actions/.github/workflows/cgwalters-review.yml@81c8446f6bf9ea56d64582764a30bd5cce5741ce # agentic-job v0.6.21
+    uses: cgwalters-forge/actions/.github/workflows/cgwalters-review.yml@078f8ac268019a6801dbbd5de45f131f7f0a070d # agentic-job v0.6.24
     permissions:
       contents: read
       issues: read
@@ -53,7 +53,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       vars.REVIEW_EXACT_HEAD_DISPATCH == 'true' && vars.AGENT_REAL_REVIEWS == 'true'
-    uses: cgwalters-forge/actions/.github/workflows/cgwalters-agentic-job.yml@81c8446f6bf9ea56d64582764a30bd5cce5741ce # agentic-job v0.6.21
+    uses: cgwalters-forge/actions/.github/workflows/cgwalters-agentic-job.yml@078f8ac268019a6801dbbd5de45f131f7f0a070d # agentic-job v0.6.24
     permissions:
       contents: read
       actions: read
