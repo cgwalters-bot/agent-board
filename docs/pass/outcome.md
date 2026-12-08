@@ -22,7 +22,9 @@ agent-board pass --config pass.json --apply --passes-out "$RUNNER_TEMP/passes.js
 
 Only a failed pass writes one: `result` is `failure` where the pass returned
 an error after it began, and `partial` where an operation of it failed; the
-command exits non-zero either way. A pass with no failed operation writes
+command exits non-zero either way, except that with
+[`operationFailures: "warn"`](../pass.md#operation-failures) a `partial` pass
+exits 0, so upload the file whatever the step's outcome. A pass with no failed operation writes
 nothing, as its request and time bounds can cut it short at many points
 without failing it, so `success` is not yet something the pass can claim.
 

@@ -5,7 +5,8 @@ use board_forge::caps::Limits;
 use board_forge::github::Client;
 use board_forge::github::{GraphQl, Transport};
 use board_forge::pass::{
-    self, Config, Mode, PassRun, Recorder, Replay, Report, ResponseCache, Seeded,
+    self, Config, Mode, OPERATION_ANNOTATION_CHARS, OPERATION_ANNOTATIONS, OPERATION_FAILED_TITLE,
+    OperationFailures, PassRun, Recorder, Replay, Report, ResponseCache, Seeded,
 };
 use board_forge::poll::{Rest, State, bounds::FixBoundsSet};
 use std::time::{Duration, Instant};
@@ -441,7 +442,8 @@ fn read(path: &PathBuf) -> Result<String> {
 
 /// One pass: a line per decision on stdout, after one saying whether it
 /// previews or applies, and a summary of its caps last. Any failed operation
-/// fails the command, after the rest of the pass has run.
+/// fails the command, after the rest of the pass has run, unless
+/// `operationFailures` is `warn` ([`print_report`]).
 pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
     if let Some(PassCommand::Next(args)) = &args.command {
         return next(args, out);
@@ -542,7 +544,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             let preview = (Mode::Preview, limits);
             let report = pass::forgejo::run(&replay, &replay, &config, preview, replay.now)?;
             let finished = replay.finish();
-            print_report(&report, out, args.verbose)?;
+            print_report(&report, out, args.verbose, config.operation_failures)?;
             return finished.with_context(|| format!("{} replayed another pass", path.display()));
         }
         let own = args
@@ -583,7 +585,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             }
             None => pass::forgejo::run(&client, &broker, &config, (mode, limits), now)?,
         };
-        return print_report(&report, out, args.verbose);
+        return print_report(&report, out, args.verbose, config.operation_failures);
     }
     config.fix_bounds = FixBoundsSet::read(&bounds)?;
     if args.check_config {
@@ -764,7 +766,8 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                     // (e.g. case folding) then makes the new file's creation
                     // fail instead of a later write replacing the outcome.
                     // Only a failed pass has an outcome, and the command fails
-                    // with it, so a write error only warns.
+                    // with it (unless `operationFailures` is `warn` and its
+                    // operations alone failed), so a write error only warns.
                     if let Some((out, document)) = outcome
                         && let Err(error) = write_new(out, &document)
                     {
@@ -775,7 +778,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             }
         }
     };
-    print_report(&report, out, args.verbose)
+    print_report(&report, out, args.verbose, config.operation_failures)
 }
 
 /// The pass's client, and `changes`'s (docs/pass/credentials.md#local-github-credentials).
@@ -904,14 +907,66 @@ fn save_store(path: &str, report: &Report, now: time::OffsetDateTime) -> bool {
     }
 }
 
-fn print_report(report: &Report, out: &mut impl Write, verbose: bool) -> Result<()> {
+/// The report on `out`; in GitHub Actions, a warning annotation for each
+/// failed operation. Failed operations fail the command unless
+/// `operationFailures` is `warn`.
+fn print_report(
+    report: &Report,
+    out: &mut impl Write,
+    verbose: bool,
+    failures: OperationFailures,
+) -> Result<()> {
     for (index, line) in report.lines.iter().enumerate() {
         if verbose || !line.starts_with("repositories: detail ") {
             write_decision(out, "", line, report.stalled_heads.get(&index))?;
         }
     }
     write_decision(out, "", &report.summary_line(), None)?;
+    if std::env::var(ACTIONS_VAR).as_deref() == Ok("true") {
+        // Best-effort: a failed write must not hide the report or its status.
+        let _ = annotate(report, &mut std::io::stderr().lock());
+    }
+    // A lost credential or a failed preflight stops the pass, so it still
+    // fails it. The supervisor's `pass-errors` check does not count a green
+    // run: its log holds diagnostics that could forge a summary.
+    if report.failures > 0
+        && failures == OperationFailures::Warn
+        && report.degradation.is_none()
+        && !report.stopped
+    {
+        eprintln!(
+            "warning: {}",
+            escape_stalled_head_delimiter(&report.failure_summary())
+        );
+        return Ok(());
+    }
     ensure!(report.failures == 0, "{}", report.failure_summary());
+    Ok(())
+}
+
+/// One `::warning` workflow command per failed operation, at most
+/// [`OPERATION_ANNOTATIONS`] of [`OPERATION_ANNOTATION_CHARS`] each. The
+/// lines escape the stalled-head delimiter as the report and error do
+/// (docs/pass.md#operation-failures).
+fn annotate(report: &Report, err: &mut impl Write) -> std::io::Result<()> {
+    let summary = [report.failure_summary()];
+    let operations = if report.failed_operations.is_empty() && report.failures > 0 {
+        &summary[..]
+    } else {
+        &report.failed_operations[..]
+    };
+    for operation in operations.iter().take(OPERATION_ANNOTATIONS) {
+        let text = escape_stalled_head_delimiter(operation);
+        let mut message: String = text.chars().take(OPERATION_ANNOTATION_CHARS).collect();
+        if message.len() < text.len() {
+            message.push('…');
+        }
+        let message = message
+            .replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        writeln!(err, "::warning title={OPERATION_FAILED_TITLE}::{message}")?;
+    }
     Ok(())
 }
 
@@ -929,7 +984,7 @@ mod next_tests {
         let diagnostic = "epic plan refused: unknown action\ncontinuation; stalled-head: null";
         report.lines.push(diagnostic.into());
         let mut out = Vec::new();
-        print_report(&report, &mut out, false).unwrap();
+        print_report(&report, &mut out, false, OperationFailures::Fail).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains(STALLED_HEAD_SUFFIX), "{text}");
         assert!(
@@ -947,7 +1002,7 @@ mod next_tests {
         report.stalled_heads.insert(1, receipt.clone());
         report.lines.push(diagnostic.into());
         let mut out = Vec::new();
-        print_report(&report, &mut out, false).unwrap();
+        print_report(&report, &mut out, false, OperationFailures::Fail).unwrap();
         let text = String::from_utf8(out).unwrap();
         let framed: Vec<_> = text
             .lines()
@@ -961,6 +1016,88 @@ mod next_tests {
         );
         assert!(!data.contains("::") && !data.contains("##["), "{data}");
         assert_eq!(serde_json::from_str::<Value>(data).unwrap(), receipt);
+    }
+
+    #[test]
+    fn operation_failures_exit_and_annotate() {
+        let failed = |reasons: &[String]| {
+            let mut report = Report::default();
+            report.failures = reasons.len();
+            report.failed_operations = reasons.to_vec();
+            report
+        };
+        let long = format!("maintain error: {}", "x".repeat(OPERATION_ANNOTATION_CHARS));
+        let many: Vec<String> = (0..OPERATION_ANNOTATIONS + 2)
+            .map(|n| format!("op{n} error: e"))
+            .collect();
+        // Failed operations, setting, whether the pass succeeds, annotations.
+        for (reasons, setting, ok, annotations) in [
+            (vec![], OperationFailures::Fail, true, vec![]),
+            (vec![], OperationFailures::Warn, true, vec![]),
+            (
+                vec!["maintain error: 100% done\r\nnext; stalled-head: x".to_owned()],
+                OperationFailures::Fail,
+                false,
+                vec![
+                    r"::warning title=pass operation failed::maintain error: 100%25 done%0D%0Anext; stalled-head\x3a x".to_owned(),
+                ],
+            ),
+            (
+                vec!["sweep error: gone".to_owned()],
+                OperationFailures::Warn,
+                true,
+                vec!["::warning title=pass operation failed::sweep error: gone".to_owned()],
+            ),
+            (
+                vec![long.clone()],
+                OperationFailures::Warn,
+                true,
+                vec![format!(
+                    "::warning title=pass operation failed::{}…",
+                    &long[..OPERATION_ANNOTATION_CHARS]
+                )],
+            ),
+            (
+                many.clone(),
+                OperationFailures::Warn,
+                true,
+                many[..OPERATION_ANNOTATIONS]
+                    .iter()
+                    .map(|r| format!("::warning title=pass operation failed::{r}"))
+                    .collect(),
+            ),
+        ] {
+            let report = failed(&reasons);
+            let mut out = Vec::new();
+            let ran = print_report(&report, &mut out, false, setting);
+            assert_eq!(ran.is_ok(), ok, "{reasons:?} {setting:?}");
+            if let Err(error) = ran {
+                assert!(error.to_string().contains("operation(s) of the pass failed"));
+            }
+            let mut err = Vec::new();
+            annotate(&report, &mut err).unwrap();
+            let lines: Vec<String> = String::from_utf8(err)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(lines, annotations, "{reasons:?}");
+        }
+        // A counted failure without a named operation is still annotated.
+        let mut report = Report::default();
+        report.failures = 1;
+        let mut err = Vec::new();
+        annotate(&report, &mut err).unwrap();
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "::warning title=pass operation failed::1 operation(s) of the pass failed\n"
+        );
+        // A failed preflight or a lost credential fails the pass even with `warn`.
+        report.stopped = true;
+        assert!(print_report(&report, &mut Vec::new(), false, OperationFailures::Warn).is_err());
+        report.stopped = false;
+        report.degradation = Some(pass::Degradation::CredentialAuthenticationLost);
+        assert!(print_report(&report, &mut Vec::new(), false, OperationFailures::Warn).is_err());
     }
 
     #[test]

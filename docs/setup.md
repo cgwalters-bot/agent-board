@@ -189,7 +189,8 @@ estimated GraphQL points, and `not ready` counts the candidates not started
 by why. This recording does not exercise Status changes.
 The caps limit the proposal; preview is what prevents writes. A `fail …` or
 `… error: …` line means an operation failed; the pass exits nonzero after its
-summary, and a partial preview is not an approval to apply.
+summary (0 with [`operationFailures: "warn"`](pass.md#operation-failures)), and
+a partial preview is not an approval to apply.
 
 The existing offline CLI test executes this exact command block in `just check`
 in CI and checks the pass's decisions and summary. Nothing here proves live

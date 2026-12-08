@@ -3548,6 +3548,72 @@ fn pass_replay_previews_without_credentials() {
 }
 
 #[test]
+fn pass_operation_failures_exit_status() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let dir = std::env::temp_dir().join(format!(
+        "agent-board-operation-failures-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    // One epic's comments read fails: one failed operation, the rest runs.
+    let mut replay: Value =
+        serde_json::from_str(include_str!("../../../fixtures/pass/board-2026-10-23.json")).unwrap();
+    let epic = &mut replay["requests"][44];
+    assert_eq!(epic["request"]["variables"]["number"], 596);
+    epic["answer"] = serde_json::json!({"errors": [{"message": "synthetic failure"}]});
+    let replay_path = dir.join("replay.json");
+    std::fs::write(&replay_path, replay.to_string()).unwrap();
+    let operation =
+        "fail epic cgwalters-forge/tracker#596: cgwalters-forge/tracker#596 is not an issue";
+    let base: Value =
+        serde_json::from_str(include_str!("../../../fixtures/pass/config.json")).unwrap();
+    // Setting, exit code, the summary's stderr lines after the annotation.
+    for (setting, code, summary) in [
+        (None, 1, vec!["error: 1 operation(s) of the pass failed"]),
+        (
+            Some("warn"),
+            0,
+            vec!["warning: 1 operation(s) of the pass failed"],
+        ),
+    ] {
+        let mut config = base.clone();
+        if let Some(setting) = setting {
+            config["operationFailures"] = setting.into();
+        }
+        let config_path = dir.join("config.json");
+        std::fs::write(&config_path, config.to_string()).unwrap();
+        let output = command()
+            .current_dir(root)
+            .args(["pass", "--config"])
+            .arg(&config_path)
+            .arg("--replay")
+            .arg(&replay_path)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env("GITHUB_ACTIONS", "true")
+            .env("PATH", "")
+            .assert()
+            .code(code)
+            .get_output()
+            .clone();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("\nsummary: "), "{stdout}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let lines: Vec<&str> = stderr
+            .lines()
+            .filter(|l| !l.starts_with("features off:"))
+            .collect();
+        let annotation = format!("::warning title=pass operation failed::{operation}");
+        let item = format!("- {operation}");
+        let mut expected = vec![annotation.as_str()];
+        expected.extend(summary);
+        expected.push(&item);
+        assert_eq!(lines, expected, "{setting:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pass_feature_diagnostic_modes() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let dir = std::env::temp_dir().join(format!("agent-board-features-{}", std::process::id()));
@@ -3652,7 +3718,7 @@ fn pass_feature_diagnostic_modes() {
             .filter(|l| l.starts_with("features off:"))
             .collect::<Vec<_>>(),
         [
-            "features off: unconfigured [epics, epics.close, epics.inWorkRepositories, forgejoIntake, holds, holds.needsYou, leases, reruns, revisit, sweep, triage, triageClose, triageFollowUpDays]; disabled [none]"
+            "features off: unconfigured [epics, epics.close, epics.inWorkRepositories, forgejoIntake, holds, holds.needsYou, leases, operationFailures, reruns, revisit, sweep, triage, triageClose, triageFollowUpDays]; disabled [none]"
         ]
     );
     std::fs::remove_dir_all(dir).unwrap();

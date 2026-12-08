@@ -280,12 +280,14 @@ fn run_within(
         }
         Err(error) => {
             report.failure(format!("identity error: {error:#}"));
+            report.stopped = true;
             report.spent = bounds.spent();
             return Ok(report);
         }
     };
     if let Err(error) = publish::private(&client, board, config) {
         report.failure(format!("config error: {error:#}"));
+        report.stopped = true;
         report.spent = bounds.spent();
         return Ok(report);
     }
@@ -2482,6 +2484,7 @@ mod tests {
             let broker = BrokerFake::default();
             let report = preview(&fake, &broker, &preview_config());
             assert_eq!(report.failures, 1);
+            assert!(report.stopped);
             assert_eq!(report.lines.len(), 1);
             assert!(report.lines[0].contains(diagnostic), "{:?}", report.lines);
             assert!(report.lines[0].starts_with("identity error: "));

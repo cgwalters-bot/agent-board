@@ -619,6 +619,30 @@ const PULLS_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int
 
 // ---- Configuration ----
 
+/// `operationFailures` (docs/pass.md#operation-failures): whether a pass
+/// that ran, but had operations fail, exits nonzero (`fail`, the default)
+/// or exits 0 after its report and annotations (`warn`). Errors that stop
+/// the pass from running fail it either way.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OperationFailures {
+    #[default]
+    Fail,
+    Warn,
+}
+
+/// The title of the workflow-command warning a pass in GitHub Actions
+/// prints for each failed operation, for operators.
+pub const OPERATION_FAILED_TITLE: &str = "pass operation failed";
+
+/// At most this many failed operations are annotated, as GitHub keeps at
+/// most ten warning annotations a step (other warnings in the step take
+/// from the same ten); the report lists them all.
+pub const OPERATION_ANNOTATIONS: usize = 10;
+
+/// At most this many characters of a failed operation's line are annotated.
+pub const OPERATION_ANNOTATION_CHARS: usize = 1000;
+
 /// The pass's one configuration file (docs/pass/configuration.md#one-configuration-file).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -658,6 +682,9 @@ pub struct Config {
     /// Retry interrupted GitHub reads so a lost connection need not fail the pass.
     #[serde(default)]
     pub retry_transport: bool,
+    /// What failed operations do to the pass's exit status ([`OperationFailures`]).
+    #[serde(default)]
+    pub operation_failures: OperationFailures,
     /// Off unless set: stage 2 also follows the repositories with this topic,
     /// and never merges in them, as if in `pr.noMerge` ([`midstream`]).
     pub midstream: Option<midstream::Midstream>,
@@ -4895,6 +4922,9 @@ pub struct Report {
     pub degradation: Option<Degradation>,
     /// Each counted operation failure, including its reason.
     pub failed_operations: Vec<String>,
+    /// A preflight failure stopped the pass before its stages, so it fails
+    /// even with `operationFailures: warn` ([`OperationFailures`]).
+    pub stopped: bool,
     /// The transports' sends during the pass, retries included
     /// ([`Rest::network_requests`]), separate from the charged requests in
     /// `spent`; none without a counting transport.
@@ -5246,6 +5276,7 @@ fn hold_scope(config: &Config, response_scope: &str) -> String {
                         operator_intake_first,
                         replan_independent_pr,
                         retry_transport: _,
+                        operation_failures: _,
                         deferred_midstreams: _,
                         stop_on_authentication_loss: _,
                     } = self.0;
@@ -5624,6 +5655,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
             Ok(branch) => branch,
             Err(error) => {
                 report.error("dispatch ref", &error);
+                report.stopped = true;
                 return report;
             }
         },

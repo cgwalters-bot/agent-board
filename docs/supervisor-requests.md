@@ -338,6 +338,12 @@ signature, at most three run links, and one count per run/attempt. It fails at
 `pollFailures` (default three). Missing logs or incomplete job lists are unavailable,
 not healthy. Collection is read-only and shares the existing bounds.
 
+A pass with [`operationFailures: "warn"`](pass.md#operation-failures) exits 0
+when only operations failed. Such a successful run ends the streak like any
+other: its log also holds untrusted diagnostics, so a summary read from it is
+not evidence of a failure. Enabling `"warn"` therefore hides operation failures
+from this check.
+
 For pass-code bugs, file_bug accepts an optional `repository` equal only to
 `passFailureRepository`, and requires a signature. It searches open issues there
 for executor signature markers before creation and again before writing, within

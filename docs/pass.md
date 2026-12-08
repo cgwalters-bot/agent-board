@@ -19,6 +19,36 @@ authority for their operations. The differences, one page per feature under
 [trying a pass](pass/replay.md) and its replay gate, [the next pass](pass/next-pass.md),
 and the [drop list](pass/drop-list.md).
 
+### Operation failures
+
+A failed operation does not stop the pass: the other operations still run and
+the report lists it as a `… error: …` or `fail …` line. In GitHub Actions
+(`GITHUB_ACTIONS=true`) the pass also prints, on stderr after its report, one
+`::warning title=pass operation failed::…` workflow command per failed
+operation, at most 10, each cut to 1000 characters and an ellipsis, with `%`,
+CR and LF escaped. The same text is already in the log; a write error there is
+ignored. GitHub keeps at most 10 warning annotations a step, so keep other
+warnings out of the pass's step.
+
+`operationFailures` decides the exit status of a pass that ran:
+
+- `"fail"` (the default): any failed operation makes the pass exit 1 after its
+  report, with an `error: N operation(s) of the pass failed` summary.
+- `"warn"`: a pass whose only problems are failed operations exits 0 after its
+  report, annotations and a `warning: N operation(s) of the pass failed`
+  summary listing them. The supervisor's
+  [`pass-errors` check](supervisor-requests.md#opt-in-pass-failure-recovery)
+  counts only failed runs, so it no longer finds a recurring failed operation.
+
+Either way, an invalid configuration, a missing token, failed input validation,
+[authentication loss](pass/credentials.md#stop-after-authentication-loss), a
+failed Forgejo identity or privacy preflight, or another error that stops the
+pass from running exits nonzero with its usual
+exit code, and `--passes-out` and state saving are unchanged. Authentication
+loss is only recognised with `stopOnAuthenticationLoss: true`; without it, a
+credential rejected part way counts as failed operations, which `"warn"` lets
+exit 0. Enable both together.
+
 ## Scheduling
 
 [Starting work](pass/starts.md), [candidate admission](pass/admission.md),

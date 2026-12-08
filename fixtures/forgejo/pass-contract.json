@@ -202,6 +202,7 @@
     "triage": {"verdict": "native", "forgejo": "triage plans dispatched as below"},
     "planPools": {"verdict": "same"},
     "triagePools": {"verdict": "same"},
+    "operationFailures": {"verdict": "same"},
     "triageFollowUpDays": {"verdict": "native", "forgejo": "verdict blocks in unedited bot comments"},
     "triageReplans": {"verdict": "refused", "reason": "the triage follow-up that asks again is only built for GitHub"},
     "triageClose": {"verdict": "native", "forgejo": "close with a comment naming the verdict; no close reason"},

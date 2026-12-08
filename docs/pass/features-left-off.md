@@ -47,6 +47,8 @@ opt-ins, not every optional key. The GitHub catalog consists of:
   `overlap: {}`, enables the feature with its defaults. Missing is unconfigured.
 - `triage`: missing is unconfigured, false is disabled, true or a valid scope
   object enables it (an empty object selects epic scope).
+- `operationFailures`, on both forges: missing is unconfigured, `"fail"` is
+  disabled, `"warn"` enables it.
 
 Explicit null is rejected everywhere by the pass parser, not classified as an
 off setting. The classifier treats absent/null as unconfigured defensively;

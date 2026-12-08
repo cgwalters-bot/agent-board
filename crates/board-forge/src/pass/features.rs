@@ -67,6 +67,7 @@ enum Activation {
     Nonempty,
     Present,
     Triage,
+    Is(&'static str),
 }
 
 impl Activation {
@@ -81,6 +82,7 @@ impl Activation {
             },
             Self::Present => true,
             Self::Triage => value == true || value.is_object(),
+            Self::Is(on) => value == on,
         }
     }
 }
@@ -268,6 +270,9 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         off.display_only
             .classify(source, "pr.stopLapses".to_owned(), Positive);
     }
+    // Both forges' passes print their report the same way.
+    off.display_only
+        .classify(source, "operationFailures".to_owned(), Is("warn"));
     Ok(off)
 }
 
@@ -326,7 +331,7 @@ mod tests {
             .off_feature_summary();
         assert_eq!(
             summary,
-            "features off: unconfigured [epics, epics.close, epics.inWorkRepositories, forgejoIntake, holds, holds.needsYou, leases, reruns, revisit, sweep, triage, triageClose, triageFollowUpDays]; disabled [none]"
+            "features off: unconfigured [epics, epics.close, epics.inWorkRepositories, forgejoIntake, holds, holds.needsYou, leases, operationFailures, reruns, revisit, sweep, triage, triageClose, triageFollowUpDays]; disabled [none]"
         );
         source["holds"] = json!({"repository": "o/private", "issue": 1, "passView": false});
         assert!(
@@ -345,6 +350,16 @@ mod tests {
         let on = classify(&json!({"triage": {}, "overlap": {}, "mix": {"variant": {}}, "pr": {"agentRecovery": true}})).unwrap().legacy;
         for name in ["triage", "overlap", "mix", "pr.agentRecovery"] {
             assert!(!on.unconfigured.contains(name) && !on.disabled.contains(name));
+        }
+        for (value, unconfigured, disabled) in [
+            (None, true, false),
+            (Some("fail"), false, true),
+            (Some("warn"), false, false),
+        ] {
+            let source = value.map_or(json!({}), |v| json!({"operationFailures": v}));
+            let off = classify(&source).unwrap().display_only;
+            assert_eq!(off.unconfigured.contains("operationFailures"), unconfigured);
+            assert_eq!(off.disabled.contains("operationFailures"), disabled);
         }
     }
 }

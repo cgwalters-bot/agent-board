@@ -516,6 +516,7 @@ fn snapshots_need_a_private_repository_and_an_apply() {
         }
         let report = pass(&board, &value, mode, Limits::default());
         assert_eq!(report.failures, 1, "{option}");
+        assert!(report.stopped, "{option}");
         assert_eq!(report.lines.len(), 2, "{option}: {:?}", report.lines);
         assert_eq!(
             report.lines[1],

@@ -18569,6 +18569,28 @@ fn maintain_rejects_nonpublic_sources() {
     }
 }
 
+/// An unreadable dispatch repository stops the pass before its stages, so
+/// it fails even with `operationFailures: warn`.
+#[test]
+fn an_unread_dispatch_ref_stops_the_pass() {
+    let mut config = config(json!({"operationFailures": "warn"}));
+    config.dispatch_ref = None;
+    let mut replay = replay();
+    replay.requests.insert(
+        0,
+        json!({"request": {"get": format!("{API_ROOT}repos/cgwalters-forge/tracker")},
+        "answer": {"status": 404, "link": null, "body": {"message": "Not Found"}}}),
+    );
+    let report = preview(&config, &replay);
+    assert_eq!(report.failures, 1, "{:#?}", report.lines);
+    assert!(report.stopped, "{:#?}", report.lines);
+    assert!(
+        report.lines[0].starts_with("dispatch ref error: "),
+        "{:#?}",
+        report.lines
+    );
+}
+
 #[test]
 fn maintain_resolves_a_ref_without_work_or_follow() {
     let (mut config, mut replay) = maintained(9, vec![], 40.0);
@@ -24704,6 +24726,14 @@ fn config_table() {
             "trackingRepo elsewhere/tracker is outside our own space, o/caller's owner and bot",
         ),
         (json!({"trackingRepo": null}), "config.trackingRepo is null"),
+        (
+            json!({"operationFailures": "ignore"}),
+            "unknown variant `ignore`, expected `fail` or `warn`",
+        ),
+        (
+            json!({"operationFailures": null}),
+            "config.operationFailures is null",
+        ),
         (
             json!({"planPools": ["a"]}),
             "planPools names a, which is not in pools",
