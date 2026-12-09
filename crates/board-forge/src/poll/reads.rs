@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// An optional evidence read may fail without deciding the PR, but must
+/// still honor transport and budget stops for the rest of the walk.
+fn optional_run_evidence(error: &anyhow::Error) -> bool {
+    !crate::pass::budget_spent(error)
+        && !error.is::<crate::github::RateLimited>()
+        && !error.is::<crate::github::RestExhausted>()
+        && !error.is::<ReadTransportExhausted>()
+        && !error.is::<crate::github::AuthenticationRequired>()
+}
+
 impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// One conditional GET, or a plain one where `fresh`; `slim` is applied to
     /// a fresh body before it is kept.
@@ -1809,16 +1819,42 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// deferral on exhausted transport retries and its other read stops.
     fn runner_timeout_evidence(&mut self, path: &str) -> Result<Value> {
         match self.get(path) {
-            Err(e)
-                if !e.is::<crate::pass::ShareSpent>()
-                    && !e.is::<crate::github::RateLimited>()
-                    && !e.is::<crate::github::RestExhausted>()
-                    && !e.is::<ReadTransportExhausted>()
-                    && !e.is::<crate::github::AuthenticationRequired>() =>
-            {
-                Ok(Value::Null)
-            }
+            Err(e) if optional_run_evidence(&e) => Ok(Value::Null),
             result => result,
+        }
+    }
+
+    /// A single jobs page is enough only when GitHub confirms there are none.
+    /// An unsuccessful read is not evidence that the dispatch never started.
+    pub(super) fn queued_fix_without_jobs(&mut self, id: u64, run: &Value) -> Result<bool> {
+        if run["id"].as_u64() != Some(id)
+            || run["status"] != "queued"
+            || run.get("conclusion") != Some(&Value::Null)
+            || !older_than(
+                self.now,
+                run["created_at"].as_str(),
+                FIX_RUN_TIMEOUT_SECONDS,
+            )
+            || (!run["run_started_at"].is_null()
+                && !older_than(
+                    self.now,
+                    run["run_started_at"].as_str(),
+                    FIX_RUN_TIMEOUT_SECONDS,
+                ))
+        {
+            return Ok(false);
+        }
+        let repo = &self.config.dispatch_repo;
+        match self.get_url(
+            &format!("{API_ROOT}repos/{repo}/actions/runs/{id}/jobs?filter=all&per_page=1"),
+            Value::clone,
+            true,
+        ) {
+            Ok((body, next)) => Ok(next.is_none()
+                && body["total_count"].as_u64() == Some(0)
+                && body["jobs"].as_array().is_some_and(Vec::is_empty)),
+            Err(e) if optional_run_evidence(&e) => Ok(false),
+            Err(e) => Err(e),
         }
     }
 

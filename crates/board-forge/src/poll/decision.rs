@@ -384,7 +384,11 @@ pub(super) fn started(
         )
         .empty_round(config, marker);
     }
-    step("wait", format!("{round}{RUNNING}{}", short(head))).followed(since)
+    step("wait", running_fix_reason(marker, head)).followed(since)
+}
+
+pub(super) fn running_fix_reason(marker: &Marker, head: &str) -> String {
+    format!("{}{RUNNING}{}", marker.round_name(), short(head))
 }
 
 pub(super) fn recoverable_auto_merge(config: &Config, pull: &Value) -> bool {

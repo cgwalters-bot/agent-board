@@ -382,6 +382,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }
             _ => None,
         };
+        let expired_recorded_fix = self.config.policy.expire_queued_fixes
+            && !marker.stopped
+            && marker.run.is_some()
+            && marker.rounds > 0
+            && !marker.continuing
+            && !marker.rebasing
+            && !marker.answering
+            && marker.comments.is_empty()
+            && older_than(self.now, marker.at.as_deref(), FIX_RUN_TIMEOUT_SECONDS);
         // Kept to the fields the check reads: the cache is kept between passes.
         // Not read for a labelled pull request, as the fix run is not.
         let review_run = match priority_review_run {
@@ -848,11 +857,25 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // that head can come first: another round would push the same branch.
         // A run is timed out past the round's timeout, so an older one is not
         // read: its record may be gone, which would fail the pull request.
-        if self.config.policy.wait_prior_fix
+        // Expired queue waits keep the same receipt, including if the run
+        // starts late and pushes a new head before finishing.
+        let retain_live_receipt = expired_recorded_fix
+            && matches!(
+                decision.action,
+                "fix" | "continue" | "rebase" | "triage" | "triage-grant" | "needs-human"
+            );
+        let check_prior_fix = (self.config.policy.wait_prior_fix
             && matches!(decision.action, "fix" | "continue" | "rebase")
-            && !older_than(self.now, marker.at.as_deref(), FIX_RUN_TIMEOUT_SECONDS)
-            && let Some(why) = self.prior_fix_running(&marker, head)?
+            && !older_than(self.now, marker.at.as_deref(), FIX_RUN_TIMEOUT_SECONDS))
+            || retain_live_receipt;
+        if retain_live_receipt
+            && let Some(run) = fix_run.as_ref().filter(|r| r["status"] != "completed")
         {
+            // A stack stop, for example, can replace the decision to wait
+            // even on the current head. It must not erase a live receipt.
+            decision = step("wait", running_fix_reason(&marker, head))
+                .followed(timestamp(marker.at.as_deref()).max(run_wait_since(run)));
+        } else if check_prior_fix && let Some(why) = self.prior_fix_running(&marker, head)? {
             decision = step("wait", why).followed(None);
         }
         // Repairs and their triage share the fix scope checks here. The caller
@@ -948,6 +971,25 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let fix_rounds = self.config.policy.fix_rounds();
         if review_only && (decision.action != "fix" || decision.round > Some(fix_rounds)) {
             return Err(PrioritySkip("no ordinary fix round eligible").into());
+        }
+        let mut expired_queue_wait = false;
+        if expired_recorded_fix
+            && decision.action == "wait"
+            && decision.reason == running_fix_reason(&marker, head)
+            && let (Some(id), Some(run)) = (marker.run, fix_run.as_ref())
+            && self.queued_fix_without_jobs(id, run)?
+        {
+            // Report the already-charged round without a resettable stop or a
+            // stalled-head diagnosis receipt. The original run still owns it.
+            // Leave the action as a wait so the poll's cadence stays the same.
+            expired_queue_wait = true;
+            let dispatch = &self.config.dispatch_repo;
+            decision.waiting = WaitReason::Person;
+            decision.reason = format!(
+                "{} remains charged ({} of {fix_rounds} fix rounds used): https://github.com/{dispatch}/actions/runs/{id} is still queued without jobs past the fix timeout; no replacement while it can still start",
+                marker.round_name(),
+                marker.ordinary_rounds()
+            );
         }
         let diagnostic = match decision.action {
             "fix" => decision.round > Some(fix_rounds),
@@ -1522,6 +1564,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 self.config,
             );
         let wait = operator_wait(self.config, &pull, &decision)
+            .or_else(|| expired_queue_wait.then_some("needs-human"))
             .or_else(|| approval_only.then_some("approve"))
             .map(|kind| Wait {
                 review_bucket: None,

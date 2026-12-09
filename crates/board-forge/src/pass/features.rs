@@ -199,6 +199,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
                     | "fixRecommendations"
                     | "waitRunnerTimeouts"
                     | "runReports"
+                    | "expireQueuedFixes"
             )
         {
             catalog.insert(format!("pr.{name}"), Bool);
@@ -252,6 +253,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "operatorIntakeFirst",
             "stopOnAuthenticationLoss",
             "pr.baseFailures",
+            "pr.expireQueuedFixes",
             "pr.fixRecommendations",
             "pr.landableFirst",
             "pr.recoverAutoMergeQueue",

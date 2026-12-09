@@ -1355,6 +1355,16 @@ request, for one, starts none. Exhausted, the pull request goes
 to [agent recovery](#agent-recovery-instead-of-operator-parking-992) where
 `agentRecovery` is on, else to `needs-human`. In pass it is `pr.fixRounds`.
 
+`expireQueuedFixes` (pass: `pr.expireQueuedFixes`, off by default) reports a
+fix dispatch that is still queued with no jobs past the existing seven-hour
+run timeout, instead of reporting it as work in flight forever. The poll reads
+at most one jobs page per candidate and requires a complete empty result.
+Running jobs and unreadable or inconclusive results do not expire. The existing
+round stays charged and the operator sees a wait without a label or a new
+marker. Keeping the receipt prevents a replacement while the original can
+still start, including if it starts late and pushes a new head before finishing.
+The poll neither cancels the run nor refunds the round.
+
 `waitPriorFix` (pass: `pr.waitPriorFix`, off by default, agent-board#1169)
 keeps the ordinary walk from starting a fix, continuation or rebase round on a
 new head while the fix recorded for the previous head may still be running. A
