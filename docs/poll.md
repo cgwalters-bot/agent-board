@@ -1893,45 +1893,33 @@ bounded rounds on the bot's own draft, so a false one costs that wait, or a
 round and a `needs-human` hold.
 `continuation.pools` (absent by default) names a pool for a `budget`,
 `runtime` or `cap` checkpoint, as pools are how a run gets more budget, time or a higher cap; the `cap` pool
-is used once a pull request. A changed continuation accepted as complete is
-marked ready by agentic-job, not by this poll. An unchanged result can be
-genuinely complete without inventing a commit, but accepting it as complete
-requires explicit checked evidence for that PR, head and run. Missing notes,
-green CI, a bot assertion or a `noop` alone are not that evidence. Incomplete
-work or failed/unavailable verification must retain a checkpoint. Head messages
-without one still fall back to the body's checkpoint, even an old one; removing
-that fallback would turn absent notes into false completion. Once the pull
-request is ready, a leftover body checkpoint and a failed continuation are not
-by themselves merge holds. The current head still needs approval and green
-checks, and the usual poll holds still apply.
+is used once a pull request. Agentic-job, not this poll, marks a continuation
+ready after a verified push when its readiness checks allow it.
 
-The tracker `dispatch.yml` calls actions' `cgwalters-agentic-job.yml`.
-The policy/check/apply pin inspected for the initial continuation correction was
-[`427ce2295925654be9c35e91ca5cee91bbc2c9ea`](https://github.com/cgwalters-forge/agentic-job/tree/427ce2295925654be9c35e91ca5cee91bbc2c9ea).
-Its `run/handback.rs` reads `outcome.json`'s `checkpoint.complete`, but
-`check/mod.rs` exports a checkpoint only from an accepted PR body or push
-message. `apply/readiness.rs` requires a push, so an unchanged `noop` does not
-authorize readiness. The missing companion contract is a producer disposition
-for explicit unchanged completion, validated by check and carried in its trusted
-artifact to apply, bound through policy to repository/PR, exact head and run
-(including attempt). It must reject missing, malformed, contradictory or stopped/
-failed verification evidence and recheck the open PR/head and holds before any
-readiness change. Raw agent outcomes must not become completion authority here.
-No new format or consumer is introduced; unchanged acceptance remains disabled.
+If no content edits are needed, the continuation brief allows a history-only
+fold after required verification and review pass, on a clean checkout at the
+pinned head. The tip must be a standalone checkpoint whose parent is an ordinary
+commit in the same PR series. The checkpoint can carry file edits, but they must
+belong in that parent, not in a separate commit. Keep earlier commits and the
+parent's full message and trailers; the result must have the pinned head's tree
+and one fewer commit. Opening commits, body-only checkpoints and ambiguous history
+are not foldable.
 
-The companion has since added trusted continuation identity, attempt-bound
-artifacts and an inert producer/checker with caller-pinned required verification;
-the [handoff at `0ddd539`](https://github.com/cgwalters-forge/agentic-job/blob/0ddd539a1613f0872fdd5af5dc9815750bc65427/docs/safe-outputs.md#unchanged-completion-remains-unavailable)
-still explicitly leaves unchanged readiness unavailable. Guarded apply is owned
-by [agentic-job#3381](https://github.com/cgwalters-forge/agentic-job/issues/3381).
-These prerequisites are not evidence of caller activation or accepted completion.
-The brief/docs/regression correction is independently valid without that consumer;
-it neither enables unchanged acceptance nor completes the live acceptance below.
+This is a push, not a `noop`. The trusted fix handback must already admit a
+[bounded replacement push](https://github.com/cgwalters-forge/agentic-job/blob/v0.6.24/docs/safe-outputs.md#replacing-the-complete-series),
+which is off by default. The runner checks the full series from the admitted PR
+base, leases the push to the pinned head and applies its existing
+[readiness checks](https://github.com/cgwalters-forge/agentic-job/blob/v0.6.24/docs/safe-outputs.md#ready-or-draft).
+The brief adds no permission and does not establish live caller readiness.
 
-[tracker#1071](https://github.com/cgwalters-forge/tracker/issues/1071) owns remaining
-live acceptance: a separately authorized continuation must record PR/head/run,
-working fmt/clippy, required checks and a valid changed or explicitly complete
-unchanged result without an incomplete hold. Unit tests do not prove it.
+If verification is incomplete or the replacement is unavailable or refused,
+keep the draft and checkpoint. A no-push result may report completed work but
+does not authorize readiness. Neither a missing checkpoint marker nor green CI
+is completion evidence. Head messages without a checkpoint still fall back to
+the body's, even an old one. Once the pull request is ready, a leftover body
+checkpoint and a failed continuation are not by themselves merge holds. The
+current head still needs approval and green checks, and the usual poll holds
+still apply. A local replay proves the replacement shape, not live acceptance.
 
 agentic-job does not rewrite the title or description from continuation commits.
 With `continuation.retitle: true` (off by default) the poll
