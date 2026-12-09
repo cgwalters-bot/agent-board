@@ -37,3 +37,22 @@ alone never ends a run. It is then handled as a finished run with no
 conclusion. A younger run costs no extra request, an older one's jobs are read
 once a pass, and a jobs read that fails or does not fit one page leaves the
 run in flight.
+
+A GitHub pass with a `state` file stops its candidate scan at 600 seconds into
+its 900-second admission window, once the scan has considered a candidate past
+the focus epic's children, which every pass scans first. The cut scan keeps its
+cursor, so the next pass resumes after it. Stages before the scan are not cut,
+and a pass whose state keeps no cursor (none, or `publicState`) scans the whole
+window, since it would restart at the same candidates every pass. A start
+already admitted can still finish. After a complete scan, blocking pull
+requests are still read, but optional follow-up reads, promotion visibility
+and living-status reads stop at 750 seconds.
+This leaves time for board Status and holds without changing the request or
+write caps. Status uses verified facts, including the issues of starts
+confirmed in this pass (or, in a preview, proposed). Where scheduling did not
+read the leases, Status reads them only for a move back to Todo, after its
+other writes. A scan cut short by the
+scheduling deadline, or a blocking pull request it left unread, does not
+replace the last complete holds snapshot. The `timing:` lines show elapsed
+time by stage; the reserve does not cancel in-flight requests or guarantee
+publication.

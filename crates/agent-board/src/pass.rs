@@ -775,6 +775,12 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             }
         }
     };
+    // Replayed decisions are deterministic; timings describe live transport.
+    if args.replay.is_none() || args.record.is_some() {
+        for timing in &report.timings {
+            eprintln!("{timing}");
+        }
+    }
     print_report(&report, out, args.verbose)
 }
 

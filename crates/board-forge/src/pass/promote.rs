@@ -186,14 +186,17 @@ struct ReadError {
 impl<C> Reads<'_, '_, C> {
     fn can_read_at(&self, at: Instant) -> bool {
         let b = self.client.bounds;
-        b.left.get() > WRITE_RESERVE + b.reserve.get().max(b.kept.get()) && at <= b.admit_by
+        b.left.get() > WRITE_RESERVE + b.reserve.get().max(b.kept.get())
+            && at <= b.admit_by
+            && b.phase_deadline.get().is_none_or(|(by, _)| at < by)
     }
 
     fn read<T>(&self, mut request: impl FnMut() -> Result<T>) -> Result<T> {
+        let bounds = self.client.bounds;
         let mut backoff =
-            Backoff::new(Some(self.client.bounds.admit_by)).with_transport(self.retry_transport);
+            Backoff::new(Some(bounds.read_deadline())).with_transport(self.retry_transport);
         loop {
-            if !self.can_read_at(Instant::now()) {
+            if !self.can_read_at(bounds.now()) {
                 self.exhausted.set(true);
                 bail!("promotion read budget spent");
             }
@@ -201,13 +204,13 @@ impl<C> Reads<'_, '_, C> {
                 Ok(value) => return Ok(value),
                 Err(error) => {
                     if self.retry_transport
-                        && !self.can_read_at(Instant::now())
+                        && !self.can_read_at(bounds.now())
                         && error.is::<crate::github::TransientTransport>()
                         && !error.is::<ReadTransportExhausted>()
                     {
                         return self.observe(Err(error.context(ReadTransportExhausted)));
                     }
-                    match backoff.transport(error, Instant::now()) {
+                    match backoff.transport(error, bounds.now()) {
                         Ok(wait) => std::thread::sleep(wait),
                         Err(error) => return self.observe(Err(error)),
                     }
@@ -351,6 +354,11 @@ impl Holds {
 impl<C: Rest + Transport> Scheduler<'_, C> {
     pub(super) fn promote(&mut self) {
         let (lines, failures, holds) = view(&self.client, self.config, self.now);
+        if holds.as_ref().is_some_and(|holds| holds.incomplete)
+            && let Some(why) = self.client.bounds.phase_expired()
+        {
+            self.line(format!("promote: visibility incomplete; {why}"));
+        }
         self.report.promote_holds = holds;
         debug_assert_eq!(
             failures,

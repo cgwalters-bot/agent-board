@@ -312,7 +312,11 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                 self.line("revisit: no slot left".into());
                 break;
             }
-            if Instant::now() > self.client.bounds.admit_by {
+            if let Some(why) = self.client.bounds.phase_expired() {
+                self.line(format!("time: {why}; revisits deferred"));
+                break;
+            }
+            if self.client.bounds.now() > self.client.bounds.admit_by {
                 self.line(format!(
                     "time: the pass ran past {PASS_SECONDS_LIMIT} seconds; revisits deferred"
                 ));

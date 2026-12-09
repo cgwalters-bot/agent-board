@@ -739,7 +739,11 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             return Ok(None);
         }
         // Not a failure of its own, as for revisits.
-        if Instant::now() > self.client.bounds.admit_by {
+        if let Some(why) = self.client.bounds.phase_expired() {
+            self.line(format!("sweep {url}: {why}; it waits"));
+            return Ok(None);
+        }
+        if self.client.bounds.now() > self.client.bounds.admit_by {
             let limit = PASS_SECONDS_LIMIT;
             self.line(format!("sweep {url}: the pass ran past {limit} seconds"));
             return Ok(None);

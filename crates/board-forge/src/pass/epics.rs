@@ -1316,7 +1316,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let mut started = 0;
         let mut removed = 0;
         for mut waited in waiting {
-            if started >= free {
+            if started >= free || self.client.bounds.phase_expired().is_some() {
                 break;
             }
             // Earlier removals shift the stored stage-3 hold indices.
@@ -2976,6 +2976,15 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 .planned_starts
                 .entry("planning".into())
                 .or_default() += 1;
+        }
+        match &step {
+            Step::Started(..) => {
+                self.status_starts.get_mut().insert(key(&facts.issue));
+            }
+            Step::Failed(..) => {
+                self.status_uncertain.insert(key(&facts.issue));
+            }
+            _ => {}
         }
         match step {
             Step::Hold(hold) => self.epic_held(facts, hold),

@@ -63,6 +63,15 @@ pub const PASS_SECONDS_LIMIT: u64 = 15 * 60;
 /// to finish: the writes of either stage, and the whole of a start that
 /// passed its last check in time. Nothing is sent after it.
 pub const FINISH_SECONDS: u64 = 2 * 60;
+
+/// Keep five minutes inside the normal admission window. Allow two minutes
+/// for a slow committed start, and leave the last 150 seconds free of
+/// optional reads (including promotion visibility). A read already sent can
+/// still run long; this is headroom, not cancellation or a reporting guarantee.
+const SCHEDULE_TIME_RESERVE: Duration = Duration::from_secs(300);
+const REPORT_TIME_RESERVE: Duration = Duration::from_secs(150);
+const SCHEDULE_TIME_CUT: &str = "scheduling time cutoff (reporting reserve)";
+const OPTIONAL_TIME_CUT: &str = "time reserved for Status and holds";
 /// The most `wip` may be.
 pub const WIP_LIMIT: u64 = 100;
 /// The schema of a recorded pass that `--replay` reads.
@@ -3318,6 +3327,12 @@ struct Bounds {
     /// No request is admitted after this, but those [`FINISH_SECONDS`] lets
     /// finish.
     admit_by: Instant,
+    reporting_reserve: bool,
+    /// Earlier admission limit for uncommitted reads in a GitHub pass phase.
+    phase_deadline: Cell<Option<(Instant, &'static str)>>,
+    phase_refusals: Cell<usize>,
+    #[cfg(test)]
+    clock: Option<std::rc::Rc<Cell<Instant>>>,
     /// A start passed its last check before `admit_by` and is under way.
     finishing: Cell<bool>,
     /// What reads outside a start leave ([`START_RESERVE`], or none), and
@@ -3396,6 +3411,11 @@ impl Bounds {
             limit: Cell::new(limit),
             left: Cell::new(limit),
             admit_by,
+            reporting_reserve: false,
+            phase_deadline: Cell::new(None),
+            phase_refusals: Cell::new(0),
+            #[cfg(test)]
+            clock: None,
             finishing: Cell::new(false),
             reserve: Cell::new(0),
             refused: Cell::new(0),
@@ -3423,6 +3443,44 @@ impl Bounds {
             rest_exhausted: Cell::default(),
             rest_spent: Cell::default(),
         }
+    }
+
+    fn github_pass(began: Instant) -> Self {
+        Self {
+            reporting_reserve: true,
+            ..Self::new(
+                PASS_REQUEST_LIMIT,
+                began + Duration::from_secs(PASS_SECONDS_LIMIT),
+            )
+        }
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            return clock.get();
+        }
+        Instant::now()
+    }
+
+    fn phase(&self, reserve: Duration, reason: &'static str) {
+        if self.reporting_reserve {
+            self.phase_deadline
+                .set(self.admit_by.checked_sub(reserve).map(|by| (by, reason)));
+        }
+    }
+
+    fn phase_expired(&self) -> Option<&'static str> {
+        self.phase_deadline
+            .get()
+            .filter(|(by, _)| self.now() >= *by)
+            .map(|(_, reason)| reason)
+    }
+
+    fn read_deadline(&self) -> Instant {
+        self.phase_deadline
+            .get()
+            .map_or(self.admit_by, |(by, _)| by)
     }
 
     /// Bounds the pass to `limit` requests in place of the limit it was made
@@ -3549,7 +3607,7 @@ impl Bounds {
     /// pass takes (`epics.appliesPerPass`) bound what it spends of the
     /// later stages' share, and it runs under way ([`Bounds::finishing`]).
     fn fits(&self, needed: usize) -> bool {
-        self.left.get() >= needed && Instant::now() <= self.admit_by
+        self.left.get() >= needed && self.now() <= self.admit_by && self.phase_expired().is_none()
     }
 
     /// Whether the share of the stage under way refuses a read now: never
@@ -3943,6 +4001,12 @@ pub(crate) fn budget_spent(error: &anyhow::Error) -> bool {
     error.is::<BudgetSpent>() || error.is::<ShareSpent>()
 }
 
+fn schedule_time_spent(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<BudgetSpent>()
+        .is_some_and(|spent| spent.0 == SCHEDULE_TIME_CUT)
+}
+
 /// Every request through it spends one of the pass's budget, but a 304,
 /// which GitHub does not count, up to [`REVALIDATED_LIMIT`]. Reads leave
 /// the stages after the one under way what it keeps for them
@@ -4066,7 +4130,7 @@ impl<C> Budget<'_, C> {
             bounds.not_sent.set(bounds.not_sent.get() + 1);
             return Err(RateLimited(NOT_SENT.into()).into());
         }
-        let now = Instant::now();
+        let now = bounds.now();
         let late = now > bounds.admit_by;
         let finishing = write || bounds.finishing.get();
         if late && !(finishing && now <= bounds.admit_by + Duration::from_secs(FINISH_SECONDS)) {
@@ -4074,6 +4138,10 @@ impl<C> Budget<'_, C> {
                 "the pass's time bound ({PASS_SECONDS_LIMIT} seconds) is spent"
             ))
             .into());
+        }
+        if !finishing && let Some(reason) = bounds.phase_expired() {
+            bounds.phase_refusals.set(bounds.phase_refusals.get() + 1);
+            return Err(BudgetSpent(reason.into()).into());
         }
         let left = bounds.left.get();
         if bounds.stage.get() == Stage::Holds {
@@ -4869,6 +4937,8 @@ pub struct Report {
     /// Previewed starts, never included in confirmed effects or daily totals.
     pub planned_starts: BTreeMap<String, u64>,
     pub lines: Vec<String>,
+    /// Wall-clock diagnostics, separate from decisions and replay comparisons.
+    pub timings: Vec<String>,
     /// The poll's receipt data keyed by its decision line's index in `lines`.
     pub stalled_heads: BTreeMap<usize, Value>,
     pub summary: String,
@@ -5172,8 +5242,7 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
         config.forgejo_board().is_none(),
         "use pass::forgejo::run for a Forgejo board"
     );
-    let admit_by = Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT);
-    let bounds = Bounds::new(PASS_REQUEST_LIMIT, admit_by);
+    let bounds = Bounds::github_pass(Instant::now());
     bounds.shared_responses.borrow_mut().separate_limit = separate_limit;
     bounds.shuffle_seed.set(seed);
     if attribute_root {
@@ -5374,6 +5443,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
     (mut state, mode, limits, now): (State, Mode<'_>, Limits, OffsetDateTime),
     bounds: &Bounds,
 ) -> Result<Report> {
+    let began = bounds.now();
     config.check_pace(now)?;
     // Record and replay deliberately start cold. Use the same first position
     // as a live public pass with no saved file, not the sorted private walk.
@@ -5497,6 +5567,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         (state, mode, now),
         bounds,
         &caps,
+        began,
     )
     .await;
     report.prepend_lines(lines);
@@ -5583,7 +5654,15 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     (state, mode, now): (State, Mode<'_>, OffsetDateTime),
     bounds: &Bounds,
     caps: &Caps,
+    began: Instant,
 ) -> Report {
+    let mut previous = began;
+    let mut times = Vec::new();
+    let mut mark = |stage| {
+        let at = bounds.now();
+        times.push(format!("{stage}={}ms", (at - previous).as_millis()));
+        previous = at;
+    };
     let (apply, own, name) = match mode {
         Mode::Preview => (false, None, "preview"),
         Mode::Actions(own) => (true, Some(own), "actions"),
@@ -5645,6 +5724,8 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         snapshot: None,
         other: None,
         epic_starts: Vec::new(),
+        status_starts: RefCell::default(),
+        status_uncertain: BTreeSet::new(),
         waited: Vec::new(),
         held_epic: None,
         focus: epics::Focus::default(),
@@ -5704,6 +5785,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
             scheduler.report.error("direction", &error);
         }
     }
+    mark("setup");
     // Stage 0: what changed since the last pass, which stage 2 walks,
     // within its share.
     let mut state = state;
@@ -5713,6 +5795,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if let Some(line) = bounds.share_line() {
         scheduler.line(line);
     }
+    mark("changes");
     // Stage 1: usage from the broker, which this pass's runs pace by, pull
     // requests' included, and the next pass if it cannot read the broker.
     bounds.enter(Stage::Usage);
@@ -5720,6 +5803,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if let Err(error) = scheduler.reap_overdue(&git_ref) {
         scheduler.report.error("reap", &error);
     }
+    mark("usage");
     // The maintain digest, planned while it is due, which the later stages
     // leave its share for.
     if state.interval_seconds == 0 {
@@ -5744,6 +5828,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     }
     // Without stage 2's state, the incoming one keeps the maintain stage's.
     let kept = scheduler.report.maintain.is_some().then(|| state.clone());
+    mark("maintain");
     // Stage 2: pull request follow-up, today's poll, within its share.
     bounds.enter_keeping(Stage::PullRequests, after_pulls);
     let mut earlier = maintained + scheduler.follow(state, &git_ref, maintained);
@@ -5754,6 +5839,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         let state = (scheduler.report.state).get_or_insert_with(|| kept.unwrap_or_default());
         state.maintain = Some(day);
     }
+    mark("pull-requests");
     // Stage 3: epic plans applied, applies recovered, an epic planned. Its
     // starts take their slots before stage 4's.
     bounds.enter_keeping(Stage::Epics, after_epics);
@@ -5761,21 +5847,30 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if let Some(line) = bounds.share_line() {
         scheduler.line(line);
     }
+    mark("epics");
     // Stage 4: choose and start work.
+    // The walk arms the scheduling cutoff ([`Scheduler::arm_schedule_cut`]).
     bounds.enter(Stage::Schedule);
     if let Some(line) = bounds.starved_line() {
         scheduler.line(line);
     }
-    if let Err(error) = scheduler.schedule(earlier, &git_ref) {
-        scheduler.holds_whole = false;
-        scheduler.report.error("schedule", &error);
-    }
+    let time_cut = scheduler.schedule(earlier, &git_ref);
+    mark("schedule");
     // Stage 4a: stalled-head diagnoses, after every primary start.
-    scheduler.diagnose(&git_ref);
+    match bounds.phase_expired() {
+        None => scheduler.diagnose(&git_ref),
+        Some(why) => scheduler.line(format!("time: diagnoses deferred; {why}")),
+    }
     scheduler.focus_unjudged();
-    scheduler.refresh_pull_links();
+    if bounds.phase_expired().is_none() {
+        scheduler.refresh_pull_links();
+    }
+    mark("post-walk");
     // Stage 4b: read-only visibility into approved fork PRs, never publication.
+    bounds.phase(REPORT_TIME_RESERVE, OPTIONAL_TIME_CUT);
     scheduler.promote();
+    mark("promotion");
+    bounds.phase_deadline.set(None);
     for (operation, counts) in bounds.schedule_rest.borrow().iter() {
         scheduler.line(format!("schedule REST {operation}: {counts}"));
     }
@@ -5786,22 +5881,38 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if let Err(error) = scheduler.status(&git_ref).await {
         scheduler.report.error("status", &error);
     }
+    mark("status");
     for notice in bounds.handoff_notices.borrow().iter() {
         scheduler.line(notice.clone());
     }
     // Stages 3 and 4's holds, unless either failed outright: they would be
     // partial.
-    scheduler.reconcile_living();
-    scheduler.cleanup_history();
+    bounds.phase(REPORT_TIME_RESERVE, "time reserved for holds");
+    if bounds.phase_expired().is_none() {
+        scheduler.reconcile_living();
+        scheduler.cleanup_history();
+    } else if config.living_status.is_some() {
+        scheduler.line(
+            "living status: reconciliation and cleanup deferred; time reserved for holds".into(),
+        );
+    }
+    bounds.phase_deadline.set(None);
+    mark("living-status");
     bounds.publication_share.set(config.holds_share());
     bounds.enter(Stage::Holds);
     if scheduler.holds_whole {
         scheduler.publish_holds();
     } else if scheduler.config.holds.is_some() {
-        let why = "stage 3 or 4 stopped part way, so they would be partial";
+        let why = if time_cut {
+            "scheduling time cutoff left the holds partial; previous snapshot retained"
+        } else {
+            "stage 3 or 4 stopped part way, so they would be partial"
+        };
         scheduler.line(format!("holds: not published; {why}"));
     }
+    mark("holds");
     scheduler.session_comparison();
+    mark("session-comparison");
     if !apply {
         scheduler.observe_decision();
     }
@@ -5820,6 +5931,11 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if let Some(routing) = bounds.routing.borrow_mut().as_mut() {
         report.lines.append(&mut routing.lines);
     }
+    mark("cost");
+    times.push(format!("total={}ms", (bounds.now() - began).as_millis()));
+    report
+        .timings
+        .insert(0, format!("timing: {}", times.join(", ")));
     report
 }
 
@@ -6215,6 +6331,8 @@ struct ScheduleScan {
     deferred: usize,
     first_deferred: Option<String>,
     discovery_deferred: Option<(usize, String)>,
+    time_cut: bool,
+    blockers_deferred: bool,
 }
 
 impl ScheduleScan {
@@ -6371,6 +6489,12 @@ struct Scheduler<'a, C> {
     other: Option<std::result::Result<Option<String>, String>>,
     /// The epics stage 3 started planning runs on.
     epic_starts: Vec<ItemRef>,
+    /// Status must not confuse conservative slot accounting with a real start.
+    /// Keyed by the items a start's checks verified, its issue among them,
+    /// so an accepted dispatch whose receipt write failed still counts. A
+    /// preview's are the starts it proposes.
+    status_starts: RefCell<BTreeSet<String>>,
+    status_uncertain: BTreeSet<String>,
     /// The epics stage 4 may plan early where it would be idle.
     waited: Vec<epics::Waited>,
     /// With `epics.heldPlanHours`, the epic stage 4 may plan where it held
@@ -7521,12 +7645,34 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
     }
 
-    fn schedule(&mut self, earlier: usize, git_ref: &str) -> Result<()> {
+    fn schedule(&mut self, earlier: usize, git_ref: &str) -> bool {
         let lines = self.report.lines.len();
         let mut scan = ScheduleScan::default();
         let result = self.schedule_work(earlier, git_ref, &mut scan);
+        if let Err(error) = &result {
+            self.holds_whole = false;
+            if schedule_time_spent(error) {
+                scan.time_cut = true;
+            }
+        }
+        let time_cut = scan.time_cut;
+        if time_cut {
+            self.holds_whole = false;
+            let details = match &scan.first_deferred {
+                Some(first) => format!(
+                    "{} candidate(s) deferred, first deferred {first}",
+                    scan.deferred
+                ),
+                None if scan.blockers_deferred => "blocking pull requests not read".into(),
+                None => "candidate coverage incomplete".into(),
+            };
+            self.line(format!("time: {SCHEDULE_TIME_CUT}; {details}"));
+        }
         self.schedule_outcomes(lines, scan, &result);
-        result.map(|_| ())
+        if let Err(error) = &result {
+            self.report.error("schedule", error);
+        }
+        time_cut
     }
 
     fn schedule_work(
@@ -7578,18 +7724,23 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         }
         let target = config.target(git_ref);
         target.validate()?;
-        let mut listed = self.listed(&target);
-        // Stage 3's planning runs, which the listing may not show yet.
-        if let Ok((_, busy, _)) = &mut listed {
-            for epic in &self.epic_starts {
-                busy.insert(key(epic), "started in this pass".into());
-            }
+        let listed = self.listed(&target);
+        if listed.is_err() {
+            self.busy = Some(None);
         }
-        self.busy = Some(listed.as_ref().ok().map(|(_, busy, _)| busy.clone()));
         let (runs, mut busy, pools) = listed?;
         let leased = self.leased()?;
-        lease::busy(&leased, &mut busy)?;
+        let occupied = lease::items(&leased)?;
+        // Status takes the runs listed as activity, and leased items as
+        // unknown ([`lease::items`]); scheduling counts both as busy.
         self.busy = Some(Some(busy.clone()));
+        self.status_uncertain.extend(occupied);
+        lease::busy(&leased, &mut busy)?;
+        // Stage 3's starts and attempts take slots even when GitHub has not
+        // listed them. Keep this conservative map separate from Status.
+        for epic in &self.epic_starts {
+            busy.insert(key(epic), "started in this pass".into());
+        }
         // A run in flight on a pool will give its provider a reading: no
         // probe goes alongside it, on that pool or another on the provider.
         // One that names no pool may be on any; once it has asked, the
@@ -7707,8 +7858,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 reserve + START_REQUESTS
             ));
         }
+        let bounds = self.client.bounds;
+        let discovery = bounds.now();
         let mut candidates = self.candidates(&board, scan);
         self.focus_first(&mut candidates);
+        let discovered = bounds.now();
         // From here on, until stage 4 is done, a read that would leave too
         // little for a start is not sent ([`START_RESERVE`]), with each
         // lease's own reads where its recheck reads them again.
@@ -7716,7 +7870,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         // A due session stands in for many of the item starts below, so it
         // takes its slot first ([`Self::sessions`]).
         let (free, sessions) = self.sessions(&board, &mut slots, free, context);
+        let walk = bounds.now();
         let (free, started) = self.start(&candidates, &board, &mut slots, free, context, scan);
+        self.report.timings.push(format!(
+            "timing: candidate-discovery={}ms, sessions-before-walk={}ms, candidate-walk={}ms",
+            (discovered - discovery).as_millis(),
+            (walk - discovered).as_millis(),
+            (bounds.now() - walk).as_millis(),
+        ));
         self.focus_judged(candidates.len(), free);
         // With a focus, only its children are revisited: a revisit is a
         // triage nothing asked for, so it is never spillover's to spend.
@@ -7724,8 +7885,17 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             Some(_) => &candidates[..self.focus.children],
             None => &candidates[..],
         };
-        let (free, revisited) = self.revisit(revisits, &board, &mut slots, free, context);
-        let (free, swept) = self.sweep(&candidates, &board, &mut slots, free, context);
+        let (free, revisited, swept) = if bounds.phase_expired().is_none() {
+            let (free, revisited) = self.revisit(revisits, &board, &mut slots, free, context);
+            let (free, swept) = if bounds.phase_expired().is_none() {
+                self.sweep(&candidates, &board, &mut slots, free, context)
+            } else {
+                (free, 0)
+            };
+            (free, revisited, swept)
+        } else {
+            (free, 0, 0)
+        };
         let mut taken = sessions + started + revisited + swept;
         let ranked: Vec<ItemRef> = candidates.iter().map(|(_, f)| f.issue.clone()).collect();
         drop(candidates);
@@ -7733,12 +7903,24 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             self.restore_pulls(facts);
         }
         self.free = holds::free(Some(&ranked), &self.report.holds[holds..]);
-        self.blockers(&board);
+        // Without a blocker's card, a published snapshot would drop it, so
+        // only a cut walk's deadline holds these reads back.
+        let deadline = bounds.phase_deadline.get();
+        if !scan.time_cut {
+            bounds.phase_deadline.set(None);
+        }
+        let deferred = self.blockers(&board);
+        bounds.phase_deadline.set(deadline);
+        if deferred {
+            scan.blockers_deferred = true;
+            scan.time_cut = true;
+        }
         self.board = Some(Some(board));
         let mut holds = holds;
-        if taken == 0 && free > 0 {
+        if bounds.phase_expired().is_none() && taken == 0 && free > 0 {
             taken = self.replan_idle(free, &mut holds);
         } else if taken == 0
+            && bounds.phase_expired().is_none()
             && let Some(BudgetStop { free, .. }) = self.budget_stop
         {
             taken = self.replan_held(free, &mut holds);
@@ -7746,7 +7928,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let free = free - taken.min(free);
         self.report.tally.0.in_flight = Some(active + taken);
         self.report.tally.1.started += taken;
-        if taken == 0 && free > 0 {
+        if taken == 0 && free > 0 && !scan.time_cut {
             if earlier == 0
                 && self.holds_whole
                 && self.deferred_epics.is_empty()
@@ -7772,7 +7954,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 reasons.len().saturating_sub(IDLE_REASON_LIMIT)
             ));
         }
-        self.stall(holds, (earlier, taken, free), newest);
+        if bounds.phase_expired().is_none() {
+            self.stall(holds, (earlier, taken, free), newest);
+        }
         if free == 0 && scan.reason.is_none() {
             scan.reason = Some("no WIP slot left".into());
         }
@@ -7818,7 +8002,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             .map_or(String::new(), |item| format!(", first deferred {item}"));
         // Early WIP or concurrency holds can return before the normal pacing
         // read. This diagnostic read uses the same budget and cannot grant a start.
-        let fallback = if self.snapshot.is_none() && self.config.work() {
+        let fallback = if self.snapshot.is_none()
+            && self.config.work()
+            && self.client.bounds.phase_expired().is_none()
+        {
             self.usage()
                 .ok()
                 .flatten()
@@ -8008,7 +8195,19 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 self.pass_held(HoldKind::Pools, why);
                 break;
             }
-            if Instant::now() > self.client.bounds.admit_by {
+            // Every pass walks the focus children first, so a cut among them
+            // would resume among them again and never reach spillover.
+            if last.is_some() && visited > children {
+                self.arm_schedule_cut();
+            }
+            if let Some(why) = self.client.bounds.phase_expired() {
+                self.unconsidered += left;
+                scan.defer(why.into(), left, &facts.issue);
+                scan.time_cut = true;
+                budget_stopped = true;
+                break;
+            }
+            if self.client.bounds.now() > self.client.bounds.admit_by {
                 self.unconsidered += left;
                 scan.defer("time budget exhausted".into(), left, &facts.issue);
                 self.line(format!(
@@ -8136,6 +8335,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                         self.budget_stop = Some(BudgetStop { unread: left, free });
                     }
                     free = 0;
+                    scan.time_cut |= matches!(halt, Halt::Time);
                     budget_stopped = matches!(halt, Halt::Budget | Halt::Time);
                     break;
                 }
@@ -8155,6 +8355,12 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             self.took(slots, line, holds, failed);
             free -= 1;
             taken += 1;
+        }
+        // Nothing after a complete walk saves a cursor, so the scheduling
+        // cutoff holds back the rest of stage 4 only where it cut the walk;
+        // after a complete one its optional reads stop where promotion's do.
+        if !scan.time_cut {
+            (self.client.bounds).phase(REPORT_TIME_RESERVE, OPTIONAL_TIME_CUT);
         }
         if !budget_stopped {
             self.report.scan_cursor = None;
@@ -8176,6 +8382,18 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         (free, taken)
     }
 
+    /// Stops new scheduling work [`SCHEDULE_TIME_RESERVE`] before the pass's
+    /// bound, once the walk has considered a candidate past the focus epic's
+    /// children ([`Self::start`]), and only where a saved cursor lets the
+    /// next pass resume past the cut. Earlier, or without a state file that
+    /// keeps the cursor (`publicState` does not), a cut would strand the
+    /// same work pass after pass.
+    fn arm_schedule_cut(&self) {
+        if self.config.state.is_some() && !self.config.public_state {
+            (self.client.bounds).phase(SCHEDULE_TIME_RESERVE, SCHEDULE_TIME_CUT);
+        }
+    }
+
     /// What `read` returns, its requests counted to `cause`, a candidate's
     /// `OWNER/REPO#N` or an epic's `epic OWNER/REPO#N` ([`Bounds::caused`]).
     fn caused<T>(&mut self, cause: String, read: impl FnOnce(&mut Self) -> T) -> T {
@@ -8189,11 +8407,24 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     /// holds nothing; the stop is a failure only before any candidate.
     fn within_reserve(&mut self, consider: impl FnOnce(&mut Self) -> Result<Step>) -> Result<Step> {
         let bounds = self.client.bounds;
+        if let Some(why) = bounds.phase_expired() {
+            return Ok(Step::Stop(why.into(), Halt::Time));
+        }
         if bounds.reserved() {
             return Ok(Step::Stop(self.reserved(), Halt::Budget));
         }
         let refused = bounds.refused.get();
-        match consider(self) {
+        let time_refused = bounds.phase_refusals.get();
+        let step = consider(self);
+        // Some look-ahead reads turn errors into holds. A refusal is not a
+        // verified hold, but a slow read that completed can still decide one.
+        if bounds.phase_refusals.get() > time_refused
+            && let Some(why) = bounds.phase_expired()
+        {
+            self.ignored.take();
+            return Ok(Step::Stop(why.into(), Halt::Time));
+        }
+        match step {
             step @ Ok(Step::Started(..) | Step::Failed(..) | Step::Capped(..)) => step,
             _ if bounds.refused.get() > refused => {
                 self.ignored.take();
@@ -8229,11 +8460,16 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             self.report.failures += 1;
             self.not_started += 1;
         }
-        for held in holds {
-            let started = || "started in this pass".to_owned();
-            slots.busy.insert(key(&held), started());
-            if let Some(Some(busy)) = &mut self.busy {
-                busy.insert(key(&held), started());
+        // Every hold takes a slot. Status shows a started run on the first,
+        // the issue the start's checks verified, and moves the others, such
+        // as a target repository's same-numbered item, neither on nor back.
+        for (n, held) in holds.into_iter().enumerate() {
+            let at = key(&held);
+            slots.busy.insert(at.clone(), "started in this pass".into());
+            if n == 0 && !failed {
+                self.status_starts.get_mut().insert(at);
+            } else {
+                self.status_uncertain.insert(at);
             }
         }
         if self.apply {
@@ -9353,7 +9589,10 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             return Ok(Some(Step::Stop(why, Halt::Budget)));
         }
         // These reads were in time, so the start may finish past the bound.
-        if Instant::now() > bounds.admit_by {
+        if let Some(why) = bounds.phase_expired() {
+            return Ok(Some(Step::Stop(why.into(), Halt::Time)));
+        }
+        if bounds.now() > bounds.admit_by {
             let why = format!("time: the pass ran past {PASS_SECONDS_LIMIT} seconds");
             return Ok(Some(Step::Stop(why, Halt::Time)));
         }
@@ -9935,6 +10174,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             None => line,
         };
         lower = lower.or(stacked.map(|(on, _)| on));
+        if let Some(why) = self.client.bounds.phase_expired() {
+            return Ok(Step::Stop(why.into(), Halt::Time));
+        }
         // A start the cap holds is judged as a preview judges it, so that it
         // is held by the cap only where it would have started.
         if !self.apply || self.caps.full(Kind::Dispatch) {
@@ -10136,6 +10378,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             issue.display()
         );
         let holds = vec![issue.clone(), dest.clone()];
+        if let Some(why) = self.client.bounds.phase_expired() {
+            return Ok(Step::Stop(why.into(), Halt::Time));
+        }
         if !self.apply || self.caps.full(Kind::Dispatch) {
             if let Some(step) = self.capped(&line) {
                 return Ok(step);
@@ -10383,6 +10628,15 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         step: Step,
     ) -> Step {
         let attempt = attempt(dispatch, &step);
+        // GitHub accepted the dispatch, though a receipt or lease write after
+        // it failed: the issue its checks verified, the first hold, is under
+        // way ([`Self::took`]).
+        if dispatch == Some(ScheduleAttempt::Started)
+            && let Step::Failed(_, holds) = &step
+            && let Some(issue) = holds.first()
+        {
+            self.status_starts.borrow_mut().insert(key(issue));
+        }
         if started(dispatch, &step) {
             self.started
                 .borrow_mut()
@@ -11797,6 +12051,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     )));
                 }
             }
+        }
+        if let Some(why) = self.client.bounds.phase_expired() {
+            return Ok(Step::Stop(why.into(), Halt::Time));
         }
         if let Some(step) = self.capped(&line) {
             return Ok(step);

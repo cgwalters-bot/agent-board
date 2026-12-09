@@ -102,7 +102,7 @@ impl Subject {
 
 /// What a diagnosis reads and writes, apart so tests can drive it.
 trait Effects {
-    fn check_dispatch_admission(&self) -> Result<()>;
+    fn check_dispatch_admission(&self, apply: bool) -> Result<()>;
 
     fn comments(&mut self, issue: &ItemRef) -> Result<Vec<plan::Comment>>;
 
@@ -179,7 +179,7 @@ fn diagnose<'r>(
             lines.push(format!("diagnose {at}: {held}"));
             break;
         }
-        if apply && let Err(error) = effects.check_dispatch_admission() {
+        if let Err(error) = effects.check_dispatch_admission(apply) {
             lines.push(format!("diagnose {at}: not started on {target}: {error:#}"));
             break;
         }
@@ -246,8 +246,14 @@ struct Forge<'s, 'a, C> {
 }
 
 impl<C: Rest + Transport> Effects for Forge<'_, '_, C> {
-    fn check_dispatch_admission(&self) -> Result<()> {
-        self.scheduler.dispatcher.check_request_admission()
+    fn check_dispatch_admission(&self, apply: bool) -> Result<()> {
+        if let Some(why) = self.scheduler.client.bounds.phase_expired() {
+            bail!("{why}");
+        }
+        if apply {
+            self.scheduler.dispatcher.check_request_admission()?;
+        }
+        Ok(())
     }
 
     fn comments(&mut self, issue: &ItemRef) -> Result<Vec<plan::Comment>> {
@@ -334,8 +340,8 @@ mod tests {
     }
 
     impl Effects for Fake {
-        fn check_dispatch_admission(&self) -> Result<()> {
-            if self.dispatcher_stopped {
+        fn check_dispatch_admission(&self, apply: bool) -> Result<()> {
+            if apply && self.dispatcher_stopped {
                 return Err(super::super::Degradation::CredentialAuthenticationLost.into());
             }
             Ok(())

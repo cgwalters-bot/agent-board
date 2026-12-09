@@ -65,6 +65,9 @@ enum Seen {
     Gone(String),
     /// Not seen to move or to wait on a person: why.
     Unseen(String),
+    /// Not read for the scheduling time cutoff alone: its card, if it has
+    /// one, is the previous hold snapshot's to keep.
+    Deferred(String),
 }
 
 /// Stage 2's step for a followed blocker, as [`Seen`].
@@ -135,15 +138,17 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
     /// still for `overlap.staleHours`. The items of each blocker it saw
     /// move or wait on a person raise no stall alarm of their own
     /// ([`holds::Watch::blocked`]). Off without `overlap`, or with
-    /// `staleHours` 0.
-    pub(super) fn blockers(&mut self, board: &BoardRead) {
+    /// `staleHours` 0. Whether a blocker went unread for the scheduling time
+    /// cutoff, which leaves this pass's holds partial.
+    pub(super) fn blockers(&mut self, board: &BoardRead) -> bool {
         let blocking = std::mem::take(&mut *self.blocking.borrow_mut());
         let Some(hours) = (self.config.overlap.as_ref())
             .map(|o| o.stale_hours)
             .filter(|h| *h > 0)
         else {
-            return;
+            return false;
         };
+        let mut deferred = false;
         let mut reads = BLOCKER_READS;
         // Items held by a blocker that was not seen may stall as before.
         let (mut seen_on, mut unseen_on) = (BTreeSet::new(), BTreeSet::new());
@@ -180,6 +185,12 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                         continue;
                     }
                 },
+                Seen::Deferred(why) => {
+                    deferred = true;
+                    self.line(said(&why));
+                    unseen_on.extend(held.iter().map(ItemRef::display));
+                    continue;
+                }
                 Seen::Gone(why) | Seen::Unseen(why) => {
                     self.line(said(&why));
                     unseen_on.extend(held.iter().map(ItemRef::display));
@@ -224,6 +235,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             });
         }
         self.blocked = &seen_on - &unseen_on;
+        deferred
     }
 
     /// What `pull` does this pass: stage 2's step where it follows its
@@ -245,9 +257,12 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                 "not read: past the {BLOCKER_READS} blockers read a pass"
             ));
         }
+        if let Some(why) = bounds.phase_expired() {
+            return Seen::Deferred(format!("not read: {why}"));
+        }
         if bounds.left.get() <= BLOCKER_RESERVE
             || bounds.reserved()
-            || Instant::now() > bounds.admit_by
+            || bounds.now() > bounds.admit_by
         {
             return Seen::Unseen("not read: the pass's request budget or time is low".into());
         }
@@ -262,6 +277,9 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         });
         match read {
             Ok(node) => unfollowed(&node, &pull.repository),
+            Err(error) if schedule_time_spent(&error) => {
+                Seen::Deferred(format!("not read: {SCHEDULE_TIME_CUT}"))
+            }
             Err(error) => Seen::Unseen(format!("could not be read: {error:#}")),
         }
     }
