@@ -12137,6 +12137,9 @@ const ABSENT: &str = "absent";
 /// exhausted points ([`crate::github::GraphQlPointsExhausted`]).
 const POINTS_EXHAUSTED: &str = "pointsExhausted";
 
+/// Preserve the live classification so replay follows the same page-size fallback.
+const EXECUTION_FAILED: &str = "executionFailed";
+
 /// A download, such as a job's log, in a recording.
 fn download_key(url: &str) -> Value {
     json!({"download": url})
@@ -12263,6 +12266,12 @@ impl<C> Recorder<'_, C> {
                     .downcast_ref::<crate::github::RateLimited>()
                     .map_or_else(|| error.to_string(), |limited| limited.0.clone());
                 json!({POINTS_EXHAUSTED: true, "error": why})
+            }
+            Err(error)
+                if error.is::<crate::github::GraphQlExecutionFailed>()
+                    && !error.is::<crate::github::RateLimited>() =>
+            {
+                json!({EXECUTION_FAILED: true, "error": error.to_string()})
             }
             Err(error) => json!({"error": format!("{error:#}")}),
         };
@@ -12466,6 +12475,12 @@ impl Replay {
             let why = answer["error"].as_str().unwrap_or("recorded refusal");
             return Err(anyhow::Error::from(crate::github::GraphQlPointsExhausted)
                 .context(crate::github::RateLimited(why.to_owned())));
+        }
+        if answer[EXECUTION_FAILED] == true {
+            let why = answer["error"]
+                .as_str()
+                .unwrap_or("recorded execution failure");
+            return Err(crate::github::GraphQlExecutionFailed(why.to_owned()).into());
         }
         match answer.get("error") {
             Some(error) => bail!("{}", error.as_str().unwrap_or("recorded error")),
