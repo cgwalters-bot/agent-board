@@ -192,11 +192,35 @@ fn a_continuation_carries_the_checkpoint_and_raises_the_cap_once() {
             "do not fabricate an empty or unrelated commit".into(),
             "Keep outcome.json's checkpoint open".into(),
             "a check fails or cannot run".into(),
-            "explicit completion evidence checked by the runner".into(),
-            "bound to this pull request, head and run".into(),
+            "Missing checkpoint notes, green CI, a bot assertion or a noop alone do not authorize readiness".into(),
             "leave the draft and existing checkpoint for the operator".into(),
         ] {
             assert!(task.contains(&want), "{label}: {want}: {task}");
+        }
+        if message.is_some() {
+            for want in [
+                "required verification and review pass",
+                "clean at the pinned head",
+                "trusted fix handback already admits a replacement push",
+                "a standalone checkpoint",
+                "an ordinary commit in the same PR series",
+                "not the opening commit",
+                "It can carry file edits",
+                "those edits belong in that immediate parent, not in a separate commit",
+                "If the history is ambiguous, do not fold",
+                "the parent's full message and existing trailers",
+                "the same final tree as the pinned head and exactly one fewer commit",
+                "the full series from the admitted PR base",
+                "agentic-job handback replace --base",
+                "push_to_pull_request_branch",
+                "agentic-job handback check",
+                "only the runner's leased apply and readiness checks",
+            ] {
+                assert!(task.contains(want), "{label}: {want}: {task}");
+            }
+        } else {
+            assert!(task.contains("A body-only checkpoint gives no commit to fold"));
+            assert!(!task.contains("agentic-job handback replace"));
         }
         let writes = fake.writes.borrow();
         let marker = find_marker(
