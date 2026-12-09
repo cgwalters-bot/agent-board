@@ -239,6 +239,18 @@ impl std::fmt::Display for GraphQlPointsExhausted {
 
 impl std::error::Error for GraphQlPointsExhausted {}
 
+/// A GraphQL execution failure that may clear with a smaller membership page.
+#[derive(Debug)]
+pub(crate) struct GraphQlExecutionFailed(pub String);
+
+impl std::fmt::Display for GraphQlExecutionFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GraphQlExecutionFailed {}
+
 impl std::fmt::Display for RateLimited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -552,6 +564,8 @@ pub const SNAPSHOT_REQUEST_LIMIT: usize = 1_000;
 // points per page, measured on a 28-field board), and the rare item that
 // has more is read again by itself, below, with the full page sizes.
 const ITEM_PAGE: usize = 100;
+/// Bound the fallback when even a smaller page cannot execute.
+const MIN_SNAPSHOT_ITEM_PAGE: usize = 12;
 /// Values per item read inline: a value per field set, so more than a board's
 /// usual field count (GitHub's default fields included).
 const VALUE_PAGE: usize = 50;
@@ -590,13 +604,13 @@ fn content_fact_selection(field: &str, selection: &str, page: usize, after: &str
 }
 
 /// One page of the board's items with everything the snapshot reads of each.
-fn snapshot_items_query() -> String {
+fn snapshot_items_query(page: usize) -> String {
     let facts = CONTENT_FACTS
         .map(|(field, selection)| content_fact_selection(field, selection, FACT_PAGE, ""))
         .join(" ");
     let values = field_values_selection(VALUE_PAGE, NESTED_VALUE_PAGE, "");
     format!(
-        "query($id:ID!,$cursor:String){{node(id:$id){{... on ProjectV2{{items(first:{ITEM_PAGE},after:$cursor){{nodes{{id content{{__typename ... on Issue{{id number title state stateReason createdAt updatedAt closedAt repository{{nameWithOwner}} {facts}}} ... on PullRequest{{id number title state createdAt updatedAt closedAt mergedAt repository{{nameWithOwner}} author{{login}} {facts}}}}} {values}}} pageInfo{{hasNextPage endCursor}}}}}}}}}}"
+        "query($id:ID!,$cursor:String){{node(id:$id){{... on ProjectV2{{items(first:{page},after:$cursor){{nodes{{id content{{__typename ... on Issue{{id number title state stateReason createdAt updatedAt closedAt repository{{nameWithOwner}} {facts}}} ... on PullRequest{{id number title state createdAt updatedAt closedAt mergedAt repository{{nameWithOwner}} author{{login}} {facts}}}}} {values}}} pageInfo{{hasNextPage endCursor}}}}}}}}}}"
     )
 }
 
@@ -1389,6 +1403,27 @@ fn body_transport_error(error: ureq::Error) -> anyhow::Error {
 }
 
 pub(crate) fn response_data(response: Value) -> Result<Value> {
+    decode_response_data(response, true)
+}
+
+fn execution_error(error: &Value) -> bool {
+    const MESSAGE: &str = "Something went wrong while executing your query";
+    error["type"] == "UNKNOWN"
+        || (error["type"].is_null()
+            && error["message"].as_str().is_some_and(|message| {
+                message == MESSAGE
+                    || message
+                        .strip_prefix(MESSAGE)
+                        .is_some_and(|s| s.starts_with('.'))
+            }))
+}
+
+fn decode_response_data(response: Value, classify_execution: bool) -> Result<Value> {
+    // Classify the envelope, not the diagnostic's UNKNOWN fallback for untyped errors.
+    let execution_failed = classify_execution
+        && response["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty() && errors.iter().all(execution_error));
     let details = response["errors"]
         .as_array()
         .map(|errors| {
@@ -1422,6 +1457,12 @@ pub(crate) fn response_data(response: Value) -> Result<Value> {
             return Err(anyhow::Error::from(GraphQlPointsExhausted).context(RateLimited(why)));
         }
         return Err(RateLimited(why).into());
+    }
+    if execution_failed {
+        return Err(GraphQlExecutionFailed(format!(
+            "GitHub GraphQL: {details}; response may be partial"
+        ))
+        .into());
     }
     ensure!(
         response
@@ -1681,7 +1722,7 @@ fn http_response_data(status: u16, body: Value) -> Result<Value> {
         let message = body["message"].as_str().unwrap_or("message unavailable");
         let diagnostic = format!("GitHub HTTP status {status}: {message}");
         if body["errors"].as_array().is_some_and(|e| !e.is_empty()) {
-            return response_data(body).with_context(|| diagnostic);
+            return decode_response_data(body, false).with_context(|| diagnostic);
         }
         if status == 429 || (status == 403 && rate_limit_message(&body)) {
             return Err(RateLimited(diagnostic).into());
@@ -1753,15 +1794,26 @@ async fn continue_connection(
     t: &impl GraphQl,
     first: Option<&Value>,
     query: &str,
-    mut variables: Value,
+    variables: Value,
     pointer: &str,
+) -> Result<(Vec<Value>, bool)> {
+    collect_connection(first, variables, async |variables| {
+        read_page(t, query, variables, pointer).await
+    })
+    .await
+}
+
+async fn collect_connection(
+    first: Option<&Value>,
+    mut variables: Value,
+    mut read: impl AsyncFnMut(&Value) -> Result<Value>,
 ) -> Result<(Vec<Value>, bool)> {
     let mut nodes = Vec::new();
     let mut cursors = BTreeSet::new();
     let mut complete = true;
     let mut conn = match first {
         Some(first) => first.clone(),
-        None => read_page(t, query, &variables, pointer).await?,
+        None => read(&variables).await?,
     };
     loop {
         let page = conn["nodes"]
@@ -1786,7 +1838,7 @@ async fn continue_connection(
             }
             None => return Ok((nodes, false)),
         }
-        conn = read_page(t, query, &variables, pointer).await?;
+        conn = read(&variables).await?;
     }
 }
 
@@ -1801,6 +1853,30 @@ async fn read_page(
         .pointer_mut(pointer)
         .map(Value::take)
         .context("missing GitHub connection")
+}
+
+/// Retry only snapshot membership, whose inline connections can make a full
+/// page too expensive for GitHub to execute. The caller's transport charges
+/// each attempt; only a successful page can advance the collector's cursor.
+async fn snapshot_members(t: &impl GraphQl, id: &str) -> Result<(Vec<Value>, bool)> {
+    let mut size = ITEM_PAGE;
+    let mut query = snapshot_items_query(size);
+    collect_connection(None, json!({"id": id}), async |variables| {
+        loop {
+            match read_page(t, &query, variables, "/node/items").await {
+                Err(error)
+                    if size > MIN_SNAPSHOT_ITEM_PAGE
+                        && error.is::<GraphQlExecutionFailed>()
+                        && !error.is::<RateLimited>() =>
+                {
+                    size = (size / 2).max(MIN_SNAPSHOT_ITEM_PAGE);
+                    query = snapshot_items_query(size);
+                }
+                result => return result,
+            }
+        }
+    })
+    .await
 }
 
 /// The connection a field value holds, if it is one of [`NESTED_VALUES`].
@@ -2464,13 +2540,7 @@ impl<T: GraphQl> GitHub<T> {
         let id = text(&project, "id")?;
         let clock = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)?;
-        let (members, members_complete) = connection(
-            &transport,
-            &snapshot_items_query(),
-            json!({"id":id}),
-            "/node/items",
-        )
-        .await?;
+        let (members, members_complete) = snapshot_members(&transport, id).await?;
         complete &= members_complete;
         let mut items = Vec::new();
         for member in members {
@@ -3829,6 +3899,112 @@ mod tests {
             let error = read.unwrap_err();
             assert!(error.to_string().contains("request budget exhausted"));
             assert_eq!(github.transport.variables.borrow().len(), budget);
+        }
+    }
+
+    struct MembershipPages(RefCell<VecDeque<(usize, Value, Value)>>);
+
+    impl GraphQl for MembershipPages {
+        async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+            let (size, cursor, response) =
+                self.0.borrow_mut().pop_front().expect("unexpected page");
+            assert!(query.contains(&format!("items(first:{size},after:$cursor)")));
+            assert_eq!(variables["cursor"], cursor);
+            response_data(response)
+        }
+    }
+
+    fn membership_page(number: u64, next: Option<&str>) -> Value {
+        json!({"data":{"node":{"items":{"nodes":[{"number": number}],
+            "pageInfo":{"hasNextPage":next.is_some(),"endCursor":next}}}}})
+    }
+
+    #[tokio::test]
+    async fn snapshot_membership_recovers_at_the_same_cursor() {
+        for fail_first in [true, false] {
+            let cursor = if fail_first {
+                Value::Null
+            } else {
+                json!("first")
+            };
+            let mut pages = VecDeque::new();
+            if !fail_first {
+                pages.push_back((100, Value::Null, membership_page(1, Some("first"))));
+            }
+            // The attempted response is partial: neither its nodes nor its cursor count.
+            let mut partial = membership_page(99, Some("discard"));
+            partial["errors"] = json!([{"type":"UNKNOWN"}]);
+            pages.push_back((100, cursor.clone(), partial));
+            pages.push_back((50, cursor, membership_page(2, Some("next"))));
+            pages.push_back((50, json!("next"), membership_page(3, None)));
+            let mock = MembershipPages(RefCell::new(pages));
+            let (nodes, complete) = snapshot_members(&mock, "P").await.unwrap();
+            let expected = if fail_first {
+                vec![2, 3]
+            } else {
+                vec![1, 2, 3]
+            };
+            assert_eq!(
+                nodes
+                    .iter()
+                    .map(|node| node["number"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(complete);
+            assert!(mock.0.borrow().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_membership_exhaustion_spends_each_attempt() {
+        for limit in 1..=4 {
+            let mock = MembershipPages(RefCell::new(
+                [100, 50, 25, 12]
+                    .map(|size| {
+                        (
+                            size,
+                            Value::Null,
+                            json!({"errors":[{"message":
+                    "Something went wrong while executing your query. Please try again."}]}),
+                        )
+                    })
+                    .into(),
+            ));
+            let error = snapshot_members(&ReadBudget::new(&mock, limit), "P")
+                .await
+                .unwrap_err();
+            assert_eq!(mock.0.borrow().len(), 4 - limit);
+            if limit == 4 {
+                assert!(error.is::<GraphQlExecutionFailed>());
+                assert!(error.to_string().contains("response may be partial"));
+            } else {
+                assert!(error.to_string().contains("request budget exhausted"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_membership_does_not_retry_other_errors() {
+        for errors in [
+            json!([{"message":"Cannot query field"}]),
+            json!([{"type":"FORBIDDEN", "message":"Something went wrong while executing your query."}]),
+            json!([{"type":"UNKNOWN"}, {"type":"NOT_FOUND"}]),
+            json!([{"type":"UNKNOWN", "extensions":{"code":"UNAUTHENTICATED"}}]),
+            json!([{"type":"UNKNOWN", "code":"graphql_rate_limit"}]),
+            json!([{"type":"RATE_LIMITED"}]),
+        ] {
+            let mock = MembershipPages(RefCell::new(
+                [(100, Value::Null, json!({"errors":errors}))].into(),
+            ));
+            let error = snapshot_members(&mock, "P").await.unwrap_err();
+            assert!(!error.is::<GraphQlExecutionFailed>());
+            assert!(mock.0.borrow().is_empty());
+            assert_eq!(
+                error.is::<AuthenticationRequired>(),
+                errors[0]["extensions"]["code"] == "UNAUTHENTICATED"
+            );
+            assert_eq!(error.is::<RateLimited>(), rate_limit_error(&errors[0]));
         }
     }
 

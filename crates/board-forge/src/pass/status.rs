@@ -1561,6 +1561,7 @@ mod tests {
     }
 
     const REFUSED_PAGE: &str = "point-budget-exhausted";
+    const FAILED_PAGE: &str = "execution-failed";
 
     impl Board {
         /// The recorded board items.
@@ -1622,6 +1623,11 @@ mod tests {
         fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
             if variables["cursor"] == REFUSED_PAGE {
                 return crate::github::response_data(json!({"errors": [{"type": "RATE_LIMITED"}]}));
+            }
+            if variables["cursor"] == FAILED_PAGE {
+                assert!(query.contains("items(first:"));
+                return crate::github::response_data(json!({"errors": [{"type": "UNKNOWN",
+                    "message": "Something went wrong while executing your query."}]}));
             }
             if query.starts_with("mutation") {
                 if let Some(kind) = self.refuse_second_mutation
@@ -1967,6 +1973,74 @@ mod tests {
                 .unwrap()
             });
         }
+    }
+
+    #[test]
+    fn status_membership_retry_exhaustion_and_budget_leave_no_writes() {
+        let mut replay = replay();
+        let first_page = replay
+            .requests
+            .iter_mut()
+            .find_map(|entry| entry["answer"].pointer_mut("/data/node/items"))
+            .unwrap();
+        assert!(!first_page["nodes"].as_array().unwrap().is_empty());
+        first_page["pageInfo"] = json!({"hasNextPage": true, "endCursor": FAILED_PAGE});
+        let board = Board {
+            replay,
+            since: BTreeMap::new(),
+            writes: RefCell::new(vec![]),
+            refuse_second_mutation: None,
+        };
+        let config = config();
+        let now = board.replay.now;
+        let pass = |limit| {
+            block(run_within(
+                &board,
+                &board,
+                &config,
+                (State::default(), Mode::Local, Limits::default(), now),
+                &Bounds::new(limit, Instant::now() + Duration::from_secs(60)),
+            ))
+            .unwrap()
+        };
+        let spent = |report: &Report| report.spent.by_stage[Stage::Status as usize];
+        let terminal = pass(PASS_REQUEST_LIMIT);
+        assert_eq!(spent(&terminal), 7); // Schema, first page, and all four attempts.
+        assert_eq!(terminal.failures, 1, "{:?}", terminal.lines);
+        assert!(stage(&terminal)[0].starts_with("status error: reading the whole board:"));
+        assert!(stage(&terminal)[0].contains("GitHub GraphQL: UNKNOWN:"));
+        let deferred = pass(terminal.spent.requests - 2 + WRITE_RESERVE);
+        assert_eq!(spent(&deferred), 5);
+        assert_eq!(deferred.failures, 0, "{:?}", deferred.lines);
+        assert_eq!(stage(&deferred), ["status deferred: budget"]);
+        assert!(board.writes.borrow().is_empty());
+
+        // A fresh recording must keep the classification, not just its text.
+        let recorder = crate::pass::Recorder::new(&board);
+        let preview = |client: &Replay| {
+            block(run(
+                client,
+                client,
+                &config,
+                State::default(),
+                (Mode::Preview, Limits::default()),
+                now,
+            ))
+            .unwrap()
+        };
+        block(run(
+            &recorder,
+            &recorder,
+            &config,
+            State::default(),
+            (Mode::Preview, Limits::default()),
+            now,
+        ))
+        .unwrap();
+        let fixture = serde_json::from_str(&recorder.fixture(now).unwrap()).unwrap();
+        let replayed = preview(&Replay::from_json(&fixture).unwrap());
+        assert_eq!(spent(&replayed), 7);
+        assert_eq!(stage(&replayed), stage(&terminal));
     }
 
     #[test]
