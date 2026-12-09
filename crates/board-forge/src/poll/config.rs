@@ -137,6 +137,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stalledHeadReports",
     "holdRecurringBlockers",
     "waitPriorFix",
+    "expireQueuedFixes",
     "stopRepeatedEmpty",
     "landableFirst",
     "stopLapses",
@@ -332,6 +333,9 @@ pub struct PollPolicy {
     /// be running, so a second round's run does not push the same branch.
     /// Off by default.
     pub wait_prior_fix: bool,
+
+    /// Report a recorded fix still queued without jobs past the run timeout.
+    pub expire_queued_fixes: bool,
     /// `stopRepeatedEmpty` (agent-board#1169): a second fix round the poll
     /// started on the same head that also pushed nothing ends the rounds
     /// there, as a spent budget does, instead of starting another, so
@@ -875,6 +879,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub wait_prior_fix: bool,
     #[serde(default)]
+    pub expire_queued_fixes: bool,
+    #[serde(default)]
     pub stop_repeated_empty: bool,
     #[serde(default)]
     pub landable_first: bool,
@@ -925,6 +931,9 @@ impl std::fmt::Debug for PrOptions {
             .field("fix_rounds", &self.fix_rounds)
             .field("hold_recurring_blockers", &self.hold_recurring_blockers)
             .field("wait_prior_fix", &self.wait_prior_fix);
+        if self.expire_queued_fixes {
+            options.field("expire_queued_fixes", &true);
+        }
         if self.recover_auto_merge_queue {
             options.field("recover_auto_merge_queue", &true);
         }
@@ -1158,6 +1167,7 @@ impl PrOptions {
             stalled_head_reports,
             hold_recurring_blockers,
             wait_prior_fix,
+            expire_queued_fixes,
             stop_repeated_empty,
             landable_first,
             stop_lapses,
@@ -1202,6 +1212,7 @@ impl PrOptions {
         policy.stalled_head_reports = stalled_head_reports;
         policy.hold_recurring_blockers = hold_recurring_blockers;
         policy.wait_prior_fix = wait_prior_fix;
+        policy.expire_queued_fixes = expire_queued_fixes;
         policy.stop_repeated_empty = stop_repeated_empty;
         policy.landable_first = landable_first;
         policy.stop_lapses = stop_lapses;
@@ -1376,6 +1387,7 @@ impl PollPolicy {
             stalled_head_reports: 0,
             hold_recurring_blockers: false,
             wait_prior_fix: false,
+            expire_queued_fixes: false,
             stop_repeated_empty: false,
             landable_first: false,
             stop_lapses: 0,

@@ -20744,6 +20744,15 @@ fn publication_memo_preserves_legacy_hold_scope() {
         hold_scope(&config(settings.clone()), "response-scope"),
         "69af4673b43156d69ed74a586da35dfab1318147bb8cdc9d58562dd54bba95fc"
     );
+    // An older caller's pr block need not supply new opt-in fields.
+    settings["pr"] = json!({"fixRounds": 2});
+    let scope = hold_scope(&config(settings.clone()), "response-scope");
+    settings["pr"]["expireQueuedFixes"] = json!(false);
+    assert_eq!(
+        hold_scope(&config(settings.clone()), "response-scope"),
+        scope
+    );
+    settings.as_object_mut().unwrap().remove("pr");
     settings["operatorIntakeFirst"] = json!(false);
     settings["holds"] =
         json!({"repository": "cgwalters-forge/tracker", "issue": 1, "needsYou": true});
