@@ -713,22 +713,28 @@ fn prepare<C: Rest + Transport>(
     if max_writes < needed {
         return Ok(Step::Held(held(repo, number, needed)));
     }
-    // Check the commits that go out, fresh or resumed, on the upstream base
-    // they go onto. A text-only update of a confirmed publication carries no
-    // new commits.
+    // A text-only update of a confirmed publication carries no new commits.
     if let Some(tip) = range.moved.as_ref().filter(|_| !confirmed) {
-        hold!(
-            git.patch_unchanged(
-                config,
-                target,
-                &fresh,
-                &range.commits,
-                &what.onto,
-                what.rewrite.as_ref().map(|_| what.published.as_str())
-            )?,
-            "fork base moved to {tip} after the PR's head was pushed and the approved commits rebased onto upstream {} change the patch; push a new head and approve it",
-            what.onto
-        );
+        let mut check_patch = |onto: &str, published: Option<&str>| -> Result<()> {
+            hold!(
+                git.patch_unchanged(config, target, &fresh, &range.commits, onto, published)?,
+                "fork base moved to {tip} after the PR's head was pushed and the approved commits rebased onto upstream {onto} change the patch; push a new head and approve it"
+            );
+            Ok(())
+        };
+        check_patch(
+            &what.onto,
+            what.rewrite.as_ref().map(|_| what.published.as_str()),
+        )?;
+        // Verify a resumed push exactly on its recorded base, then check
+        // patch equivalence on the tip rechecked before creating the draft.
+        // The live replay need not produce the same head and is never pushed.
+        if what.existing.is_none()
+            && let Some(base) = &what.base
+            && *base != what.onto
+        {
+            check_patch(base, None)?;
+        }
     }
     // Keep the evaluated approval and cancellation evidence bound to the
     // writes, across receipt handling and local Git preparation. Check it

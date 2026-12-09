@@ -2726,8 +2726,11 @@ struct FakeRewrite {
     prepared: Vec<Value>,
     /// Whether the outgoing commits after a fork base move change the patch.
     patch_changed: bool,
-    /// Every upstream base the outgoing commits' patch-ids were checked on.
-    rebased: Vec<String>,
+    /// If set, only simulate patch changes or conflicts on this base.
+    patch_failure_base: Option<String>,
+    /// Each patch check's base and optional exact replay head.
+    rebased: Vec<(String, Option<String>)>,
+    pushes: usize,
     pushed: Rc<RefCell<Option<String>>>,
 }
 
@@ -2741,7 +2744,9 @@ impl FakeRewrite {
             legacy_checks: 0,
             prepared: vec![],
             patch_changed: false,
+            patch_failure_base: None,
             rebased: vec![],
+            pushes: 0,
             pushed: Rc::clone(&forge.promote_ref),
         }
     }
@@ -2794,15 +2799,22 @@ impl rewrite::Rewrite for FakeRewrite {
         pull: &Value,
         commits: &rewrite::Commits,
         onto: &str,
-        _: Option<&str>,
+        published: Option<&str>,
     ) -> Result<bool> {
         assert_eq!(pull["head"]["sha"], commits.head());
-        self.rebased.push(onto.into());
-        ensure!(!self.conflict, "rebase conflict");
-        Ok(!self.patch_changed)
+        self.rebased
+            .push((onto.into(), published.map(str::to_owned)));
+        let failing_base = self.patch_failure_base.as_deref().is_none_or(|b| b == onto);
+        ensure!(!(failing_base && self.conflict), "rebase conflict");
+        ensure!(
+            published.is_none_or(|sha| sha == Self::head(onto)),
+            "replay head mismatch"
+        );
+        Ok(!(failing_base && self.patch_changed))
     }
 
     fn publish(&mut self, _: &str, _: &str, head: &str, previous: Option<&str>) -> Result<()> {
+        self.pushes += 1;
         let mut pushed = self.pushed.borrow_mut();
         if let Some(existing) = pushed.as_deref() {
             ensure!(
@@ -4484,7 +4496,14 @@ fn approval_carries_across_a_fork_base_move_only_with_an_unchanged_patch() {
                 let cut = receipt.cut.unwrap();
                 assert_eq!(cut.fork_base, approved, "{case}");
                 // The outgoing commits are checked on their upstream base.
-                let checked = if moves > 0 { vec![cut.onto] } else { vec![] };
+                let checked = if moves > 0 {
+                    vec![(
+                        cut.onto,
+                        (!git.prepared.is_empty()).then_some(receipt.published_oid),
+                    )]
+                } else {
+                    vec![]
+                };
                 assert_eq!(git.rebased, checked, "{case}");
             }
             Some(why) => {
@@ -4496,6 +4515,108 @@ fn approval_carries_across_a_fork_base_move_only_with_an_unchanged_patch() {
                 assert!(forge.writes.borrow().is_empty(), "{case}");
             }
         }
+    }
+}
+
+#[test]
+fn pending_carried_approval_checks_the_live_base_before_opening_a_draft() {
+    for (patch_changed, conflict, existing) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let (mut forge, mut config) = publication();
+        config.promote.as_mut().unwrap().carry_rebased_approval = true;
+        let mut observed = forge.fresh.clone();
+        let approved = observed["base"]["sha"].as_str().unwrap().to_owned();
+        let moved = "e".repeat(40);
+        observed["base"]["sha"] = json!(moved);
+        base_evidence(&mut forge.replay, &observed, STALE, None);
+        let reference = format!("refs/heads/{}", observed["base"]["ref"].as_str().unwrap());
+        forge.replay.requests.push(json!({"request":{"get":format!(
+            "{API}repos/{REPO}/activity?ref={}&direction=desc&per_page={PAGE_SIZE}", encode(&reference)
+        )},"answer":{"status":200,"body":[
+            {"ref":reference,"before":approved,"after":moved,"activity_type":"push","timestamp":STALE},
+            {"ref":reference,"after":approved,"timestamp":BASE_SET}
+        ]}}));
+        for tip in [&approved, &moved] {
+            forge.replay.requests.push(json!({"request":{"get":format!(
+                "{API}repos/{REPO}/compare/{tip}...{HEAD}?per_page=1"
+            )},"answer":{"status":200,"body":{"merge_base_commit":{"sha":approved}}}}));
+        }
+        body(&mut forge.replay, "/compare/")["behind_by"] = json!(1);
+
+        // Fail either the draft creation or the final receipt write, after
+        // the publication branch has been pushed.
+        forge.fail = Some(if existing { 3 } else { 2 });
+        let mut git = FakeRewrite::new(&forge);
+        assert!(publish::apply_with(&forge, &config, forge.replay.now, 4, &mut git).is_err());
+        let writes = forge.writes.take();
+        assert_eq!(writes[1].0, "POST");
+        assert!(writes[1].1.ends_with("/pulls"));
+        assert_eq!(writes[1].2["draft"], true);
+        let published = forge.promote_ref.borrow().clone().unwrap();
+        let (onto, exact) = git.rebased.pop().unwrap();
+        assert_eq!(exact.as_deref(), Some(published.as_str()));
+        if existing {
+            keep_rewritten(&mut forge, &writes);
+            comments(&mut forge.replay)[1]["body"] = writes[0].2["body"].clone();
+            sync_metadata(&mut forge.replay);
+            forge.fail = None;
+        } else {
+            keep_pending(&mut forge, writes[2].2["body"].clone());
+        }
+        advance_base(&mut forge);
+        let live = body(&mut forge.replay, "composefs-rs/branches/main")["commit"]["sha"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(FakeRewrite::head(&live), published);
+        git.patch_failure_base = Some(live.clone());
+        git.patch_changed = patch_changed;
+        git.conflict = conflict;
+
+        let lines = publish::apply_with(&forge, &config, forge.replay.now, 3, &mut git).unwrap();
+        let mut checked = vec![(onto.clone(), Some(published.clone()))];
+        if !existing {
+            checked.push((live, None));
+        }
+        let writes = forge.writes.borrow();
+        if !existing && (patch_changed || conflict) {
+            let reason = if conflict {
+                "rebase conflict"
+            } else {
+                "change the patch"
+            };
+            assert!(
+                lines[0].starts_with("hold promote ") && lines[0].contains(reason),
+                "{lines:?}"
+            );
+            assert!(writes.is_empty());
+        } else {
+            assert!(lines[0].starts_with("promoted "), "{lines:?}");
+            assert_eq!(writes.len(), 3);
+            if existing {
+                assert_eq!(writes[1].0, "PATCH");
+                assert!(writes[1].1.ends_with("/pulls/70"));
+            } else {
+                assert_eq!(writes[1].0, "POST");
+                assert_eq!(writes[1].2["draft"], true);
+            }
+            let receipt = handoff::decode(writes[2].2["body"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(receipt.published_oid, published);
+            assert_eq!(receipt.cut.unwrap().onto, onto);
+        }
+        assert_eq!(git.rebased, checked);
+        assert_eq!(git.prepared.len(), 1);
+        assert_eq!(git.pushes, 1);
+        assert_eq!(
+            forge.promote_ref.borrow().as_deref(),
+            Some(published.as_str())
+        );
     }
 }
 
