@@ -1414,7 +1414,7 @@ fn execution_error(error: &Value) -> bool {
                 message == MESSAGE
                     || message
                         .strip_prefix(MESSAGE)
-                        .is_some_and(|s| s.starts_with('.'))
+                        .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with(" on "))
             }))
 }
 
@@ -3902,6 +3902,31 @@ mod tests {
         }
     }
 
+    const TIMESTAMPED_EXECUTION_ERROR: &str = "Something went wrong while executing your query on 2026-12-10T05:16:21Z. Please include `ABCD:1234` when reporting this issue.";
+
+    #[test]
+    fn untyped_execution_error_messages() {
+        for (message, expected) in [
+            (TIMESTAMPED_EXECUTION_ERROR, true),
+            ("Something went wrong while executing your query", true),
+            (
+                "Something went wrong while executing your query. Please try again.",
+                true,
+            ),
+            (
+                "Something went wrong while executing your query on-call",
+                false,
+            ),
+            ("Cannot query field", false),
+        ] {
+            assert_eq!(
+                execution_error(&json!({"message": message})),
+                expected,
+                "{message}"
+            );
+        }
+    }
+
     struct MembershipPages(RefCell<VecDeque<(usize, Value, Value)>>);
 
     impl GraphQl for MembershipPages {
@@ -3921,7 +3946,10 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_membership_recovers_at_the_same_cursor() {
-        for fail_first in [true, false] {
+        for (fail_first, error) in [
+            (true, json!({"type":"UNKNOWN"})),
+            (false, json!({"message":TIMESTAMPED_EXECUTION_ERROR})),
+        ] {
             let cursor = if fail_first {
                 Value::Null
             } else {
@@ -3933,7 +3961,7 @@ mod tests {
             }
             // The attempted response is partial: neither its nodes nor its cursor count.
             let mut partial = membership_page(99, Some("discard"));
-            partial["errors"] = json!([{"type":"UNKNOWN"}]);
+            partial["errors"] = json!([error]);
             pages.push_back((100, cursor.clone(), partial));
             pages.push_back((50, cursor, membership_page(2, Some("next"))));
             pages.push_back((50, json!("next"), membership_page(3, None)));
