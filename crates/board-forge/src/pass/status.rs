@@ -190,12 +190,18 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
             return Ok(());
         };
         let github = self.github(board);
-        // A snapshot is all-or-nothing. Its size is only known while reading;
-        // if admission stops mid-read, discard it before deriving or writing
-        // anything. Forge/decoding errors remain errors, not budget deferrals.
+        // Discard the snapshot before deriving or writing anything if admission
+        // stops mid-read or GitHub cannot execute even the smallest membership
+        // page. Other snapshot failures still fail Status.
         let snapshot = match github.snapshot().await {
             Ok(snapshot) => snapshot,
             Err(error) if self.read_deferred(&error) => return Ok(()),
+            Err(error) if error.is::<crate::github::MembershipRetriesExhausted>() => {
+                self.line(format!(
+                    "status deferred: {error:#}; board snapshot discarded"
+                ));
+                return Ok(());
+            }
             Err(error) => return Err(error.context("reading the whole board")),
         };
         // What scheduling read is reused, and what it failed to read, which
@@ -1872,7 +1878,7 @@ mod tests {
 
     #[test]
     fn status_defers_only_a_primary_graphql_refusal() {
-        for (kind, deferred) in [("RATE_LIMITED", true), ("RATE_LIMIT", false)] {
+        for kind in ["RATE_LIMITED", "RATE_LIMIT", "UNKNOWN"] {
             let board = Board {
                 replay: replay(),
                 since: BTreeMap::new(),
@@ -1884,13 +1890,19 @@ mod tests {
                 &board,
                 &config(),
                 State::default(),
-                (Mode::Local, Limits::default()),
+                (
+                    Mode::Local,
+                    Limits {
+                        writes: Some(2),
+                        ..Limits::default()
+                    },
+                ),
                 board.replay.now,
             ))
             .unwrap();
             assert_eq!(board.writes.borrow().len(), 1);
-            assert!(report.spent.rate_limited);
-            if deferred {
+            assert_eq!(report.spent.rate_limited, kind != "UNKNOWN");
+            if kind == "RATE_LIMITED" {
                 assert_eq!(report.failures, 0);
                 assert_eq!(
                     stage(&report)[1..],
@@ -1899,13 +1911,25 @@ mod tests {
                         "status deferred: GitHub's GraphQL points are exhausted; 35 change(s) wait for the next pass"
                     ]
                 );
-            } else {
+            } else if kind == "RATE_LIMIT" {
                 assert_eq!(report.failures, 1);
                 assert!(
                     report
                         .lines
                         .iter()
                         .any(|line| line.starts_with("rate-limited:"))
+                );
+            } else {
+                assert_eq!(report.failures, 1);
+                assert!(
+                    stage(&report)
+                        .iter()
+                        .any(|line| line.contains("GitHub GraphQL: UNKNOWN:"))
+                );
+                assert!(
+                    !stage(&report)
+                        .iter()
+                        .any(|line| line.starts_with("status deferred:"))
                 );
             }
         }
@@ -2006,9 +2030,17 @@ mod tests {
         let spent = |report: &Report| report.spent.by_stage[Stage::Status as usize];
         let terminal = pass(PASS_REQUEST_LIMIT);
         assert_eq!(spent(&terminal), 7); // Schema, first page, and all four attempts.
-        assert_eq!(terminal.failures, 1, "{:?}", terminal.lines);
-        assert!(stage(&terminal)[0].starts_with("status error: reading the whole board:"));
-        assert!(stage(&terminal)[0].contains("GitHub GraphQL: UNKNOWN:"));
+        assert_eq!(terminal.failures, 0, "{:?}", terminal.lines);
+        assert!(terminal.failed_operations.is_empty());
+        assert!(!terminal.spent.rate_limited);
+        let lines = stage(&terminal);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with(
+            "status deferred: GitHub membership retries exhausted (page size 12, cursor set: true):"
+        ));
+        assert!(lines[0].contains("GitHub GraphQL: UNKNOWN:"));
+        assert!(lines[0].ends_with("; board snapshot discarded"));
+        assert!(board.writes.borrow().is_empty());
         let deferred = pass(terminal.spent.requests - 2 + WRITE_RESERVE);
         assert_eq!(spent(&deferred), 5);
         assert_eq!(deferred.failures, 0, "{:?}", deferred.lines);
@@ -2040,7 +2072,34 @@ mod tests {
         let fixture = serde_json::from_str(&recorder.fixture(now).unwrap()).unwrap();
         let replayed = preview(&Replay::from_json(&fixture).unwrap());
         assert_eq!(spent(&replayed), 7);
+        assert_eq!(replayed.failures, 0, "{:?}", replayed.lines);
         assert_eq!(stage(&replayed), stage(&terminal));
+    }
+
+    #[test]
+    fn status_schema_execution_error_still_fails_the_pass() {
+        let mut replay = replay();
+        let schema_answer = replay
+            .requests
+            .iter_mut()
+            .map(|entry| &mut entry["answer"])
+            .find(|answer| answer.pointer("/data/node/fields/nodes").is_some())
+            .unwrap();
+        *schema_answer = json!({(EXECUTION_FAILED): true, "error": "GitHub GraphQL: UNKNOWN: schema read failed"});
+        let report = block(run(
+            &replay,
+            &replay,
+            &config(),
+            State::default(),
+            (Mode::Local, Limits::default()),
+            replay.now,
+        ))
+        .unwrap();
+        assert_eq!(report.failures, 1, "{:?}", report.lines);
+        let lines = stage(&report);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("status error: reading the whole board:"));
+        assert!(lines[0].ends_with("GitHub GraphQL: UNKNOWN: schema read failed"));
     }
 
     #[test]

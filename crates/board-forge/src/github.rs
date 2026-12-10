@@ -251,6 +251,23 @@ impl std::fmt::Display for GraphQlExecutionFailed {
 
 impl std::error::Error for GraphQlExecutionFailed {}
 
+/// Snapshot membership still failed to execute at the smallest page size.
+#[derive(Debug)]
+pub(crate) struct MembershipRetriesExhausted {
+    page_size: usize,
+    cursor_set: bool,
+}
+
+impl std::fmt::Display for MembershipRetriesExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "GitHub membership retries exhausted (page size {}, cursor set: {})",
+            self.page_size, self.cursor_set
+        )
+    }
+}
+
 impl std::fmt::Display for RateLimited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -1865,10 +1882,14 @@ async fn snapshot_members(t: &impl GraphQl, id: &str) -> Result<(Vec<Value>, boo
         loop {
             match read_page(t, &query, variables, "/node/items").await {
                 Err(error)
-                    if size > MIN_SNAPSHOT_ITEM_PAGE
-                        && error.is::<GraphQlExecutionFailed>()
-                        && !error.is::<RateLimited>() =>
+                    if error.is::<GraphQlExecutionFailed>() && !error.is::<RateLimited>() =>
                 {
+                    if size == MIN_SNAPSHOT_ITEM_PAGE {
+                        return Err(error.context(MembershipRetriesExhausted {
+                            page_size: size,
+                            cursor_set: !variables["cursor"].is_null(),
+                        }));
+                    }
                     size = (size / 2).max(MIN_SNAPSHOT_ITEM_PAGE);
                     query = snapshot_items_query(size);
                 }
@@ -3986,28 +4007,31 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_membership_exhaustion_spends_each_attempt() {
-        for limit in 1..=4 {
-            let mock = MembershipPages(RefCell::new(
-                [100, 50, 25, 12]
-                    .map(|size| {
-                        (
-                            size,
-                            Value::Null,
-                            json!({"errors":[{"message":
-                    "Something went wrong while executing your query. Please try again."}]}),
-                        )
-                    })
-                    .into(),
-            ));
-            let error = snapshot_members(&ReadBudget::new(&mock, limit), "P")
-                .await
-                .unwrap_err();
-            assert_eq!(mock.0.borrow().len(), 4 - limit);
-            if limit == 4 {
-                assert!(error.is::<GraphQlExecutionFailed>());
-                assert!(error.to_string().contains("response may be partial"));
-            } else {
-                assert!(error.to_string().contains("request budget exhausted"));
+        for cursor in [None, Some("first")] {
+            let prior = usize::from(cursor.is_some());
+            for limit in 1..=4 {
+                let mut pages = VecDeque::new();
+                if cursor.is_some() {
+                    pages.push_back((100, Value::Null, membership_page(1, cursor)));
+                }
+                let mut partial = membership_page(99, Some("discard"));
+                partial["errors"] = json!([{"message": TIMESTAMPED_EXECUTION_ERROR}]);
+                pages.extend([100, 50, 25, 12].map(|size| (size, json!(cursor), partial.clone())));
+                let mock = MembershipPages(RefCell::new(pages));
+                let error = snapshot_members(&ReadBudget::new(&mock, prior + limit), "P")
+                    .await
+                    .unwrap_err();
+                assert_eq!(mock.0.borrow().len(), 4 - limit);
+                if limit == 4 {
+                    let exhausted = error.downcast_ref::<MembershipRetriesExhausted>().unwrap();
+                    assert_eq!(exhausted.page_size, 12);
+                    assert_eq!(exhausted.cursor_set, cursor.is_some());
+                    assert!(error.is::<GraphQlExecutionFailed>());
+                    assert!(format!("{error:#}").contains("response may be partial"));
+                } else {
+                    assert!(!error.is::<MembershipRetriesExhausted>());
+                    assert!(error.to_string().contains("request budget exhausted"));
+                }
             }
         }
     }
@@ -4026,6 +4050,7 @@ mod tests {
                 [(100, Value::Null, json!({"errors":errors}))].into(),
             ));
             let error = snapshot_members(&mock, "P").await.unwrap_err();
+            assert!(!error.is::<MembershipRetriesExhausted>());
             assert!(!error.is::<GraphQlExecutionFailed>());
             assert!(mock.0.borrow().is_empty());
             assert_eq!(
