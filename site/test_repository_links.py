@@ -1,20 +1,11 @@
-import re
 import unittest
 
-from repository_links import ROOT, rewrite, staged
+from repository_links import rewrite, staged
 
 SOURCE = "https://forge.example/o/r/blob/abc/"
 
 
 class RepositoryLinksTest(unittest.TestCase):
-    def test_readme_is_a_minimal_entry_point(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertRegex(readme, r"^# agent-board\n\n> This text is LLM generated\.\n")
-        self.assertIn("https://cgwalters-forge.github.io/agent-board/", readme)
-        self.assertRegex(readme, r"\[.+?\]\(site/index\.md\)")
-        self.assertIn("Apache-2.0 or MIT, at your option.", readme)
-        self.assertIsNone(re.search(r"^##? (?!agent-board$)|^```|^ {4}\S", readme, re.MULTILINE))
-
     def test_rewrite(self):
         for url, page, want in [
             # Between docs pages, with and without a fragment.

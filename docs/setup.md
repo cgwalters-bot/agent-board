@@ -266,9 +266,8 @@ unchanged. Adoption grants no workflow permission or credential. The Renovate
 App must already be installed with access to this repository; a configuration
 file alone does not prove that access or a live update.
 
-The credential-free `.github/agentic-job/test_review.py` suite checks adoption
-and each directly owned workflow job, including build/release workflows and
-staging templates when present. CI migrated to `ubuntu-26.04` in #535; the
+No test checks this adoption or the runner labels of directly owned workflow
+jobs; review them when changing either. CI migrated to `ubuntu-26.04` in #535; the
 staging templates now use it too. Reusable workflows retain ownership of their
 runners; do not copy their jobs or move privileged pins just to change labels.
 Intentional special runners (for example the provider's detector and agent

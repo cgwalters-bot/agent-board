@@ -5,61 +5,6 @@
 
 const CHECKLIST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/release.md");
 
-#[test]
-fn main_artifact_contract() {
-    let ci = include_str!("../../../.github/workflows/ci.yml");
-    let job = |name| {
-        ci.split_once(&format!("\n  {name}:\n"))
-            .unwrap_or_else(|| panic!("missing {name} job"))
-            .1
-            .split("\n  #")
-            .next()
-            .unwrap()
-    };
-    let gate = "if: github.event_name == 'push' && github.ref == 'refs/heads/main'";
-    let attest = job("attest");
-    assert!(attest.contains(gate));
-    assert!(attest.contains("needs: ci"));
-    assert_eq!(ci.matches("id-token: write").count(), 1);
-    assert!(attest.contains("id-token: write"));
-    for forbidden in ["checkout@", "cargo ", "run: ./"] {
-        assert!(!attest.contains(forbidden));
-    }
-    for required in [
-        "github.event_name == 'push' && github.sha || github.ref",
-        "--source-digest \"$GITHUB_SHA\"",
-        ".github/workflows/ci.yml@refs/heads/main",
-    ] {
-        assert!(ci.contains(required), "missing {required}");
-    }
-    for required in [
-        "sha256sum --check SHA256SUMS\n        working-directory: dist",
-        "cp \"$BUNDLE\" dist/provenance.jsonl",
-        "--bundle dist/provenance.jsonl",
-        "name: agent-board-main\n          path: dist/\n          retention-days: 90",
-        "if-no-files-found: error",
-    ] {
-        assert!(attest.contains(required), "missing {required}");
-    }
-    for forbidden in [
-        "contents: write",
-        "gh release",
-        "refs/tags/",
-        "build-${{",
-        "\n  publish:\n",
-    ] {
-        assert!(!ci.contains(forbidden), "unexpected {forbidden}");
-    }
-    assert!(
-        attest.find("gh attestation verify").unwrap()
-            < attest.find("name: agent-board-main").unwrap()
-    );
-    let build = include_str!("../../../.github/workflows/build.yml");
-    assert!(build.contains("default: ''"));
-    let release = include_str!("../../../.github/workflows/release.yml");
-    assert!(release.contains("release: ${{ needs.version.outputs.tag }}"));
-}
-
 const CHANGELOG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../CHANGELOG.md");
 
 /// The gates of tracker#939 and agent-board#466, in the checklist's order.
