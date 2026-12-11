@@ -123,6 +123,25 @@ off the default branch) labels the tracking issue with the
 stalled label and says why in a comment; the train waits until the label is
 removed. Close the tracking issue to drop a train.
 
+Once a step PR (version bump, secure-host, wrappers, or a caller's bump) has
+been open and unchanged for an hour, the train looks for check runs or commit
+statuses on its current head if it would otherwise wait on that step. Any
+update to the PR, such as a push, restarts the hour. The train then reads the
+PR again to confirm it is still open at the checked head and, unless GitHub
+found it conflicting, looks on its current
+[test merge commit](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks#conflicts-between-head-commit-and-test-merge-commit)
+too. The train reports a wait for missing checks only if every listing
+confirms there are none; pending or failed checks still count. If a read fails,
+does not state a count, or GitHub has not computed the test merge commit yet,
+the train logs that it cannot tell and keeps waiting. It also keeps waiting,
+and logs why, unless `requestLimit` leaves room for five reads per PR.
+
+The pass output names the PR; the train neither posts a comment nor sets the
+stalled label. An operator can push to the PR or close and reopen it to try to
+trigger checks. Once the PR merges, the next pass can advance without anyone
+changing the tracking issue
+([agent-board#1371](https://github.com/cgwalters-forge/agent-board/issues/1371)).
+
 Before deciding callers or done, each pass lists the owner's repositories with
 complete pagination, resolves their current default-branch heads in GraphQL
 batches of up to 25, reads their complete recursive trees, and inspects

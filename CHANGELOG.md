@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- After a step PR has been open and unchanged for an hour, the release train
+  logs a wait if GitHub confirms neither its current head nor its test merge
+  commit has check runs or commit statuses. It does not halt the train, and
+  pending or failed checks do not trigger the diagnostic (agent-board#1371).
+
 - With `pr.stopLapses` and `assignHolds`, a pass stop whose review request
   still holds a pull request after its head moved lapses: the pass removes its
   own request, unless someone else renewed it or the operator commented or

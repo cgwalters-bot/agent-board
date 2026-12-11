@@ -517,6 +517,293 @@ fn optional_host_stage_waits_for_review_and_is_off_by_default() {
     assert!(matches!(next(&facts), Step::Stall(_)));
 }
 
+const STEP_HEAD: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+const STEP_MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+/// The listing of release-train PRs on `repo`'s `branch` from `fork`.
+fn step_list(repo: &str, fork: &str, branch: &str) -> String {
+    format!(
+        "/repos/{repo}/pulls?state=all&head={}:{branch}&per_page=100",
+        owner(fork)
+    )
+}
+
+/// `repo`'s PR `number` from `fork`'s `branch`, open since `created`.
+fn step_pr(repo: &str, fork: &str, branch: &str, number: u64, created: &str) -> Value {
+    json!({
+        "number": number, "state": "open", "merged_at": null, "created_at": created,
+        "html_url": format!("https://github.com/{repo}/pull/{number}"),
+        "head": {"ref": branch, "sha": STEP_HEAD, "repo": {"full_name": fork}},
+        "base": {"ref": "main", "repo": {"full_name": repo, "default_branch": "main"}}
+    })
+}
+
+/// Lists `repo`'s PR from `fork` as opened and updated over an hour
+/// ago, with no checks on its head or test merge commit; returns its URL.
+fn unchecked_step(f: &mut Value, repo: &str, fork: &str, branch: &str, number: u64) -> String {
+    let mut pr = step_pr(repo, fork, branch, number, "2026-10-23T12:00:00Z");
+    pr["updated_at"] = json!("2026-10-23T13:00:00Z");
+    let url = pr["html_url"].as_str().unwrap().to_owned();
+    let r = &mut f["responses"];
+    r[step_list(repo, fork, branch)] = json!([pr]);
+    r[format!("/repos/{repo}/pulls/{number}")] = json!({"state": "open",
+        "head": {"sha": STEP_HEAD}, "mergeable": true, "merge_commit_sha": STEP_MERGE});
+    for sha in [STEP_HEAD, STEP_MERGE] {
+        for what in ["check-runs", "status"] {
+            r[format!("/repos/{repo}/commits/{sha}/{what}?per_page=1")] = json!({"total_count": 0});
+        }
+    }
+    url
+}
+
+#[test]
+fn an_open_step_reports_no_checks_only_once_read_and_old() {
+    let actions = "cgwalters-forge/actions";
+    let branch = "release-train/v0.6.4";
+    let mut base = fixture("wrappers-887");
+    let url = unchecked_step(&mut base, actions, "cgwalters-bot/actions-1", branch, 355);
+    let list = step_list(actions, "cgwalters-bot/actions-1", branch);
+    let pull = format!("/repos/{actions}/pulls/355");
+    let listing =
+        |sha: &str, what: &str| format!("/repos/{actions}/commits/{sha}/{what}?per_page=1");
+    let listed = |created: &str, updated: &str| {
+        let mut pr = step_pr(actions, "cgwalters-bot/actions-1", branch, 355, created);
+        pr["updated_at"] = json!(updated);
+        Some(json!([pr]))
+    };
+    let reread = |sha: &str, state: &str, mergeable: Value| {
+        Some(
+            json!({"state": state, "head": {"sha": sha}, "mergeable": mergeable,
+            "merge_commit_sha": STEP_MERGE}),
+        )
+    };
+    let issue = "https://github.com/cgwalters-forge/tracker/issues/880";
+    let reason = format!(
+        "the wrappers' pin bump {url} has had no checks on its head or test merge commit for an hour; push to it, or close and reopen it"
+    );
+    let diagnosed = format!("{issue} v0.6.4: wait ({reason})");
+    let waiting = format!("{issue} v0.6.4: wait (the wrappers' pin bump)");
+    let count = |n: u64| Some(json!({"total_count": n}));
+    let unread = "cannot tell whether";
+    let moved = "the step PR closed or its head changed";
+    // Each case replaces responses of `base`; `None` makes a read fail.
+    for (changes, expected, note) in [
+        (vec![], &diagnosed, None),
+        // Within the hour of opening or of a push: not read.
+        (
+            vec![(
+                list.clone(),
+                listed("2026-10-23T13:30:00Z", "2026-10-23T13:30:00Z"),
+            )],
+            &waiting,
+            None,
+        ),
+        (
+            vec![(
+                list.clone(),
+                listed("2026-10-23T12:00:00Z", "2026-10-23T13:30:00Z"),
+            )],
+            &waiting,
+            None,
+        ),
+        // Pending or failed checks count, on either commit.
+        (
+            vec![(listing(STEP_HEAD, "check-runs"), count(1))],
+            &waiting,
+            None,
+        ),
+        (
+            vec![(listing(STEP_HEAD, "status"), count(2))],
+            &waiting,
+            None,
+        ),
+        (
+            vec![(listing(STEP_MERGE, "check-runs"), count(1))],
+            &waiting,
+            None,
+        ),
+        (
+            vec![(listing(STEP_MERGE, "status"), count(1))],
+            &waiting,
+            None,
+        ),
+        // A conflicting PR has no test merge commit to read.
+        (
+            vec![
+                (pull.clone(), reread(STEP_HEAD, "open", json!(false))),
+                (listing(STEP_MERGE, "check-runs"), None),
+            ],
+            &diagnosed,
+            None,
+        ),
+        // A read that fails or does not state its count is no answer.
+        (
+            vec![(pull.clone(), reread(STEP_HEAD, "open", Value::Null))],
+            &waiting,
+            Some(unread),
+        ),
+        (
+            vec![(listing(STEP_HEAD, "check-runs"), None)],
+            &waiting,
+            Some(unread),
+        ),
+        (
+            vec![(
+                listing(STEP_HEAD, "check-runs"),
+                Some(json!({"check_runs": []})),
+            )],
+            &waiting,
+            Some(unread),
+        ),
+        (
+            vec![(listing(STEP_MERGE, "status"), None)],
+            &waiting,
+            Some(unread),
+        ),
+        (
+            vec![(pull.clone(), reread(STEP_MERGE, "open", json!(true)))],
+            &waiting,
+            Some(moved),
+        ),
+        (
+            vec![(pull.clone(), reread(STEP_HEAD, "closed", json!(true)))],
+            &waiting,
+            Some(moved),
+        ),
+    ] {
+        let mut f = base.clone();
+        for (path, response) in &changes {
+            let responses = f["responses"].as_object_mut().unwrap();
+            match response {
+                Some(response) => responses.insert(path.clone(), response.clone()),
+                None => responses.remove(path),
+            };
+        }
+        let out = replay(&f, true).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines.contains(&expected.as_str()), "{changes:?}: {out}");
+        for line in [unread, moved] {
+            assert_eq!(out.contains(line), note == Some(line), "{changes:?}: {out}");
+        }
+        assert!(!out.contains("POST "), "{changes:?}: {out}");
+    }
+
+    // Four reads established the facts. Without room for the five-read
+    // probe, the train keeps waiting rather than failing the pass.
+    base["config"]["requestLimit"] = json!(8);
+    let out = replay(&base, true).unwrap();
+    assert!(out.lines().any(|l| l == waiting), "{out}");
+    assert!(
+        out.contains("not enough requests left to tell whether"),
+        "{out}"
+    );
+    assert!(!out.contains("POST "), "{out}");
+    base["config"]["requestLimit"] = json!(9);
+    let out = replay(&base, true).unwrap();
+    assert!(out.lines().any(|l| l == diagnosed), "{out}");
+    assert!(!out.contains("POST "), "{out}");
+}
+
+/// Each waiting stage reports its own old step PR without checks.
+#[test]
+fn every_waiting_stage_reports_a_step_without_checks() {
+    let release = "/repos/cgwalters-forge/agentic-job/releases/tags/v0.6.4";
+    let mut unreleased = fixture("wrappers-887");
+    unreleased["responses"]
+        .as_object_mut()
+        .unwrap()
+        .remove(release);
+    let tracker = ("cgwalters-forge/tracker", "cgwalters-bot/tracker");
+    let recent = [
+        ("cgwalters-forge/agent-board", "cgwalters-bot/agent-board"),
+        (
+            "cgwalters-forge/cgwalters-forge.github.io",
+            "cgwalters-bot/renamed-site",
+        ),
+    ];
+    let branch = "release-train/v0.6.4";
+    let host = "release-train/v0.6.4-secure-host";
+    for (what, mut f, (repo, fork), branch, others) in [
+        (
+            "the version bump",
+            unreleased,
+            ("cgwalters-forge/agentic-job", "cgwalters-bot/agentic-job"),
+            branch,
+            &[][..],
+        ),
+        (
+            "the secure-host pin bump",
+            host_fixture(),
+            ("cgwalters-forge/actions", "cgwalters-bot/actions-1"),
+            host,
+            &[],
+        ),
+        (
+            "the wrappers' pin bump",
+            fixture("wrappers-887"),
+            ("cgwalters-forge/actions", "cgwalters-bot/actions-1"),
+            branch,
+            &[],
+        ),
+        (
+            "cgwalters-forge/tracker's pin bump",
+            discovery_fixture(false),
+            tracker,
+            branch,
+            &recent[..],
+        ),
+    ] {
+        // The other callers' bumps are within the hour, so not read.
+        for (other, fork) in others {
+            f["responses"][step_list(other, fork, branch)] =
+                json!([step_pr(other, fork, branch, 1, "2026-10-23T13:30:00Z")]);
+        }
+        let url = unchecked_step(&mut f, repo, fork, branch, 7);
+        let out = replay(&f, true).unwrap();
+        assert!(
+            out.contains(&format!(": wait ({what} {url} has had no checks")),
+            "{what}: {out}"
+        );
+        assert!(!out.contains("POST "), "{what}: {out}");
+    }
+}
+
+#[test]
+fn checks_are_read_after_the_other_facts() {
+    let mut f = fixture("wrappers-887");
+    let release = "/repos/cgwalters-forge/agentic-job/releases/tags/v0.6.4";
+    let repo = "cgwalters-forge/agentic-job";
+    unchecked_step(
+        &mut f,
+        repo,
+        "cgwalters-bot/agentic-job",
+        "release-train/v0.6.4",
+        1775,
+    );
+
+    // A stall the facts decide needs no probe, so it fits the old budget.
+    let mut limited = f.clone();
+    limited["config"]["requestLimit"] = json!(6);
+    let out = replay(&limited, true).unwrap();
+    assert!(
+        out.contains("the version was released while its version bump is still open"),
+        "{out}"
+    );
+    for write in ["labels", "comments"] {
+        let post = format!("POST /repos/cgwalters-forge/tracker/issues/880/{write}");
+        assert!(out.contains(&post), "{out}");
+    }
+
+    // A check starts on the listed SHA while the train is reading the release.
+    let runs = format!("/repos/{repo}/commits/{STEP_HEAD}/check-runs?per_page=1");
+    f["responses"][release] =
+        json!({"body": {(STATUS): 404}, (THEN): {(runs): {"total_count": 1}}});
+    let out = replay(&f, true).unwrap();
+    assert!(out.contains("wait (the version bump)"), "{out}");
+    assert!(!out.contains("POST "), "{out}");
+}
+
 /// The pass's lines, then its writes; or its error.
 fn replay(fixture: &Value, apply: bool) -> Result<String, String> {
     let (text, result) = replay_all(fixture, apply);
@@ -980,6 +1267,23 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
     let step = |step: &str| format!("{issue} v0.6.4: {step}");
     let dispatch =
         "POST /repos/cgwalters-forge/agentic-job/actions/workflows/release.yml/dispatches";
+    // The issue has space for the dispatch record, but not an extra notice.
+    let mut crowded = unreleased("0.6.4", &[(comments, json!(vec![json!({}); 98]))]);
+    let merged = crowded["responses"][bump].clone();
+    unchecked_step(
+        &mut crowded,
+        "cgwalters-forge/agentic-job",
+        "cgwalters-bot/agentic-job",
+        "release-train/v0.6.4",
+        1775,
+    );
+    let out = replay(&crowded, true).unwrap();
+    assert!(out.contains("has had no checks"), "{out}");
+    assert!(!out.contains("POST "), "{out}");
+    crowded["responses"][bump] = merged;
+    let out = replay(&crowded, true).unwrap();
+    assert!(out.contains(dispatch), "{out}");
+
     let mut side = fixture("wrappers-887")["responses"][bump].clone();
     side[0]["base"]["ref"] = json!("side");
     // tracker#1726: the train's bump closed, as another PR merged the same
@@ -3244,7 +3548,7 @@ fn the_chain_runs_bump_release_wrappers_then_callers() {
         merged_at: merged.then(|| "2026-10-16T10:00:00Z".into()),
         html_url: "p".into(),
         merge_commit_sha: merged.then(|| "e".repeat(40)),
-        stray: None,
+        ..Pull::default()
     };
     let open = || Some(pr("open", false));
     let merged = || Some(pr("closed", true));

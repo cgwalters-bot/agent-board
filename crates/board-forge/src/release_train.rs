@@ -17,7 +17,7 @@ use crate::github::{API_ROOT, Client, Transport, is_github_login};
 use crate::poll::{Rest, check_keys, validate_repository, validate_workflow};
 use crate::supervise::encode;
 use crate::supervise::health::base64_decode;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -401,6 +401,11 @@ fn repin_caller(
 const HOUR_MS: f64 = 3_600_000.0;
 /// How long a dispatched release run may take to show in the listing.
 const DISPATCH_GRACE: time::Duration = time::Duration::HOUR;
+/// How long an open step PR may go without checks on its head.
+const STEP_GRACE: time::Duration = time::Duration::HOUR;
+/// Reads to diagnose a step PR: both check listings for its head and its
+/// test merge commit, and the PR itself.
+const STEP_PROBE: u32 = 5;
 const KEYS: &[&str] = &[
     "bot",
     "release",
@@ -864,6 +869,17 @@ pub struct Pull {
     /// repository or goes into a branch other than the default, whose
     /// review gate it would then have skipped.
     pub stray: Option<String>,
+    /// An open step past `STEP_GRACE` can be checked if it holds up the train.
+    pub waiting_head: Option<WaitingHead>,
+}
+
+/// The PR and head to check if this step would otherwise wait.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaitingHead {
+    repository: String,
+    number: Option<u64>,
+    sha: String,
+    url: String,
 }
 
 impl Pull {
@@ -873,6 +889,15 @@ impl Pull {
 
     fn closed_unmerged(&self) -> bool {
         self.state == "closed" && !self.merged()
+    }
+
+    fn wait(&self, what: &str) -> Step {
+        Step::wait_for(
+            what,
+            self.waiting_head
+                .iter()
+                .map(|head| (what.into(), head.clone())),
+        )
     }
 }
 
@@ -926,6 +951,24 @@ pub enum Step {
     Done,
     Wait(String),
     Stall(String),
+    WaitFor {
+        reason: String,
+        pulls: Vec<(String, WaitingHead)>,
+    },
+}
+
+impl Step {
+    fn wait_for(reason: &str, pulls: impl IntoIterator<Item = (String, WaitingHead)>) -> Self {
+        let pulls: Vec<_> = pulls.into_iter().collect();
+        if pulls.is_empty() {
+            Self::Wait(reason.into())
+        } else {
+            Self::WaitFor {
+                reason: reason.into(),
+                pulls,
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for Step {
@@ -937,7 +980,7 @@ impl std::fmt::Display for Step {
             Step::Wrappers => f.write_str("wrappers"),
             Step::Callers(_) => f.write_str("callers"),
             Step::Done => f.write_str("done"),
-            Step::Wait(reason) => write!(f, "wait ({reason})"),
+            Step::Wait(reason) | Step::WaitFor { reason, .. } => write!(f, "wait ({reason})"),
             Step::Stall(reason) => write!(f, "stall ({reason})"),
         }
     }
@@ -969,7 +1012,7 @@ pub fn next(f: &Facts) -> Step {
             return stall;
         }
         if !bump.merged() {
-            return Step::Wait("the version bump".into());
+            return bump.wait("the version bump");
         }
         return match (&f.run, f.dispatched) {
             (None, None) => Step::Release,
@@ -997,7 +1040,7 @@ pub fn next(f: &Facts) -> Step {
             return stall;
         }
         if !image.merged() {
-            return Step::Wait("the secure-host pin bump".into());
+            return image.wait("the secure-host pin bump");
         }
     }
     let Some(wrappers) = &f.wrappers else {
@@ -1007,7 +1050,7 @@ pub fn next(f: &Facts) -> Step {
         return stall;
     }
     if !wrappers.merged() {
-        return Step::Wait("the wrappers' pin bump".into());
+        return wrappers.wait("the wrappers' pin bump");
     }
     let missing: Vec<String> = f
         .callers
@@ -1036,7 +1079,17 @@ pub fn next(f: &Facts) -> Step {
         }
         return Step::Done;
     }
-    Step::Wait("the review.yml pin bumps".into())
+    Step::wait_for(
+        "the review.yml pin bumps",
+        f.callers.iter().filter_map(|(repo, pr)| {
+            let head = pr
+                .as_ref()
+                .filter(|pr| !pr.merged())?
+                .waiting_head
+                .as_ref()?;
+            Some((format!("{repo}'s pin bump"), head.clone()))
+        }),
+    )
 }
 
 /// The holds the public tracking issue may show: `held` pins in public
@@ -2297,9 +2350,13 @@ impl Pass<'_> {
         );
         let since = since.map(parse_time).transpose()?;
         for pr in list(&self.get(&path)?)? {
-            let created = pr["created_at"].as_str().filter(|c| !c.is_empty());
+            let created = pr["created_at"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(parse_time)
+                .transpose()?;
             let ours = match (since, created) {
-                (Some(since), Some(created)) => parse_time(created)? >= since,
+                (Some(since), Some(created)) => created >= since,
                 _ => true,
             };
             if ours {
@@ -2318,7 +2375,7 @@ impl Pass<'_> {
                         target.fork, target.repository
                     )
                 });
-                return Ok(Some(Pull {
+                let mut found = Pull {
                     state: string(pr, "/state")?,
                     merged_at: pr["merged_at"]
                         .as_str()
@@ -2327,8 +2384,96 @@ impl Pass<'_> {
                     html_url: string(pr, "/html_url")?,
                     merge_commit_sha: pr["merge_commit_sha"].as_str().map(str::to_owned),
                     stray,
-                }));
+                    waiting_head: None,
+                };
+                // A push updates the PR, so a new head also gets the grace.
+                let updated = pr["updated_at"].as_str().and_then(|u| parse_time(u).ok());
+                let old = [created, updated]
+                    .iter()
+                    .all(|t| t.is_some_and(|t| self.now - t >= STEP_GRACE));
+                let waiting = found.state == "open" && !found.merged() && found.stray.is_none();
+                if waiting && old {
+                    found.waiting_head = Some(WaitingHead {
+                        repository: target.repository.clone(),
+                        number: pr["number"].as_u64().filter(|n| *n > 0),
+                        sha: pr["head"]["sha"].as_str().unwrap_or_default().to_owned(),
+                        url: found.html_url.clone(),
+                    });
+                }
+                return Ok(Some(found));
             }
+        }
+        Ok(None)
+    }
+
+    /// Whether commit `sha` in `repo` has any check run or commit status.
+    /// Only a count GitHub states is an answer: anything else is an error.
+    fn checks(&mut self, repo: &str, sha: &str) -> Result<bool> {
+        ensure!(full_sha(sha), "{sha:?} is not a full commit SHA");
+        let count = |listing: &Value, what: &str| {
+            listing["total_count"]
+                .as_u64()
+                .with_context(|| format!("the {what} of {sha} in {repo} have no total_count"))
+        };
+        let runs = self.get(&format!(
+            "/repos/{repo}/commits/{sha}/check-runs?per_page=1"
+        ))?;
+        if count(&runs, "check runs")? > 0 {
+            return Ok(true);
+        }
+        let statuses = self.get(&format!("/repos/{repo}/commits/{sha}/status?per_page=1"))?;
+        Ok(count(&statuses, "commit statuses")? > 0)
+    }
+
+    /// Whether `head` is still the open step's head and neither it nor
+    /// GitHub's current test merge commit, where some CI reports instead,
+    /// has any check.
+    fn unchecked(&mut self, head: &WaitingHead) -> Result<bool> {
+        let (repo, url) = (&head.repository, &head.url);
+        if self.checks(repo, &head.sha)? {
+            return Ok(false);
+        }
+        let number = head
+            .number
+            .with_context(|| format!("{url} has no PR number"))?;
+        let pr = self.get(&format!("/repos/{repo}/pulls/{number}"))?;
+        if string(&pr, "/state")? != "open" || string(&pr, "/head/sha")? != head.sha {
+            self.log(&format!(
+                "{url}: the step PR closed or its head changed; the next pass retries"
+            ))?;
+            return Ok(false);
+        }
+        // Only a PR GitHub found conflicting has no test merge commit.
+        match pr["mergeable"].as_bool() {
+            Some(false) => Ok(true),
+            Some(true) => Ok(!self.checks(repo, &string(&pr, "/merge_commit_sha")?)?),
+            None => bail!("GitHub has not computed its test merge commit yet"),
+        }
+    }
+
+    /// Diagnose only the steps the train is waiting on, after collecting
+    /// the other facts. A missing read is not evidence of missing checks,
+    /// and a pass that cannot afford the reads keeps waiting.
+    fn unchecked_wait(&mut self, pulls: &[(String, WaitingHead)]) -> Result<Option<String>> {
+        for (what, head) in pulls {
+            let url = &head.url;
+            if self.config.request_limit.saturating_sub(self.requests) < STEP_PROBE {
+                self.log(&format!(
+                    "not enough requests left to tell whether {url} has checks; raise requestLimit"
+                ))?;
+                continue;
+            }
+            match self.unchecked(head) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    self.log(&format!("cannot tell whether {url} has checks: {e:#}"))?;
+                    continue;
+                }
+            }
+            return Ok(Some(format!(
+                "{what} {url} has had no checks on its head or test merge commit for an hour; push to it, or close and reopen it"
+            )));
         }
         Ok(None)
     }
@@ -2745,7 +2890,7 @@ impl Pass<'_> {
                 merged_at: pr["merged_at"].as_str().map(str::to_owned),
                 html_url: string(pr, "/html_url")?,
                 merge_commit_sha: Some(sha),
-                stray: None,
+                ..Pull::default()
             }));
         }
         stall(format!(
@@ -3226,7 +3371,12 @@ impl Pass<'_> {
             };
         }
 
-        let step = next(&facts);
+        let mut step = next(&facts);
+        if let Step::WaitFor { pulls, .. } = &step
+            && let Some(reason) = self.unchecked_wait(pulls)?
+        {
+            step = Step::Wait(reason);
+        }
         // Only done and the stall on held pins claim the callers without a
         // fork; the other steps, such as the other callers' bumps, go ahead.
         let holds = !facts.holds.is_empty() && step == Step::Stall(joined_holds(&facts.holds));
@@ -3567,7 +3717,7 @@ impl Pass<'_> {
                     ),
                 )
             }
-            Step::Wait(_) => Ok(()),
+            Step::Wait(_) | Step::WaitFor { .. } => Ok(()),
         }
     }
 }
