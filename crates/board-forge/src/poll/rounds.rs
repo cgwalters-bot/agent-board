@@ -613,6 +613,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if let Some(why) = self.dependency_work_hold(repo, pull)? {
             return Ok(format!("{not}{why}"));
         }
+        self.update_branch(repo, pull, not)
+    }
+
+    /// Take an update after hand-over and dependency admission.
+    pub(super) fn update_branch(&mut self, repo: &str, pull: &Value, not: &str) -> Result<String> {
         let id = text(pull, "/id");
         ensure!(!id.is_empty(), "pull request has no id");
         let head = text(pull, "/headRefOid");
@@ -646,6 +651,93 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         Ok(format!(
             "brought up to date with {base}; waits for the review of the new head"
+        ))
+    }
+
+    /// With [`PollPolicy::rebase_behind`], the [`Self::update`] step for
+    /// `pull` where the caller found an eligible operator wait, clean,
+    /// and further behind its base than that: otherwise the operator reads
+    /// a diff against a base long gone. A midstream draft waits for its
+    /// promotion (the update is the bot's own, [`AUTHORED_STEPS`]); any
+    /// other wait only in our own space, where the bot maintains.
+    ///
+    /// This proposes an update; the caller keeps the wait unless the update
+    /// passes write admission and is taken (or planned in a preview).
+    /// A conflict already takes a rebase round. Reads: one comparison a
+    /// candidate, none once its repository had its one update this pass,
+    /// and one pull request read past the threshold.
+    pub(super) fn stale_for_operator(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        checks: &Checks,
+        required: &[Value],
+    ) -> Option<Decision> {
+        let threshold = self.config.policy.rebase_behind;
+        let capped = (self.caps.zip(step_kind("update"))).is_some_and(|(caps, k)| caps.full(k));
+        if threshold == 0 || capped {
+            return None;
+        }
+        let number = pull["number"].as_u64()?;
+        let head = text(pull, "/headRefOid");
+        let base = text(pull, "/baseRefName");
+        if !is_harness(pull, self.config)
+            || pull.get("autoMergeRequest") != Some(&Value::Null)
+            || pull["mergeable"] != "MERGEABLE"
+            || head.is_empty()
+            || text(pull, "/commits/nodes/0/commit/oid") != head
+            || truncated(pull).contains(&"checks")
+            || base.is_empty()
+            || (self.updated.iter()).any(|(r, _)| r.eq_ignore_ascii_case(repo))
+        {
+            return None;
+        }
+        let all_checks;
+        let checks = if checks.every {
+            checks
+        } else {
+            // Queue rules can omit non-required checks; this update happens
+            // before the queue and must not interrupt those checks either.
+            all_checks = self.head_checks(pull, required, false);
+            &all_checks
+        };
+        if !checks.pending.is_empty() || !checks.failed.is_empty() {
+            return None;
+        }
+        let encoded: String = url::form_urlencoded::byte_serialize(base.as_bytes()).collect();
+        let (comparison, _) = self
+            .get_url(
+                &format!("{API_ROOT}repos/{repo}/compare/{encoded}...{head}?per_page=1"),
+                |c| json!({"behind_by": c["behind_by"]}),
+                false,
+            )
+            .ok()?;
+        let behind = comparison["behind_by"].as_u64()?;
+        if behind <= threshold {
+            return None;
+        }
+        // `mergeable` is a merge's answer; a rebase replays each commit.
+        let (rest, _) = self
+            .get_url(
+                &format!("{API_ROOT}repos/{repo}/pulls/{number}"),
+                |p| json!({"head": {"sha": p["head"]["sha"]}, "rebaseable": p["rebaseable"]}),
+                false,
+            )
+            .ok()?;
+        if rest["head"]["sha"] != head || rest["rebaseable"] != true {
+            return None;
+        }
+        if self.unhanded_publication(repo, number, pull).is_some()
+            || !matches!(self.pressure_ahead(repo, pull), Ok(None))
+        {
+            return None;
+        }
+        Some(step(
+            "update",
+            format!(
+                "{behind} commits behind {base}, more than rebaseBehind's {threshold}, so it is rebased onto {base} before {} reads it",
+                self.config.operator
+            ),
         ))
     }
 

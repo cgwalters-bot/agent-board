@@ -333,6 +333,7 @@
     "pr.noMerge": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "pr.operatorPaths": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "pr.rebaseRounds": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
+    "pr.rebaseBehind": {"verdict": "refused", "reason": "PR follow-up (stage 2) uses GitHub's pull request branch update"},
     "pr.fixRounds": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "pr.stalledHeadReports": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},
     "pr.stalledHeadDiagnoses": {"verdict": "refused", "reason": "PR follow-up (stage 2)"},

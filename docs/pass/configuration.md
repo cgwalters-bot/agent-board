@@ -313,6 +313,7 @@ remain open; this inventory is not an implementation claim for proposed behavior
 | `pr.maintainers` | Exact `OWNER/REPO` base repositories whose PR follow-up is handed to another maintainer; `[]` (no handover), at most 50, GitHub only |
 | `pr.operatorPaths` | Files, directories ending in `/`, or a JSON file's values other than its `FILE#/json/pointer` exemptions, a pull request changing any of which merges or is enqueued only on the operator's approval of its head, waiting as an approve row naming them, see [the poll](../poll.md#configuration); relative, no globs, at most 50; `[]` |
 | `pr.rebaseRounds` | Separate conflict-only round cap, 0–3; `0` charges normal fixes |
+| `pr.rebaseBehind` | Rebase an eligible clean bot pull request waiting on the operator (a midstream draft to promote, or an explicit approval gate or withheld review in our own space) once it is more than this many commits behind its base; see [the poll](../poll.md#stale-heads-waiting-on-the-operator); default 0 (off) |
 | `pr.fixRounds` | Fix rounds a pull request gets before its budget is exhausted and it goes to `pr.agentRecovery`'s triage, else `needs-human`; 1–5, all within the polling job's approval-free bound; `2`, see [the poll](../poll.md) |
 | `pr.waitRunnerTimeouts` | Keep confirmed GitHub Actions runner queue timeouts pending instead of spending fix rounds on them; `false`, see [the poll](../poll.md#failed-checks-before-fix-rounds) |
 | `pr.stalledHeadReports` | [Fix-limit stop annotations](stall-alarms.md#stalled-head-reporting) per pass; 0–3, default 0 (off) |

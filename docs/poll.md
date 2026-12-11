@@ -307,6 +307,40 @@ says the same carries no reason code, so its prose decides nothing here.
 Deployment requires tracker `.github/pass.json` key `pr.baseFailures` set to
 `true`; no caller configuration is changed here.
 
+### Stale heads waiting on the operator
+
+The pass rebased a pull request only once the operator had approved it, so a
+midstream draft waiting for its first read fell far behind its base (one was
+119 commits behind main) and the operator read a stale diff or asked for a
+rebase by hand (#1419). `pr.rebaseBehind: N` in the pass (`rebaseBehind` in
+standalone poll) enables the fix; 0, the default, leaves it off.
+
+For a clean (`MERGEABLE`) PR from the bot's fork or a configured `headOwners`
+branch that the bot authored, eligible waits are a midstream draft waiting
+for promotion and, in our own space, an explicit approval gate or a withheld
+review. A needs-you approval row shown only because the review agent approved
+a head whose review doesn't count is not an approval gate for this update.
+The poll compares the head with its base once checks have settled, without an
+in-flight fix (including a round marked on this head whose run is not yet
+named, within the fix run timeout) or unresolved round claim, and only when
+GitHub auto-merge is off. More than N commits behind,
+and where the pull request's REST read says it is `rebaseable` at that head,
+it takes the same head-pinned rebase update as
+a behind auto-merge head instead (`update: C commits behind BASE, more than
+rebaseBehind's N, …`), at most one a repository each pass; no comparison is
+read in a repository once it had its update. The update also takes the round's
+branch admission: fix bounds, `ownerBranches` and shared heads. If a read
+fails, GitHub says it does not rebase, or a hold or older overlapping work would refuse the update, the wait stays on the
+needs-you list.
+The new head goes through its checks and review again, and the next pass
+decides the wait as before. A conflict still takes its rebase or fix round. A
+quiet wait is compared again on its next whole read. GitHub's rebase update
+replays the branch's commits onto the base; dropping one whose change the base
+already has is left to it and not checked here.
+
+Deployment requires tracker `.github/pass.json` key `pr.rebaseBehind` set to a
+threshold such as `20`; no caller configuration is changed here.
+
 ### Declared PR dependencies (first slice of #936)
 
 The concrete failure prevented is spending review and recovery rounds on a head

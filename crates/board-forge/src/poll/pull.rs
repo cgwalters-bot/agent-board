@@ -904,6 +904,35 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             answer.clear();
             decision = step("skip", format!("{LEFT_TO_OPERATOR}{why}"));
         }
+        // Keep the original wait until the optional update is taken.
+        let before_stale_update = if self.config.policy.rebase_behind > 0
+            && !promoted
+            && !review_only
+            && !missing_data
+            && !stack_step
+            && answer.is_empty()
+            && retarget.is_none()
+            && let Some(wait @ ("promote" | "approve" | "withheld")) =
+                operator_wait(self.config, &pull, &decision)
+            && (wait == "promote" || self.config.ours(repo))
+            && earliest_claim(&comments, &self.config.bot, &claim_from(&marker)).is_none()
+            && !fix_run
+                .as_ref()
+                .is_some_and(|run| run["status"] != "completed")
+            && matches!(self.prior_fix_running(&marker, head), Ok(None))
+            // A round marked on this head before its run was named may
+            // still be dispatching; wait out the same timeout as above.
+            && !(marker.run.is_none()
+                && !marker.stopped
+                && marker.sha.as_deref() == Some(head)
+                && timestamp(marker.at.as_deref())
+                    .is_some_and(|at| (self.now - at).whole_seconds() <= FIX_RUN_TIMEOUT_SECONDS))
+            && let Some(update) = self.stale_for_operator(repo, &pull, &checks, base_required)
+        {
+            Some(std::mem::replace(&mut decision, update))
+        } else {
+            None
+        };
         if self.config.policy.hold_recurring_blockers
             && (decision.action == "fix"
                 || fix_exhausted
@@ -1070,7 +1099,26 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let stale_review = decision.infrastructure == Some(crate::stop::Cause::StaleReview);
         let revalidate_stop = supervisor_empty_fix || quoted_stop || stale_review;
         let mut receipt_reread = !writing;
-        let hold = if writing && decision.action == "ready" {
+        let stale_update = before_stale_update.is_some() && decision.action == "update";
+        // Admit an optional update once, in preview as well as apply. In
+        // apply, leave the fresh pull read until after dependency admission.
+        let update_hold = if stale_update && !capped {
+            // Unlike an approved update, this must pass the round's branch
+            // admission: fix bounds, owner branches, unfollowed and
+            // handed-over PRs sharing the head.
+            match self
+                .round_scope(repo, (owner, name, number), &pull)
+                .refusal()
+            {
+                Some(why) => Ok(Some(why)),
+                None => self.dependency_work_hold(repo, &pull),
+            }
+        } else {
+            Ok(None)
+        };
+        let hold = if !matches!(update_hold, Ok(None)) {
+            update_hold
+        } else if writing && decision.action == "ready" {
             // GitHub has no compare-and-set for readiness. Revalidate the
             // identity, draft evidence and holds after dependency admission.
             (|| {
@@ -1127,6 +1175,33 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             })()
         } else if writing {
             self.read_pull(owner, name, number).and_then(|mut p| {
+                if stale_update {
+                    if text(&p, "/commits/nodes/0/commit/oid") != head {
+                        return Ok(Some("update checks are not for the current head".into()));
+                    }
+                    let first_page = p["commits"].clone();
+                    let paginated = truncated(&p).contains(&"checks");
+                    if paginated {
+                        self.more_checks(owner, name, number, &mut p)?;
+                    }
+                    let fresh = self.head_checks(&p, base_required, false);
+                    if !truncated(&p).is_empty()
+                        || !fresh.pending.is_empty()
+                        || !fresh.failed.is_empty()
+                    {
+                        return Ok(Some("update checks changed or are incomplete".into()));
+                    }
+                    if paginated {
+                        // Auto-merge and holds may change during check paging.
+                        p = self.read_pull(owner, name, number)?;
+                        if p["commits"] != first_page {
+                            return Ok(Some("update checks changed during pagination".into()));
+                        }
+                        if truncated(&p).into_iter().any(|part| part != "checks") {
+                            return Ok(Some("pull request is incomplete before the update".into()));
+                        }
+                    }
+                }
                 receipt_reread = p["state"] == "OPEN"
                     && p["headRefOid"] == head
                     && p["baseRepository"]["isPrivate"] == false
@@ -1169,6 +1244,38 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
                 if let Some(hold) = review_hold(self.config, &p) {
                     return Ok(Some(hold.reason(&p, &marker)));
+                }
+                if stale_update
+                    && (p["state"] != "OPEN"
+                        || p["id"] != pull["id"]
+                        || p["headRefOid"] != head
+                        || p["baseRefName"] != base
+                        || p["isDraft"] != pull["isDraft"]
+                        || p["mergeable"] != "MERGEABLE"
+                        || p.get("autoMergeRequest") != Some(&Value::Null)
+                        || !p["mergeQueueEntry"].is_null()
+                        || labelled(&p))
+                {
+                    return Ok(Some("pull request changed before the update".into()));
+                }
+                if stale_update && self.config.policy.hold_dependencies {
+                    // Admission already read the full history. Check the
+                    // latest window for a hold posted since that read.
+                    let comments = p["comments"]["nodes"]
+                        .as_array()
+                        .context("missing comments before the update")?
+                        .iter()
+                        .map(rest_comment)
+                        .collect::<Result<Vec<_>>>()?;
+                    if dependencies::unreleased(&comments, &self.config.bot)? {
+                        return Ok(Some("unreleased dependency hold before the update".into()));
+                    }
+                }
+                if stale_update && p["comments"] != pull["comments"] {
+                    // A fix can claim a round before it records its marker.
+                    return Ok(Some(
+                        "pull request comments changed before the update".into(),
+                    ));
                 }
                 if decision.action == "merge" && pull["autoMergeRequest"].is_object() {
                     // Same head alone would miss a withdrawn approval or
@@ -1251,6 +1358,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let dispatched_before = self.dispatched;
         let done = match (&self.apply, &retarget, &stale) {
             _ if capped || deferred => Ok(held),
+            _ if stale_update => {
+                // A refused or unread admission must not hide the wait.
+                match hold {
+                    Ok(None) if self.apply.is_some() => self
+                        .update_branch(repo, &pull, "not rebased: ")
+                        .map(Some)
+                        .or_else(|error| Ok(Some(format!("not rebased: {error:#}")))),
+                    Ok(None) => Ok(None),
+                    Ok(Some(why)) => Ok(Some(format!("not rebased: {why}"))),
+                    Err(_) => Ok(Some("not rebased: admission could not be read".into())),
+                }
+            }
             _ if !matches!(hold, Ok(None)) => {
                 hold.map(|reason| reason.map(|reason| format!("not taken: {reason}")))
             }
@@ -1361,6 +1480,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }
             (None, _, _) => Ok(None),
         };
+        // A declined optional update is neither a preview write nor an
+        // applied one, and does not consume a write slot in the preview.
+        let declined_stale_update = before_stale_update.is_some()
+            && (!stale_update
+                || done.as_ref().is_ok_and(|result| {
+                    result.as_ref().is_some_and(|text| text.starts_with("not "))
+                }));
         let selection_refused = self.config.policy.pull.is_some()
             && done
                 .as_ref()
@@ -1375,10 +1501,16 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             return Err(PrioritySkip("fix was not started").into());
         }
+        // A sent update can fail without telling us whether it landed.
+        // Count the attempt even when we keep the operator's wait.
+        let count = if self.apply.is_some() {
+            self.writes > before && (stale_update || !selection_refused)
+        } else {
+            !selection_refused && !declined_stale_update
+        };
         if let Some((caps, kind)) = caps
             && !capped
-            && !selection_refused
-            && (self.apply.is_none() || self.writes > before)
+            && count
         {
             caps.count(kind);
         }
@@ -1386,11 +1518,19 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // Taken, or in a preview to be taken: not held, nor turned down.
         let ran = !capped
             && !selection_refused
+            && !declined_stale_update
             && match (&self.apply, &done) {
                 (None, _) => true,
                 (Some(_), Some(done)) => !done.starts_with("not "),
                 (Some(_), None) => false,
             };
+        if let Some(wait) = before_stale_update {
+            if ran {
+                decision.queue = wait.queue;
+            } else {
+                decision = wait;
+            }
+        }
         if observe_overlap
             // Keep a typed dependency hold from the fresh work admission,
             // rather than inferring eligibility from the rendered result.
