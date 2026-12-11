@@ -206,8 +206,8 @@ of scheduler wiring. Offline tests are not live proof; [Live CI](#live-ci)
 runs the pass against a disposable instance.
 [`fixtures/forgejo/pass-contract.json`](../fixtures/forgejo/pass-contract.json)
 holds its per-stage capability inventory and a verdict for every
-[pass option](pass/configuration.md#one-configuration-file); a test fails when an option is
-added to that table without one.
+[pass option](pass/configuration.md#one-configuration-file); add a verdict there
+when adding an option, since no test compares the two.
 
 Native semantics were checked against Forgejo
 [v17.0.1][fj-tag] (`363f3dc30beef902b187af5a5244ff7af44901e6`, the newest
