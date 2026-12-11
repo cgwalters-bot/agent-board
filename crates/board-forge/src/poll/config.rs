@@ -142,6 +142,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "stopRepeatedEmpty",
     "landableFirst",
     "stopLapses",
+    "rebaseBehind",
     "fixRecommendations",
 ];
 
@@ -357,6 +358,12 @@ pub struct PollPolicy {
     /// so that the PR is followed again ([`Pass::stop_lapse`]). 0 (the
     /// default) keeps every such stop.
     pub stop_lapses: usize,
+    /// `rebaseBehind` (agent-board#1419): a clean pull request of the bot's
+    /// waiting on the operator, a midstream draft to promote or an own
+    /// repository's head to approve, more than this many commits behind its
+    /// base is rebased onto it first ([`Pass::stale_for_operator`]). 0 (the
+    /// default) leaves it as it is.
+    pub rebase_behind: u64,
     /// `fixRecommendations` (agent-board#1189): a bot PR's decision line
     /// reports the recommendation its recorded fix run left for the head
     /// ([`super::recommendations`]). Report only; off by default.
@@ -894,6 +901,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub stop_lapses: usize,
     #[serde(default)]
+    pub rebase_behind: u64,
+    #[serde(default)]
     pub fix_recommendations: bool,
 }
 
@@ -961,6 +970,9 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.stop_lapses > 0 {
             options.field("stop_lapses", &self.stop_lapses);
+        }
+        if self.rebase_behind > 0 {
+            options.field("rebase_behind", &self.rebase_behind);
         }
         if self.wait_runner_timeouts {
             options.field("wait_runner_timeouts", &true);
@@ -1182,6 +1194,7 @@ impl PrOptions {
             stop_repeated_empty,
             landable_first,
             stop_lapses,
+            rebase_behind,
             fix_recommendations,
         } = self.clone();
         policy.maintainers = maintainers
@@ -1228,6 +1241,7 @@ impl PrOptions {
         policy.stop_repeated_empty = stop_repeated_empty;
         policy.landable_first = landable_first;
         policy.stop_lapses = stop_lapses;
+        policy.rebase_behind = rebase_behind;
         policy.fix_recommendations = fix_recommendations;
     }
 }
@@ -1404,6 +1418,7 @@ impl PollPolicy {
             stop_repeated_empty: false,
             landable_first: false,
             stop_lapses: 0,
+            rebase_behind: 0,
             fix_recommendations: false,
             check_reruns: false,
             wait_runner_timeouts: false,

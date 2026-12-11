@@ -11,6 +11,12 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `pr.rebaseBehind: N`, a clean bot pull request waiting on the operator
+  (a midstream draft to promote, or an approve or withheld wait in our own
+  space) more than N commits behind its base is rebased onto it first where
+  GitHub says it rebases, at most one a repository each pass, logging
+  `update: C commits behind BASE, …` (agent-board#1419).
+
 - After a step PR has been open and unchanged for an hour, the release train
   logs a wait if GitHub confirms neither its current head nor its test merge
   commit has check runs or commit statuses. It does not halt the train, and

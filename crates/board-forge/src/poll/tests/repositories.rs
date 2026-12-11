@@ -1664,6 +1664,497 @@ fn a_clean_midstream_draft_waits_for_promotion_unlabelled() {
     }
 }
 
+/// `rebaseBehind` (agent-board#1419): a clean pull request waiting on the
+/// operator, a midstream draft or an approve wait in our own space, is
+/// rebased once it is more than that many commits behind its base and
+/// GitHub says it rebases; otherwise it keeps its wait.
+#[test]
+fn rebase_behind_rebases_stale_heads_waiting_on_the_operator() {
+    let compare = format!("repos/{REPO}/compare/main...{HEAD}?per_page=1");
+    let paths = json!({"nodes": [{"path": ".github/pass.json", "changeType": "MODIFIED"}],
+        "pageInfo": {"hasNextPage": false}});
+    let midstream = json!({"isDraft": true});
+    let approve = json!({"files": paths});
+    let pending = json!({"files": paths,
+        "contexts": {"ci": {"status": "IN_PROGRESS", "conclusion": null}}});
+    let mut wrong_rollup = pull("pull-470", approve.clone());
+    wrong_rollup["commits"]["nodes"][0]["commit"]["oid"] = json!("f".repeat(40));
+    let auto_merge = json!({"enabledAt": "2026-10-12T00:00:00Z"});
+    let armed = json!({"files": paths, "mergeStateStatus": BEHIND,
+        "autoMergeRequest": auto_merge});
+    let conflicting = json!({"isDraft": true, "mergeable": CONFLICTING});
+    let (update, promote) = (Some("update"), Some("promote"));
+    // The comparison's `behind_by` (none unreadable), the pull request's
+    // `rebaseable`, whether the repository is ours, whether the comparison
+    // was read, and the update or the wait, if either.
+    for (name, change, threshold, behind, rebaseable, ours, compared, step) in [
+        (
+            "midstream past it",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            true,
+            update,
+        ),
+        (
+            "shared upstream",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            true,
+            promote,
+        ),
+        (
+            "unreadable shared head",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            true,
+            promote,
+        ),
+        (
+            "prior fix running",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            false,
+            promote,
+        ),
+        (
+            "prior fix finished",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            true,
+            update,
+        ),
+        (
+            "unnamed fix on this head",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            false,
+            promote,
+        ),
+        (
+            "unnamed fix on this head timed out",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            true,
+            update,
+        ),
+        (
+            "outside the fix bounds",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            true,
+            promote,
+        ),
+        (
+            "unresolved claim",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            false,
+            promote,
+        ),
+        (
+            "late claim",
+            &midstream,
+            100,
+            Some(120),
+            true,
+            true,
+            true,
+            promote,
+        ),
+        (
+            "approval only",
+            &json!({"isCrossRepository": false}),
+            100,
+            Some(101),
+            true,
+            true,
+            false,
+            Some("approve"),
+        ),
+        (
+            "midstream at it",
+            &midstream,
+            100,
+            Some(100),
+            true,
+            true,
+            true,
+            promote,
+        ),
+        ("off", &midstream, 0, Some(120), true, true, false, promote),
+        (
+            "unreadable",
+            &midstream,
+            100,
+            None,
+            true,
+            true,
+            true,
+            promote,
+        ),
+        (
+            "not rebaseable",
+            &midstream,
+            100,
+            Some(120),
+            false,
+            true,
+            true,
+            promote,
+        ),
+        (
+            "approve wait",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            true,
+            update,
+        ),
+        (
+            "approve wait elsewhere",
+            &approve,
+            100,
+            Some(101),
+            true,
+            false,
+            false,
+            Some("approve"),
+        ),
+        (
+            "approve wait with pending checks",
+            &pending,
+            100,
+            Some(101),
+            true,
+            true,
+            false,
+            Some("approve"),
+        ),
+        (
+            "initial check rollup is for another head",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            false,
+            Some("approve"),
+        ),
+        (
+            "late check rollup is for another head",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            true,
+            Some("approve"),
+        ),
+        (
+            "auto-merge already on",
+            &armed,
+            100,
+            Some(101),
+            true,
+            true,
+            false,
+            Some("approve"),
+        ),
+        (
+            "auto-merge turned on before write",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            true,
+            Some("approve"),
+        ),
+        (
+            "auto-merge turned on during check pagination",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            true,
+            Some("approve"),
+        ),
+        (
+            "labels became incomplete during check pagination",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            true,
+            Some("approve"),
+        ),
+        (
+            "single dependency admission",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            true,
+            update,
+        ),
+        (
+            "unreadable dependency admission",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            true,
+            Some("approve"),
+        ),
+        (
+            "new hold after dependency admission",
+            &approve,
+            100,
+            Some(101),
+            true,
+            true,
+            true,
+            Some("approve"),
+        ),
+        (
+            "conflict",
+            &conflicting,
+            100,
+            Some(120),
+            true,
+            true,
+            false,
+            None,
+        ),
+    ] {
+        let mut fake = github();
+        let mut initial = pull("pull-470", change.clone());
+        if name == "initial check rollup is for another head" {
+            initial["commits"] = wrong_rollup["commits"].clone();
+        }
+        if name.ends_with("during check pagination") {
+            let contexts =
+                &mut initial["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"];
+            let checks = contexts["nodes"].as_array_mut().unwrap();
+            for (i, check) in checks.iter_mut().enumerate() {
+                check["id"] = json!(format!("check-{i}"));
+            }
+            contexts["totalCount"] = json!(checks.len() + 1);
+            contexts["pageInfo"] = json!({"hasNextPage": true, "endCursor": "p1"});
+            fake.check_pages = vec![json!([{"id": "extra", "__typename": "StatusContext",
+                "context": "extra", "state": "SUCCESS"}])];
+            let late = if name.starts_with("auto-merge") {
+                json!({"autoMergeRequest": auto_merge})
+            } else {
+                json!({"labels": {"nodes": [], "pageInfo": {"hasNextPage": true}}})
+            };
+            fake.changed_after = Some((470, 2, late));
+        }
+        fake.pulls.insert(470, initial);
+        if let Some(behind) = behind {
+            fake.page(&compare, None, None, json!({"behind_by": behind}));
+        }
+        fake.page(
+            &format!("repos/{REPO}/pulls/470"),
+            None,
+            None,
+            json!({"head": {"sha": HEAD}, "rebaseable": rebaseable}),
+        );
+        let mut cfg = config();
+        if !ours {
+            cfg.dispatch_repo = "elsewhere/tracker".into();
+        }
+        cfg.policy.no_merge = vec![REPO.to_owned()];
+        cfg.policy.operator_paths = vec![".github/pass.json".into()];
+        cfg.policy.rebase_behind = threshold;
+        match name {
+            "shared upstream" => {
+                fake.shared_head = Some(json!({"headRef": {"associatedPullRequests": {
+                    "nodes": [{"number": 55, "repository": {"nameWithOwner": "bootc-dev/bootc"}}],
+                    "pageInfo": {"hasNextPage": false}}}}));
+            }
+            "unreadable shared head" => fake.shared_head = Some(Value::Null),
+            "outside the fix bounds" => {
+                cfg.policy.fix_bounds = FixBoundsSet::new(vec![
+                    FixBounds::parse(
+                        "repos = [\"other/repo\"]\n[outputs]\npush_to_pull_request_branch = { branches = [\"dispatch/**\"] }\n",
+                    )
+                    .unwrap(),
+                ]);
+            }
+            "unnamed fix on this head" | "unnamed fix on this head timed out" => {
+                let at = if name.ends_with("timed out") {
+                    "2026-10-01T00:00:00Z"
+                } else {
+                    "2026-10-12T01:00:00Z"
+                };
+                let body = marker_body(&json!({"rounds": 1, "sha": HEAD, "at": at}), "Fix round.");
+                fake.pulls.get_mut(&470).unwrap()["comments"] = json!({"nodes": [{
+                    "id": "round", "fullDatabaseId": "77", "author": {"login": BOT},
+                    "body": body, "createdAt": at}], "pageInfo": {"hasPreviousPage": false}});
+            }
+            "prior fix running" | "prior fix finished" | "unresolved claim" | "late claim" => {
+                let (body, fields) = if name.starts_with("prior fix") {
+                    let status = if name == "prior fix running" {
+                        "in_progress"
+                    } else {
+                        "completed"
+                    };
+                    fake.page(
+                        &format!("repos/{}/actions/runs/7", cfg.dispatch_repo),
+                        None,
+                        None,
+                        json!({"status": status, "conclusion": "success"}),
+                    );
+                    (
+                        marker_body(
+                            &json!({"rounds": 1, "sha": "older", "run": 7,
+                        "at": "2026-10-12T01:00:00Z"}),
+                            "Fix round.",
+                        ),
+                        "round",
+                    )
+                } else {
+                    let claim = json!({"from": "none", "round": 1, "sha": HEAD});
+                    (format!("<!-- {CLAIM}: {claim} -->"), "claim")
+                };
+                let comments = json!({"nodes": [{"id": fields, "fullDatabaseId": "77",
+                    "author": {"login": BOT}, "body": body, "createdAt": "2026-10-12T01:59:00Z"}],
+                    "pageInfo": {"hasPreviousPage": false}});
+                if name == "late claim" {
+                    fake.late_pull_fields = Some(json!({"comments": comments}));
+                } else {
+                    fake.pulls.get_mut(&470).unwrap()["comments"] = comments;
+                }
+            }
+            "approval only" => {
+                cfg.policy.no_merge.clear();
+                cfg.policy.operator_paths.clear();
+            }
+            _ => {}
+        }
+        cfg.policy.action_first = name == "auto-merge already on";
+        if cfg.policy.action_first {
+            fake.page(
+                &action_first::approved_path(&cfg),
+                None,
+                None,
+                json!({"incomplete_results": false, "total_count": 0, "items": []}),
+            );
+        }
+        if name == "auto-merge turned on before write" {
+            fake.late_pull_fields = Some(json!({"autoMergeRequest": auto_merge}));
+        }
+        if name == "late check rollup is for another head" {
+            fake.late_pull_fields = Some(json!({"commits": wrong_rollup["commits"]}));
+        }
+        let admission = format!("repos/{REPO}/issues/470/comments?per_page=100");
+        cfg.policy.hold_dependencies = name.ends_with("dependency admission");
+        if cfg.policy.hold_dependencies {
+            let pull = fake.pulls.get_mut(&470).unwrap();
+            pull["body"] = json!("");
+            pull["comments"] = json!({"nodes": [], "pageInfo": {"hasPreviousPage": false}});
+            fake.page(&admission, None, None, json!([]));
+            fake.page(
+                &format!(
+                    "repos/{REPO}/issues/470/dependencies/blocked_by?per_page={}",
+                    crate::dependencies::LIMIT + 1
+                ),
+                None,
+                None,
+                json!([]),
+            );
+        }
+        if name == "unreadable dependency admission" {
+            fake.failing.push(format!("{API_ROOT}{admission}"));
+        }
+        if name == "new hold after dependency admission" {
+            let state = json!({"update_head": "", "released": false, "reason": "blocked"});
+            fake.late_pull_fields = Some(json!({"comments": {"nodes": [{
+                "id": "hold", "fullDatabaseId": "77", "author": {"login": BOT},
+                "body": format!("<!-- agent-board-dependencies: {state} -->"),
+            }], "pageInfo": {"hasPreviousPage": false}}}));
+        }
+        let dispatcher = Fake::default();
+        let outcome = run(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(outcome.errors, 0, "{name}: {:?}", outcome.lines);
+        let updates: Vec<_> = (fake.writes.borrow().iter())
+            .filter(|(q, _)| q == UPDATE)
+            .map(|(_, variables)| variables["head"].clone())
+            .collect();
+        let rebased = step == update;
+        let expected: Vec<_> = rebased.then(|| json!(HEAD)).into_iter().collect();
+        assert_eq!(updates, expected, "{name}: {:?}", outcome.lines);
+        let kinds: Vec<_> = outcome.waits.iter().map(|w| w.kind).collect();
+        if rebased {
+            assert!(kinds.is_empty(), "{name}: {kinds:?}");
+            assert!(
+                (outcome.lines.iter()).any(|l| l.contains("120 commits behind main, more than")
+                    || l.contains("101 commits behind main, more than")),
+                "{name}: {:?}",
+                outcome.lines
+            );
+        } else if let Some(wait) = step {
+            assert_eq!(kinds, [wait], "{name}: {:?}", outcome.lines);
+        }
+        let read = (fake.sent.borrow().iter()).any(|(url, _)| url.contains("/compare/"));
+        assert_eq!(read, compared, "{name}");
+        if name.ends_with("during check pagination") {
+            assert_eq!(*fake.check_page_reads.borrow(), 2, "{name}");
+            assert_eq!(*fake.pull_reads.borrow(), 3, "{name}");
+        }
+        if cfg.policy.hold_dependencies {
+            let reads = (fake.sent.borrow().iter())
+                .filter(|(url, _)| url.ends_with(&admission))
+                .count();
+            assert_eq!(reads, 1, "{name}");
+        }
+    }
+}
+
 #[test]
 fn first_party_draft_ownership() {
     for (case, expected, ready, dispatched) in [
