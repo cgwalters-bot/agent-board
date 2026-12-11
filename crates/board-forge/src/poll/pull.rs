@@ -1564,7 +1564,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 self.config,
             );
         let wait = operator_wait(self.config, &pull, &decision)
-            .or_else(|| expired_queue_wait.then_some("needs-human"))
+            .or_else(|| {
+                // So too a review run never started ([`Pass::queued_review`]).
+                let queued_review = decision.action == "wait"
+                    && decision.reason.ends_with(REVIEW_QUEUED_WITHOUT_JOBS);
+                (expired_queue_wait || queued_review).then_some("needs-human")
+            })
             .or_else(|| approval_only.then_some("approve"))
             .map(|kind| Wait {
                 review_bucket: None,

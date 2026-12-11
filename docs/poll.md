@@ -1365,6 +1365,22 @@ marker. Keeping the receipt prevents a replacement while the original can
 still start, including if it starts late and pushes a new head before finishing.
 The poll neither cancels the run nor refunds the round.
 
+`expireQueuedReviews` (pass: `pr.expireQueuedReviews`, off by default,
+agent-board#1416) does the same for the review job's run a head waits on: the
+newest run of the dispatched review (`reviewPools`) or of the
+`pull_request_target` review (`reruns`, `unstall` or `reviewFailureReruns`)
+that is attributed to the head as before, by workflow, head and, for a
+dispatched run, title. Where that run is still queued with no jobs past the
+same seven-hour timeout, and was created after the base last changed, the
+head's wait says so as an infrastructure stop that only a person moves,
+listed for the operator as an expired fix is. It
+uses the fix path's evidence check, so a run that started, has jobs, started
+late or whose jobs read is unreadable or incomplete keeps its ordinary wait.
+The stop writes nothing: no label, marker, cancellation, rerun, replacement,
+fix round, released review slot or reservation, or merge. The review stays
+required, failing branch CI still takes its own step, and each pass decides
+again, so a run that starts or a review that counts ends the stop.
+
 `waitPriorFix` (pass: `pr.waitPriorFix`, off by default, agent-board#1169)
 keeps the ordinary walk from starting a fix, continuation or rebase round on a
 new head while the fix recorded for the previous head may still be running. A

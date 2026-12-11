@@ -328,6 +328,9 @@ const AHEAD_IN_QUEUE: &str = " and is ahead in the merge queue; ";
 const CLAIM_AWAITING: &str = "check rerun claim is awaiting its reservation";
 const RERUN_UNFINISHED: &str = "reserved check rerun has not finished";
 const REVIEWS_THE_HEAD: &str = " reviews the head";
+/// What a review run that GitHub never started says instead
+/// ([`Pass::queued_review`]).
+const REVIEW_QUEUED_WITHOUT_JOBS: &str = " is still queued without jobs past the run timeout; infrastructure stop, the review stays required and the run is left to start";
 /// The skips of a pull request already on its way to a merge.
 const QUEUED: &str = "already queued";
 const AUTO_MERGE: &str = "auto-merge already on";

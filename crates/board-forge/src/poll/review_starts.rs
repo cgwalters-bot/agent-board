@@ -22,7 +22,51 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some((runs, whole)) = self.review_head_runs(repo, pull)? else {
             return Ok(None);
         };
+        if let Some(run) = runs
+            .first()
+            .filter(|r| r["status"] != "completed" && reviews_head(pull, r, self.config))
+            && let (Some(id), Some(stop)) =
+                (run["id"].as_u64(), self.queued_review(repo, pull, run)?)
+        {
+            // A wait: the run is not re-run ([`REVIEW_RERUN`] alone takes it).
+            return Ok(Some((stop, id)));
+        }
         self.review_rerun_of(repo, pull, &runs, whole)
+    }
+
+    /// With [`PollPolicy::expire_queued_reviews`], the step for a head that
+    /// waits on `run` of `repo`, the review job's newest run for it, where
+    /// GitHub never started that run: still queued with no jobs past the run
+    /// timeout ([`Self::queued_without_jobs`]). None where the run was
+    /// created before the base last changed, conservatively, as a rerun is
+    /// refused then. The step is a wait only a person moves, which writes
+    /// nothing: the run, a dispatched run's slot, and the review the head
+    /// needs are kept, and each pass decides again, so a run that starts or
+    /// a review that counts ends it.
+    pub(super) fn queued_review(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        run: &Value,
+    ) -> Result<Option<Decision>> {
+        let Some(id) = run["id"].as_u64() else {
+            return Ok(None);
+        };
+        if !self.config.policy.expire_queued_reviews
+            || !created_since_base(pull, run)
+            || !self.queued_without_jobs(repo, id, run)?
+        {
+            return Ok(None);
+        }
+        let mut stop = step(
+            "wait",
+            format!(
+                "the review job's run https://github.com/{repo}/actions/runs/{id} for {}{REVIEW_QUEUED_WITHOUT_JOBS}",
+                short(text(pull, "/headRefOid"))
+            ),
+        );
+        stop.waiting = WaitReason::Person;
+        Ok(Some(stop))
     }
 
     /// The review job's `pull_request_target` runs of `pull`'s head, newest
@@ -84,6 +128,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             return Ok(None);
         }
         if run["status"] != "completed" {
+            if let Some(stop) = self.queued_review(repo, pull, run)? {
+                return Ok(Some((stop, None)));
+            }
             let why = format!(
                 "the review job's run https://github.com/{repo}/actions/runs/{id}{REVIEWS_THE_HEAD}"
             );
@@ -119,17 +166,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             text(r, "/commit/oid") == head
                 && cited_run(text(r, "/body")).is_some_and(|(at, cited)| at == repo && cited == id)
         });
-        let since_base = match base_changed(pull) {
-            None => true,
-            Some(changed) => changed
-                .zip(timestamp(run["created_at"].as_str()))
-                .is_some_and(|(changed, created)| created > changed),
-        };
         if run["status"] != "completed"
             || !REVIEW_RERUN_CONCLUSIONS.contains(&conclusion)
             || !reviews_head(pull, run, self.config)
             || cited
-            || !since_base
+            || !created_since_base(pull, run)
         {
             return Ok(None);
         }
@@ -215,6 +256,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let id = newest["id"].as_u64().context("review run has no id")?;
         // Counted with the repository's runs already ([`Self::review_runs`]).
         if newest["status"] != "completed" {
+            if let Some(stop) = self.queued_review(repo, pull, newest)? {
+                return Ok(Some((stop, None)));
+            }
             let why = format!(
                 "the review job's run https://github.com/{repo}/actions/runs/{id}{REVIEWS_THE_HEAD}"
             );

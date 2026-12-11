@@ -20748,6 +20748,7 @@ fn publication_memo_preserves_legacy_hold_scope() {
     settings["pr"] = json!({"fixRounds": 2});
     let scope = hold_scope(&config(settings.clone()), "response-scope");
     settings["pr"]["expireQueuedFixes"] = json!(false);
+    settings["pr"]["expireQueuedReviews"] = json!(false);
     assert_eq!(
         hold_scope(&config(settings.clone()), "response-scope"),
         scope
