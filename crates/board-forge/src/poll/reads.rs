@@ -1827,6 +1827,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// A single jobs page is enough only when GitHub confirms there are none.
     /// An unsuccessful read is not evidence that the dispatch never started.
     pub(super) fn queued_fix_without_jobs(&mut self, id: u64, run: &Value) -> Result<bool> {
+        let repo = self.config.dispatch_repo.clone();
+        self.queued_without_jobs(&repo, id, run)
+    }
+
+    /// [`Self::queued_fix_without_jobs`] for run `id` of `repo`.
+    pub(super) fn queued_without_jobs(&mut self, repo: &str, id: u64, run: &Value) -> Result<bool> {
         if run["id"].as_u64() != Some(id)
             || run["status"] != "queued"
             || run.get("conclusion") != Some(&Value::Null)
@@ -1844,7 +1850,6 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             return Ok(false);
         }
-        let repo = &self.config.dispatch_repo;
         match self.get_url(
             &format!("{API_ROOT}repos/{repo}/actions/runs/{id}/jobs?filter=all&per_page=1"),
             Value::clone,

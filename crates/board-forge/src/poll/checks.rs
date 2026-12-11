@@ -472,6 +472,17 @@ pub(super) fn stack_base(branch: &str, default: &str) -> bool {
     branch != default && branch.starts_with(crate::stack::STACK_BRANCH_PREFIX)
 }
 
+/// Whether `run` was created after the pull request's base last changed
+/// ([`base_changed`]); not where either time cannot be read.
+pub(super) fn created_since_base(pull: &Value, run: &Value) -> bool {
+    match base_changed(pull) {
+        None => true,
+        Some(changed) => changed
+            .zip(timestamp(run["created_at"].as_str()))
+            .is_some_and(|(changed, created)| created > changed),
+    }
+}
+
 /// When the pull request's base last changed: `None` if it never did, and
 /// `Some(None)` if a change's time cannot be read. With stack recovery the
 /// pull request also carries GitHub's automatic retargets, which

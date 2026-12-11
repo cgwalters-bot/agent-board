@@ -1737,6 +1737,12 @@ fn a_failed_review_run_alone_is_re_run_not_fixed() {
     let running = format!(
         "{REPO}#470 {short_head} wait: the review job's run https://github.com/{REPO}/actions/runs/{RUN}{REVIEWS_THE_HEAD}"
     );
+    let stopped = format!(
+        "{REPO}#470 {short_head} wait: the review job's run https://github.com/{REPO}/actions/runs/{RUN} for {short_head}{REVIEW_QUEUED_WITHOUT_JOBS}"
+    );
+    // Created a second before the run timeout at `now`.
+    let never_started =
+        json!({"status": "queued", "conclusion": null, "created_at": "2026-10-11T18:59:59Z"});
     // Name, whether enabled, the rollup's changed checks, the listed
     // run's changed fields (null: none listed), the pull request's other
     // changes, then the step (`fix`, `review rerun` or the start of its
@@ -1782,7 +1788,15 @@ fn a_failed_review_run_alone_is_re_run_not_fixed() {
             ("no listed run binds nothing", true, review_failed.clone(), Value::Null, json!({}), fix.into(), vec![]),
             ("a green newest run keeps the fix round", true, review_failed.clone(), json!({"conclusion": "success"}), json!({}), fix.into(), vec![]),
             ("a newest run still going is waited on", true, review_failed.clone(),
-                json!({"status": "in_progress", "conclusion": null}), json!({}), running, vec![]),
+                json!({"status": "in_progress", "conclusion": null}), json!({}), running.clone(), vec![]),
+            // `expireQueuedReviews` is on in rows that name a run never
+            // started: past the run timeout with no jobs, the wait is an
+            // infrastructure stop, and branch CI still takes its round.
+            ("a newest run never started is an infrastructure stop", true, review_failed.clone(),
+                never_started.clone(), json!({}), stopped, vec![]),
+            ("a run never started does not mask branch CI that failed too", true,
+                json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT, review_path())), "rust": failed(review_suite(7, "pull_request", None))}),
+                never_started, json!({}), fix.into(), vec![]),
             ("a second failure goes to a person, not a fix round", true, review_failed.clone(),
                 json!({"run_attempt": 2}), json!({}), again, labelled.clone()),
             ("a refused rerun is said, not a fix round", true, review_failed.clone(), json!({"refused": true}), json!({}),
@@ -1886,12 +1900,19 @@ fn a_failed_review_run_alone_is_re_run_not_fixed() {
                 listed.push(listed_run);
             }
             fake.page(&runs, None, None, json!({"workflow_runs": listed}));
+            fake.page(
+                &format!("repos/{REPO}/actions/runs/{RUN}/jobs?filter=all&per_page=1"),
+                None,
+                None,
+                json!({"total_count": 0, "jobs": []}),
+            );
             fake.answers.borrow_mut().insert(
                 format!("{API_ROOT}repos/{REPO}/labels"),
                 vec![(422, json!({}))],
             );
             let mut cfg = config();
             cfg.policy.review_failure_reruns = enabled;
+            cfg.policy.expire_queued_reviews = enabled && name.contains("never started");
             let dispatcher = Fake::default();
             let follow = [REPO.to_owned()];
             let outcome = run_capped(
@@ -2353,6 +2374,155 @@ fn the_pass_starts_a_review_of_a_head_with_no_run() {
             .iter()
             .any(|(url, _)| url.contains("event=workflow_dispatch"));
         assert_eq!(read, pools);
+    }
+}
+
+/// `expireQueuedReviews` (agent-board#1416): the review run a head waits on
+/// that GitHub never started is reported as an infrastructure stop past the
+/// run timeout, for a dispatched review and a `pull_request_target` one alike,
+/// and only on a complete empty jobs read. The stop writes nothing, keeps the
+/// run's slot and the review the head needs, and is decided again each pass.
+#[test]
+fn a_review_run_never_started_is_an_infrastructure_stop() {
+    let head = text(&fixture("pull-470"), "/headRefOid").to_owned();
+    let other = "f".repeat(40);
+    let dispatched = format!(
+        "repos/{REPO}/actions/workflows/review.yml/runs?event=workflow_dispatch&created=%3E%3D2026-10-11&per_page={REVIEW_DISPATCH_READS}"
+    );
+    let targeted = format!(
+        "repos/{REPO}/actions/workflows/review.yml/runs?head_sha={head}&event=pull_request_target&per_page={REVIEW_RUN_READS}"
+    );
+    let jobs = format!("repos/{REPO}/actions/runs/77/jobs?filter=all&per_page=1");
+    let empty = json!({"total_count": 0, "jobs": []});
+    let cutoff = now() + time::Duration::seconds(FIX_RUN_TIMEOUT_SECONDS);
+    let created = now().format(&Rfc3339).unwrap();
+    let stop = format!(
+        "{REPO}#470 {} wait: the review job's run https://github.com/{REPO}/actions/runs/77 for {}{REVIEW_QUEUED_WITHOUT_JOBS}",
+        short(&head),
+        short(&head)
+    );
+    let running = format!(
+        "{REPO}#470 {} wait: the review job's run https://github.com/{REPO}/actions/runs/77{REVIEWS_THE_HEAD}",
+        short(&head)
+    );
+    let unreviewed = format!("{REPO}#470 {} wait: {NO_REVIEW}", short(&head));
+    // Name, whether enabled, the run's changed fields, the jobs page (null:
+    // unreadable), the pull request's changes, seconds past the cutoff, then
+    // the step for each mode (dispatched, pull_request_target) and whether
+    // the jobs were read.
+    type Case<'a> = (&'a str, bool, Value, Value, Value, i64, [&'a str; 2], bool);
+    let queued = json!({});
+    let no_review = json!({"reviews": {"nodes": []}});
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        ("off by default", false, queued.clone(), empty.clone(), no_review.clone(), 1, [&running, &unreviewed], false),
+        ("at the cutoff", true, queued.clone(), empty.clone(), no_review.clone(), 0, [&running, &unreviewed], false),
+        ("past it", true, queued.clone(), empty.clone(), no_review.clone(), 1, [&stop, &stop], true),
+        ("and on the next pass", true, queued.clone(), empty.clone(), no_review.clone(), 2, [&stop, &stop], true),
+        ("then the run starts", true, json!({"status": "in_progress"}), empty.clone(), no_review.clone(), 3, [&running, &unreviewed], false),
+        ("or an approving review arrives", true, queued.clone(), empty.clone(), json!({}), 3, ["merge", "merge"], false),
+        ("unreadable jobs", true, queued.clone(), Value::Null, no_review.clone(), 1, [&running, &unreviewed], true),
+        ("an incomplete count", true, queued.clone(), json!({"total_count": 1, "jobs": []}), no_review.clone(), 1, [&running, &unreviewed], true),
+        ("active jobs", true, queued.clone(), json!({"total_count": 1, "jobs": [{"id": 9}]}), no_review.clone(), 1, [&running, &unreviewed], true),
+        ("a late start", true, json!({"run_started_at": cutoff.format(&Rfc3339).unwrap()}), empty.clone(), no_review.clone(), 1, [&running, &unreviewed], false),
+        ("another head's run", true, json!({"head_sha": other, "display_title": format!("review {REPO}#470 {other}")}), empty.clone(), no_review.clone(), 1, [REVIEW, &unreviewed], false),
+        ("another workflow's run", true, json!({"path": ".github/workflows/other.yml"}), empty.clone(), no_review.clone(), 1, [REVIEW, &unreviewed], false),
+        ("a run older than the base", true, queued.clone(), empty.clone(),
+            json!({"reviews": {"nodes": []}, "baseChange": {"nodes": [{"createdAt": "2026-10-12T02:00:01Z"}]}}), 1, [&running, &unreviewed], false),
+    ];
+    // Dispatched with `reviewPools`; on `pull_request_target` with `reruns`
+    // and with `unstall` alone.
+    for (mode, runs) in [&dispatched, &targeted, &targeted].into_iter().enumerate() {
+        let mut state = State::default();
+        for (name, expire, changes, page, pull_changes, after, steps, read) in cases.clone() {
+            let mut fake = github();
+            fake.pulls.insert(470, pull("pull-470", pull_changes));
+            let mut run = json!({"id": 77, "path": ".github/workflows/review.yml",
+                "status": "queued", "conclusion": null, "run_attempt": 1, "run_started_at": null,
+                "created_at": created, "updated_at": created, "repository": {"full_name": REPO}});
+            match mode {
+                0 => {
+                    run["event"] = json!("workflow_dispatch");
+                    run["head_branch"] = json!("main");
+                    run["head_sha"] = json!("a".repeat(40));
+                    run["display_title"] = json!(format!("review {REPO}#470 {head} (claude)"));
+                }
+                _ => {
+                    run["event"] = json!(REVIEW_EVENT);
+                    run["head_sha"] = json!(head);
+                }
+            }
+            for (key, value) in changes.as_object().unwrap() {
+                if mode > 0 && key == "display_title" {
+                    continue;
+                }
+                run[key] = value.clone();
+            }
+            fake.page(runs, None, None, json!({"workflow_runs": [run]}));
+            if page.is_null() {
+                fake.failing.push(format!("{API_ROOT}{jobs}"));
+            } else {
+                fake.page(&jobs, Some("jobs"), None, page);
+            }
+            let mut cfg = config();
+            cfg.policy.expire_queued_reviews = expire;
+            match mode {
+                0 => cfg.policy.review_pools = vec!["claude".into()],
+                1 => cfg.policy.reruns = true,
+                _ => cfg.policy.unstall = true,
+            }
+            let dispatcher = Fake::default();
+            let follow = [REPO.to_owned()];
+            let outcome = crate::pool_choice::with_index(0, || {
+                run_capped(
+                    &fake,
+                    &fake,
+                    &cfg,
+                    state.clone(),
+                    (&[], &follow),
+                    applying(&dispatcher),
+                    None,
+                    cutoff + time::Duration::seconds(after),
+                )
+            })
+            .unwrap();
+            let case = format!("{name} (mode {mode})");
+            assert_eq!(outcome.errors, 0, "{case}: {:?}", outcome.lines);
+            let step = outcome.steps.iter().find(|s| s.number == 470).unwrap();
+            let expected = steps[mode.min(1)];
+            // The stop is on the operator's needs-you list, as an expired
+            // fix's is ([`Outcome::waits`]).
+            let needs_you = outcome
+                .waits
+                .iter()
+                .any(|w| w.number == 470 && w.kind == "needs-human");
+            assert_eq!(needs_you, expected == stop, "{case}");
+            if expected.starts_with(REPO) {
+                assert!(
+                    outcome.lines.iter().any(|l| l == expected),
+                    "{case}: {:?}",
+                    outcome.lines
+                );
+                // A wait writes nothing, and a dispatched run keeps its slot.
+                assert!(fake.writes.borrow().is_empty(), "{case}");
+                assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+                assert_eq!(outcome.dispatched, 0, "{case}");
+                assert_eq!(outcome.reviewing, usize::from(mode == 0), "{case}");
+                let person = expected == stop;
+                assert_eq!(step.progress() == Progress::Person, person, "{case}");
+            } else {
+                assert_eq!(step.action, expected, "{case}: {:?}", outcome.lines);
+                assert!(!outcome.lines.contains(&stop), "{case}");
+            }
+            let reads = fake
+                .sent
+                .borrow()
+                .iter()
+                .filter(|(url, _)| url.ends_with(&jobs))
+                .count();
+            assert_eq!(reads, usize::from(read), "{case}");
+            state = outcome.state;
+        }
     }
 }
 
