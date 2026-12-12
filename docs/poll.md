@@ -609,7 +609,8 @@ stop marker, so an interrupted write still holds the PR. While that review is
 requested, no poll work runs on the PR; a missing or truncated reviewer list
 also holds it. Submitting a review or removing the request releases the stop
 and permits fresh rounds. Comments alone do not release a review-request hold;
-`operatorAnswers` and `staleDays` still apply only to labelled stops. Existing
+`operatorAnswers` still applies only to labelled stops; `staleDays` closes a
+stale one ([configuration](pass/configuration.md)). Existing
 labels remain holds and are not automatically migrated. A standalone poll
 takes the same top-level `assignHolds` in its `agent-board.json`, so a pass and
 a standalone poll of the same PR hold it alike.

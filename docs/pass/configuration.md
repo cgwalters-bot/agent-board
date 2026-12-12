@@ -357,8 +357,9 @@ on every item that overlaps it. A pull request of the bot's from its fork
 that the poll labelled `needs-human`, and that conflicts with its base or has
 changes requested (the operator's, or the review job's by its run), is stale
 once the poll's stop is that many days old and the operator has not acted
-since: no comment, review or review comment of theirs with text, no new head,
-and the label's newest `labeled` event still the bot's. If no fix round ran
+since: no comment, review comment or submitted review of theirs (a bare
+approval too), no new head, and the label's newest `labeled` event still the
+bot's. If no fix round ran
 before the stop, it gets fix round 1, claimed from the stop and started as
 the round on an operator's answer is (`fix: … so it gets a fix round`): the
 label comes off once the run is recorded, and the old head's approval
@@ -371,6 +372,21 @@ labels than one query reads is left alone, as the poll waits on one otherwise. A
 on a stale stop counts as fix round 1, so a pull request gets at most one
 such round before it is closed, unless a person resets it. The round
 respects `--fix-bounds`, `--max-dispatch` and pacing like any other.
+
+With `assignHolds`, a stop on a ready pull request requests the operator's
+review instead of the label, and the pending review holds it before that step
+(agent-board#1390). Such a stop, at the current head and that many days old,
+is closed the same way where the pull request conflicts or has changes
+requested against its current base, the operator has not commented or
+reviewed since, and the newest review request event for them is the bot's
+from the stop; the close reads the request, still pending, and that event
+again in place of the label. It gets no fix round, which would need the
+request off and so release the stop with fresh rounds instead. A close that
+posted its stop but failed to close is finished by a later pass under the
+same checks within that many days of its stop, unless the pull request was
+closed or reopened since. A claim already on the stop declines the close, in
+a preview too; one older than a run, never recorded, is reported with its
+comment, which a person deletes to let the close go on.
 
 `needs-human` cannot tell a stop no one looked at from one that waits on a
 decision, so a person holds a followed pull request with the label `hold`,

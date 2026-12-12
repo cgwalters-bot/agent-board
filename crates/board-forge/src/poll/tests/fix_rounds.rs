@@ -2105,6 +2105,16 @@ fn stop_lapses_release_a_stop_on_an_older_head() {
             false,
         ),
         (
+            "stop of a close whose own write failed, for a stop that requested it",
+            1,
+            json!({"rounds": FIX_ROUNDS, "stopped": true, "sha": "older", "requested_close": true}),
+            "The poll closed this pull request: x. Reopen it to keep it: the poll leaves it to cgwalters's requested review.",
+            Some(stopped_at),
+            None,
+            None,
+            true,
+        ),
+        (
             "no stop time",
             1,
             older.clone(),
@@ -4037,6 +4047,8 @@ fn the_operators_answer_to_needs_human_starts_a_round() {
 fn a_stale_stop_gets_a_fix_round_or_is_closed() {
     let comments = format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100");
     let said = |id: u64, login: &str, at: &str, body: &str| json!({"id": id, "user": {"login": login}, "created_at": at, "submitted_at": at, "body": body});
+    // The operator's review with no text, which the reviews read returns.
+    let review = |id: u64, state: &str, at: &str| json!({"id": id, "user": {"login": "cgwalters"}, "state": state, "submitted_at": at, "body": ""});
     // A day and two hours before `now()`.
     let stop = |rounds: u64, sha: &str| {
         said(
@@ -4082,10 +4094,12 @@ fn a_stale_stop_gets_a_fix_round_or_is_closed() {
     #[rustfmt::skip]
         let cases: Vec<Case> = vec![
             ("a conflict with no fix round before the stop gets one", 1, &conflicting, vec![stop(0, HEAD)], BOT, Some((fix_line, round))),
-            ("changes requested after a fix round are closed", 1, &changes, vec![stop(1, HEAD)], BOT, Some((close_line, close))),
+            ("changes requested after a fix round are closed", 1, &changes, vec![stop(1, HEAD)], BOT, Some((close_line, close.clone()))),
             ("the setting off", 0, &conflicting, vec![stop(0, HEAD)], BOT, None),
             ("a stop younger than staleDays", 2, &conflicting, vec![stop(0, HEAD)], BOT, None),
             ("the operator commented since the stop", 1, &conflicting, vec![stop(0, HEAD), said(6, "cgwalters", "2026-10-11T08:00:00Z", "Leave it.")], BOT, None),
+            ("a bare approval since the stop", 1, &changes, vec![stop(1, HEAD), review(6, "APPROVED", "2026-10-11T08:00:00Z")], BOT, None),
+            ("a bare approval before the stop", 1, &changes, vec![stop(1, HEAD), review(6, "APPROVED", "2026-10-10T08:00:00Z")], BOT, Some((close_line, close.clone()))),
             ("a head pushed since the stop", 1, &conflicting, vec![stop(0, "older")], BOT, None),
             ("a label a person put back", 1, &conflicting, vec![stop(0, HEAD)], "cgwalters", None),
             ("neither a conflict nor changes requested", 1, &neither, vec![stop(1, HEAD)], BOT, None),
@@ -4099,11 +4113,13 @@ fn a_stale_stop_gets_a_fix_round_or_is_closed() {
             change["labels"] = json!({"nodes": [{"name": LABEL}]});
         }
         fake.pulls.insert(470, pull("pull-470", change));
+        let (reviews, issue): (Vec<Value>, Vec<Value>) =
+            issue.into_iter().partition(|c| c.get("state").is_some());
         fake.rest.get_mut(&comments).unwrap().3 = Value::Array(issue);
-        for url in ["reviews", "comments"] {
+        for (url, read) in [("reviews", reviews), ("comments", Vec::new())] {
             fake.rest.insert(
                 format!("{API_ROOT}repos/{REPO}/pulls/470/{url}?per_page=100"),
-                (None, None, None, json!([])),
+                (None, None, None, Value::Array(read)),
             );
         }
         fake.page(
@@ -4267,6 +4283,294 @@ fn a_stale_stop_gets_a_fix_round_or_is_closed() {
     let line = outcome.lines.last().unwrap();
     assert!(line.ends_with("so it gets a fix round"), "{line}");
     assert!(fake.writes.borrow().is_empty());
+}
+
+/// With `staleDays` and `assignHolds`, a stop of the poll's that requested
+/// the operator's review, rather than labelling the pull request, is closed
+/// as a labelled one is once that review is as stale, where the request is
+/// still the bot's: the pending review holds it before the labelled stop's
+/// step is reached (agent-board#1390). A review of any kind since, with no
+/// text too, or a request someone renewed, keeps it the operator's.
+#[test]
+fn a_stale_review_request_stop_is_closed() {
+    let requested = json!({"nodes": [{"requestedReviewer": {"login": "cgwalters"}}], "pageInfo": {"hasNextPage": false}});
+    let stop_body = "The poll stopped following this pull request: x. cgwalters's review is requested; submit a review or remove the request.";
+    let stop = |rounds: u64, body: &str| json!({"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "created_at": "2026-10-11T00:00:00Z", "body": marker_body(&json!({"rounds": rounds, "sha": HEAD, "stopped": true}), body)});
+    let review = |at: &str| json!({"id": 6, "user": {"login": "cgwalters"}, "state": "APPROVED", "submitted_at": at, "body": ""});
+    let renewed = json!([
+        {"__typename": "ReviewRequestedEvent", "actor": {"login": BOT}, "createdAt": "2026-10-11T00:00:00Z", "requestedReviewer": {"login": "cgwalters"}},
+        {"__typename": "ReviewRequestedEvent", "actor": {"login": "maintainer"}, "createdAt": "2026-10-11T08:00:00Z", "requestedReviewer": {"login": "cgwalters"}},
+    ]);
+    let fresh = |reviewers: Value| json!({"state": "open", "head": {"sha": HEAD}, "labels": [], "requested_reviewers": reviewers});
+    let still = fresh(json!([{"login": "cgwalters"}]));
+    let conflicting = json!({"mergeable": CONFLICTING, "reviewRequests": requested});
+    let changes =
+        json!({"contexts": {"review": {"state": "FAILURE"}}, "reviewRequests": requested});
+    let clean = json!({"reviewRequests": requested});
+    let draft = json!({"mergeable": CONFLICTING, "isDraft": true, "reviewRequests": requested});
+    let held_label = json!({"mergeable": CONFLICTING, "reviewRequests": requested, "labels": {"nodes": [{"name": HOLD_LABEL}], "pageInfo": {"hasNextPage": false}}});
+    let unread = json!({"mergeable": CONFLICTING, "reviewRequests": {"nodes": [{"requestedReviewer": {"login": "cgwalters"}}], "pageInfo": {"hasNextPage": true}}});
+    let comment = json!({"id": 7, "node_id": "IC_7", "user": {"login": "cgwalters"}, "created_at": "2026-10-11T08:00:00Z", "body": "Leave it."});
+    // GitHub may give the operator's login in another case than configured.
+    let shouted = json!({"id": 7, "node_id": "IC_7", "user": {"login": "CGWalters"}, "created_at": "2026-10-11T08:00:00Z", "body": "Leave it."});
+    // The stop of a close whose own write failed after it, which its marker
+    // says, not its text.
+    let closing_body = "The poll closed this pull request: x. Its overlapping items are no longer held by it. Reopen it to keep it: the poll leaves it to cgwalters's requested review.";
+    let closing = json!({"id": 5, "node_id": "IC_5", "user": {"login": BOT}, "created_at": "2026-10-11T00:00:00Z", "body": marker_body(&json!({"rounds": 1, "sha": HEAD, "stopped": true, "requested_close": true}), closing_body)});
+    let resumes = "close: conflicts with main, and the poll stopped on 2026-10-11T00:00:00Z to close it, so it is closed -> closed";
+    let closed = "close: conflicts with main, and cgwalters has not reviewed it in the 1 days since the poll stopped on 2026-10-11T00:00:00Z and requested their review, after a fix round, so it is closed";
+    let unfixed = "close: review requested changes, and cgwalters has not reviewed it in the 1 days since the poll stopped on 2026-10-11T00:00:00Z and requested their review, so it is closed";
+    let held = format!("{closed} -> held by --max-writes");
+    let removed =
+        format!("{closed} -> not closed: cgwalters's review request was removed meanwhile");
+    // Another pass's claim on the close, whose close never came.
+    let abandoned = json!({"id": 7, "node_id": "IC_7", "user": {"login": BOT}, "created_at": "2026-10-11T08:00:00Z", "body": format!("<!-- {CLAIM}: {} -->\nStale close: claimed.", json!({"from": "5", "close": true, "sha": HEAD}))});
+    let claimed = format!(
+        "{closed} -> not closed: comment 7 claimed it and was never recorded; delete that comment to let the poll close it"
+    );
+    // One under way, whose pass may yet record it.
+    let young = json!({"id": 7, "node_id": "IC_7", "user": {"login": BOT}, "created_at": "2026-10-12T01:00:00Z", "body": text(&abandoned, "/body")});
+    let racing = format!("{closed} -> not closed: another pass went first, in comment 7");
+    // Changes requested before a retarget to a base it does not conflict with.
+    let retargeted = json!({"contexts": {"review": {"state": "FAILURE"}}, "reviewRequests": requested,
+        "baseChange": {"nodes": [{"createdAt": "2026-10-12T01:30:00Z"}]}});
+    let (closes, unfixed_closes) = (
+        format!("{closed} -> closed"),
+        format!("{unfixed} -> closed"),
+    );
+    let gone = fresh(json!([]));
+    // Name, staleDays, the pull request, its comments, the operator's review
+    // (GitHub drops the request on one, but a stale read may still list it),
+    // the request events, its fresh read, whether applied with writes to
+    // spare, and the line's end, none for the hold's skip.
+    type Case<'a> = (
+        &'a str,
+        u64,
+        &'a Value,
+        Vec<Value>,
+        Option<Value>,
+        Option<Value>,
+        &'a Value,
+        (bool, usize),
+        Option<&'a str>,
+    );
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        ("a conflict after a fix round is closed", 1, &conflicting, vec![stop(1, stop_body)], None, None, &still, (true, 1), Some(&closes)),
+        ("changes requested with no fix round are closed", 1, &changes, vec![stop(0, stop_body)], None, None, &still, (true, 1), Some(&unfixed_closes)),
+        ("a preview", 1, &conflicting, vec![stop(1, stop_body)], None, None, &still, (false, 1), Some(closed)),
+        ("held by --max-writes", 1, &conflicting, vec![stop(1, stop_body)], None, None, &still, (true, 0), Some(&held)),
+        ("the request removed before the close", 1, &conflicting, vec![stop(1, stop_body)], None, None, &gone, (true, 1), Some(&removed)),
+        ("an abandoned claim on the close", 1, &conflicting, vec![stop(1, stop_body), abandoned.clone()], None, None, &still, (true, 1), Some(&claimed)),
+        ("an abandoned claim on the close, in a preview", 1, &conflicting, vec![stop(1, stop_body), abandoned], None, None, &still, (false, 1), Some(&claimed)),
+        ("a claim on the close under way", 1, &conflicting, vec![stop(1, stop_body), young], None, None, &still, (true, 1), Some(&racing)),
+        ("changes requested before a retarget", 1, &retargeted, vec![stop(0, stop_body)], None, None, &still, (true, 1), None),
+        ("the close failing after its stop", 1, &conflicting, vec![stop(1, stop_body)], None, None, &still, (true, 1), Some("")),
+        ("the setting off", 0, &conflicting, vec![stop(1, stop_body)], None, None, &still, (true, 1), None),
+        ("a stop younger than staleDays", 2, &conflicting, vec![stop(1, stop_body)], None, None, &still, (true, 1), None),
+        ("neither a conflict nor changes requested", 1, &clean, vec![stop(1, stop_body)], None, None, &still, (true, 1), None),
+        ("a bare approval since the stop", 1, &conflicting, vec![stop(1, stop_body)], Some(review("2026-10-11T08:00:00Z")), None, &still, (true, 1), None),
+        ("a request a person renewed", 1, &conflicting, vec![stop(1, stop_body)], None, Some(renewed.clone()), &still, (true, 1), None),
+        ("a stop that requested no review", 1, &conflicting, vec![stop(1, "The poll stopped following this pull request: x.")], None, None, &still, (true, 1), None),
+        ("a draft", 1, &draft, vec![stop(1, stop_body)], None, None, &still, (true, 1), None),
+        ("a hold", 1, &held_label, vec![stop(1, stop_body)], None, None, &still, (true, 1), None),
+        ("reviewers past those read", 1, &unread, vec![stop(1, stop_body)], None, None, &still, (true, 1), None),
+        ("the operator commented since the stop", 1, &conflicting, vec![stop(1, stop_body), comment.clone()], None, None, &still, (true, 1), None),
+        ("the operator commented since the stop, their login in another case", 1, &conflicting, vec![stop(1, stop_body), shouted.clone()], None, None, &still, (true, 1), None),
+        ("checks past the first page", 1, &conflicting, vec![stop(1, stop_body)], None, None, &still, (true, 1), Some(&closes)),
+        ("checks past those read", 1, &conflicting, vec![stop(1, stop_body)], None, None, &still, (true, 1), None),
+        ("an interrupted close is finished on the next poll", 2, &conflicting, vec![closing.clone()], None, None, &still, (true, 1), Some(resumes)),
+        ("an interrupted close older than staleDays", 1, &conflicting, vec![closing.clone()], None, None, &still, (true, 1), None),
+        ("an interrupted close, reopened since", 2, &conflicting, vec![closing.clone()], None, None, &still, (true, 1), None),
+        ("an interrupted close the operator commented on since", 2, &conflicting, vec![closing.clone(), comment.clone()], None, None, &still, (true, 1), None),
+        ("a close's text without its marker", 1, &conflicting, vec![stop(1, closing_body)], None, None, &still, (true, 1), None),
+    ];
+    for (name, days, change, stop, review, events, fresh, (apply, writes), expected) in cases {
+        let mut fake = Fake {
+            review_request_events: events,
+            ..github()
+        };
+        for (url, read) in [
+            ("reviews", review.into_iter().collect()),
+            ("comments", Vec::new()),
+        ] {
+            fake.rest.insert(
+                format!("{API_ROOT}repos/{REPO}/pulls/470/{url}?per_page=100"),
+                (None, None, None, Value::Array(read)),
+            );
+        }
+        fake.page(
+            &format!("repos/{REPO}/pulls/470"),
+            None,
+            None,
+            fresh.clone(),
+        );
+        let mut cfg = config();
+        cfg.policy = PollPolicy {
+            assign_holds: true,
+            stale_days: days,
+            overlap_recovery_hours: Some(1),
+            ..PollPolicy::default()
+        };
+        let caps = caps::Caps::new(caps::Limits {
+            writes: Some(writes),
+            ..caps::Limits::default()
+        });
+        let mut change = change.clone();
+        change["baseRefOid"] = json!("a".repeat(40));
+        fake.pulls.insert(470, pull("pull-470", change));
+        if name.starts_with("checks past ") {
+            // The second page of two, or of three, the last never read.
+            let contexts = fake
+                .pulls
+                .get_mut(&470)
+                .unwrap()
+                .pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts")
+                .unwrap();
+            contexts["nodes"] = json!([check_run(Some(1), "c1", "SUCCESS")]);
+            contexts["totalCount"] = if name.ends_with("first page") { 2 } else { 3 }.into();
+            contexts["pageInfo"] = json!({"hasNextPage": true, "endCursor": "p1"});
+            fake.check_pages = vec![json!([check_run(Some(2), "c2", "SUCCESS")])];
+        }
+        let issue_events = if name.contains("reopened") {
+            json!([
+                {"id": 1, "event": "closed", "created_at": "2026-10-11T00:00:01Z"},
+                {"id": 2, "event": "reopened", "created_at": "2026-10-11T08:00:00Z"},
+            ])
+        } else {
+            json!([])
+        };
+        fake.page(
+            &format!("repos/{REPO}/issues/470/events?per_page=100"),
+            None,
+            None,
+            issue_events,
+        );
+        fake.page(
+            &format!("repos/{REPO}/issues/470/comments?per_page=100"),
+            None,
+            None,
+            Value::Array(stop),
+        );
+        let failing = name == "the close failing after its stop";
+        if failing {
+            fake.answers.borrow_mut().insert(
+                format!("{API_ROOT}repos/{REPO}/pulls/470"),
+                vec![(500, json!({"message": "Server Error"}))],
+            );
+        }
+        let dispatcher = Fake::default();
+        // The hosted pass keeps the overlap census for its later stage.
+        let outcome = run_capped_after_direction(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            (&[], &[REPO.into()]),
+            applying(&dispatcher).filter(|_| apply),
+            Some(&caps),
+            now(),
+            None,
+            true,
+        )
+        .unwrap();
+        if failing {
+            // Its stop and close were written, so its step counts.
+            assert_eq!(outcome.errors, 1, "{name}: {:?}", outcome.lines);
+            assert_eq!(fake.writes.borrow().len(), 3, "{name}");
+            assert!(caps.check(caps::Kind::Write).is_some(), "{name}");
+            continue;
+        }
+        assert_eq!(outcome.errors, 0, "{name}: {:?}", outcome.lines);
+        let line = outcome.lines.last().unwrap();
+        if matches!(expected, Some(message) if message == held || message == removed || message == claimed || message == racing)
+        {
+            assert!(
+                outcome
+                    .steps
+                    .iter()
+                    .any(|step| { step.number == 470 && step.action == "close" && !step.ran }),
+                "{name}: expected the untaken close to stay due"
+            );
+            let capped = expected == Some(held.as_str());
+            assert_eq!(
+                outcome.waits.iter().any(|wait| {
+                    wait.number == 470 && wait.reason.contains("operator review pending")
+                }),
+                capped,
+                "{name}: only the capped close still waits on the observed review"
+            );
+            assert_eq!(
+                matches!(
+                    outcome
+                        .overlap
+                        .as_ref()
+                        .unwrap()
+                        .pressure
+                        .recovery
+                        .get(REPO)
+                        .and_then(|repo| repo.get(&470)),
+                    Some(overlap_recovery::Observation::Excluded(_))
+                ),
+                capped || expected == Some(claimed.as_str()) || expected == Some(racing.as_str()),
+                "{name}: a close the fresh reads still find held keeps its overlap exclusion"
+            );
+        }
+        assert!(dispatcher.writes.borrow().is_empty(), "{name}");
+        let writes = fake.writes.borrow();
+        let Some(expected) = expected else {
+            // Pending, or not read whole.
+            assert!(line.contains(" skip: operator review "), "{name}: {line}");
+            assert!(writes.is_empty(), "{name}: {writes:?}");
+            continue;
+        };
+        assert!(line.ends_with(expected), "{name}: {line}");
+        if !line.ends_with("-> closed") {
+            assert!(writes.is_empty(), "{name}: {writes:?}");
+            continue;
+        }
+        if expected == resumes {
+            // Its stop is there already: only the close is written.
+            assert_eq!(
+                written(&fake.writes),
+                [format!("PATCH repos/{REPO}/pulls/470")],
+                "{name}"
+            );
+            assert_eq!(writes[0].1, json!({"state": "closed"}), "{name}");
+            continue;
+        }
+        // Claimed from the stop, then a stop over the claim, then the close;
+        // the request is left, as the closed pull request no longer holds.
+        assert_eq!(
+            written(&fake.writes),
+            [
+                format!("POST repos/{REPO}/issues/470/comments"),
+                format!("PATCH repos/{REPO}/issues/comments/99"),
+                format!("PATCH repos/{REPO}/pulls/470"),
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            parse_marker(CLAIM, writes[0].1["body"].as_str().unwrap()).unwrap(),
+            json!({"from": "5", "close": true, "sha": HEAD}),
+            "{name}"
+        );
+        // Reopened, it waits on the review, not on another staleDays.
+        let body = text(&writes[1].1, "/body");
+        assert!(
+            body.contains("leaves it to cgwalters's requested review"),
+            "{name}: {body}"
+        );
+        // The stop the interrupted close's cases start from.
+        let mut written = parse_marker(MARKER, body).unwrap();
+        written["rounds"] = 1.into();
+        assert_eq!(
+            written,
+            parse_marker(MARKER, text(&closing, "/body")).unwrap(),
+            "{name}"
+        );
+        assert_eq!(writes[2].1, json!({"state": "closed"}), "{name}");
+    }
 }
 
 /// With `stopRepeatedEmpty` (agent-board#1169), the poll's first fix round

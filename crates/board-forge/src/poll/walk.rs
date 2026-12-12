@@ -878,7 +878,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some(at) = stale::stopped_at(marker, comments) else {
             return Ok(());
         };
-        if !text(stop, "/body").contains(&format!("{operator}{REQUESTED_STOP}")) {
+        // A close's stop keeps the request of the stop it closed for: one
+        // whose close failed is still held by it.
+        if !marker.requested_close
+            && !text(stop, "/body").contains(&format!("{operator}{REQUESTED_STOP}"))
+        {
             return Ok(());
         }
         let since = |login: &str, when: Option<&str>| {
@@ -953,7 +957,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// when its stop was posted: none among them, one by anyone else, and
     /// one made after it, such as a stop's whose marker was not written, is
     /// not.
-    fn requested_by_bot(&mut self, repo: &str, number: u64, at: OffsetDateTime) -> Result<bool> {
+    pub(super) fn requested_by_bot(
+        &mut self,
+        repo: &str,
+        number: u64,
+        at: OffsetDateTime,
+    ) -> Result<bool> {
         let (owner, name) = repo.split_once('/').context("repository")?;
         self.spend()?;
         let data = self.graphql.graphql(

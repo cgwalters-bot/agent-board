@@ -28,6 +28,10 @@ pub struct Marker {
     /// ([`PollPolicy::run_reports`]): taking the stop's label or review
     /// request off does not start that head again ([`Pass::reported_head`]).
     pub reported_run: Option<u64>,
+    /// Whether this is the stop of a close of a stop that requested the
+    /// operator's review, written before the close ([`Pass::requested_stale`]),
+    /// which a later pass finishes where the pull request is still open.
+    pub requested_close: bool,
     pub pool: Option<String>,
     /// What the poll last did about the merge queue, where it owns it.
     pub queue: Option<QueueState>,
@@ -208,6 +212,9 @@ impl Marker {
         }
         if let Some(run) = self.reported_run {
             state["reported_run"] = run.into();
+        }
+        if self.requested_close {
+            state["requested_close"] = true.into();
         }
         if let Some(pool) = &self.pool {
             state["pool"] = pool.clone().into();
@@ -410,6 +417,7 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
             missing_data_run: state["missing_data_run"].as_u64().filter(|id| *id > 0),
             // A marker written before this field has no report to hold on.
             reported_run: state["reported_run"].as_u64().filter(|id| *id > 0),
+            requested_close: state["requested_close"].as_bool().unwrap_or(false),
             pool: state["pool"].as_str().map(str::to_owned),
             queue: QueueState::from_json(&state["queue"]),
             // More than any cap reads as the cap reached, not as none used.

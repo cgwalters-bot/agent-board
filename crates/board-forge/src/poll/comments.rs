@@ -1129,6 +1129,21 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         pull: bool,
         since: OffsetDateTime,
     ) -> Result<Vec<Said>> {
+        let mut said = self.said_or_reviewed(repo, number, comments, pull, since)?;
+        said.retain(|s| !s.body.is_empty());
+        Ok(said)
+    }
+
+    /// As [`Self::said`], with the empty ones too: a bare approval says
+    /// nothing to brief a round on, but it is still the operator acting.
+    pub(super) fn said_or_reviewed(
+        &mut self,
+        repo: &str,
+        number: u64,
+        comments: &[Value],
+        pull: bool,
+        since: OffsetDateTime,
+    ) -> Result<Vec<Said>> {
         let mut review_superseded_through = None;
         let mut found: Vec<(&str, String, Value)> = comments
             .iter()
@@ -1152,7 +1167,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             // submitted within the same second, independently of API order.
             review_superseded_through = reviews
                 .iter()
-                .filter(|r| text(r, "/user/login") == self.config.operator)
+                .filter(|r| text(r, "/user/login").eq_ignore_ascii_case(&self.config.operator))
                 .filter(|r| text(r, "/state") != "CHANGES_REQUESTED")
                 .filter_map(|r| {
                     Some((
@@ -1199,7 +1214,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         }
         let mut said: Vec<Said> = found
             .iter()
-            .filter(|(_, _, c)| text(c, "/user/login") == self.config.operator)
+            // GitHub logins are not case-sensitive, nor is the request's
+            // match (`requested_reviewers`).
+            .filter(|(_, _, c)| text(c, "/user/login").eq_ignore_ascii_case(&self.config.operator))
             .filter_map(|(anchor, at, c)| {
                 let id = c["id"].as_u64()?;
                 let at = OffsetDateTime::parse(at, &Rfc3339).ok()?;
@@ -1212,7 +1229,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                         && review_superseded_through.is_none_or(|boundary| (at, id) > boundary),
                 })
             })
-            .filter(|s| s.at >= since && !s.body.is_empty())
+            .filter(|s| s.at >= since)
             .collect();
         said.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
         Ok(said)

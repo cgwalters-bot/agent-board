@@ -200,16 +200,63 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if text(&pull, "/author/login") == self.config.bot
             && let Some(hold) = review_hold(self.config, &pull)
         {
-            if observe_overlap && matches!(hold, ReviewHold::Pending) {
+            let close = (!merge_only && !review_only)
+                .then(|| self.requested_stale(repo, &pull, (&marker, &comments)))
+                .transpose()?
+                .flatten();
+            if observe_overlap
+                && matches!(hold, ReviewHold::Pending)
+                && matches!(
+                    close,
+                    None | Some((
+                        _,
+                        stale::RequestedClose::Capped(_) | stale::RequestedClose::Declined(_, true)
+                    ))
+                )
+            {
                 self.observe_overlap(repo, number, overlap_recovery::Observation::excluded(&pull));
             }
-            return Ok(self.person_skip(
-                repo,
-                number,
-                merge_only,
-                &pull,
-                &hold.reason(&pull, &marker),
-            ));
+            let held = || {
+                self.person_skip(
+                    repo,
+                    number,
+                    merge_only,
+                    &pull,
+                    &hold.reason(&pull, &marker),
+                )
+            };
+            if let Some((decision, outcome)) = close {
+                let head = text(&pull, "/headRefOid");
+                // Only the cap leaves the review hold intact without a newer read.
+                let (done, ran, wait) = match outcome {
+                    stale::RequestedClose::Capped(done) => (Some(done), false, held().2),
+                    stale::RequestedClose::Declined(done, _) => (Some(done), false, None),
+                    stale::RequestedClose::Closed(done) => (Some(done), true, None),
+                    stale::RequestedClose::Preview => (None, true, None),
+                };
+                let done = done.map(|d| format!(" -> {d}")).unwrap_or_default();
+                return Ok((
+                    format!(
+                        "{repo}#{number} {} {}: {}{done}",
+                        short(head),
+                        decision.action,
+                        decision.reason
+                    ),
+                    true,
+                    wait,
+                    Some(Stepped {
+                        repository: repo.to_owned(),
+                        number,
+                        head: head.to_owned(),
+                        action: decision.action,
+                        reason: decision.reason,
+                        ran,
+                        moved_at: moved_at(&pull),
+                        waiting: decision.waiting,
+                    }),
+                ));
+            }
+            return Ok(held());
         }
         if let Some(result) = self.dependency_step(repo, number, &pull, &comments, review_only)? {
             return Ok(result);
@@ -1258,8 +1305,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 .answer_round(repo, &pull, (&marker, &comments), (&answer, &labelled_by))
                 .map(Some),
             (Some(_), _, Some(stale)) if decision.action == "close" => self
-                .close(repo, &pull, (&marker, &decision.reason), &stale.labelled)
-                .map(Some),
+                .close(
+                    repo,
+                    &pull,
+                    (&marker, &decision.reason),
+                    Some(&stale.labelled),
+                    false,
+                )
+                .map(|(done, _)| Some(done)),
             (Some(_), _, Some(stale)) => {
                 let on = format!(
                     "on a stop no one acted on for {} days",
