@@ -1512,100 +1512,106 @@ fn an_unattempted_candidate_does_not_advance_the_scan_cursor() {
     }
 }
 
-/// Stages before the walk that run past the scheduling cutoff do not cut
-/// it before it considers a candidate: each such pass starts the next
-/// candidate past its saved cursor, rather than strand them all. A walk
-/// that fills its WIP slots is complete, not cut. The focus epic's held
-/// child, walked first every pass, does not take that turn from spillover.
-/// A complete walk that ends late leaves its optional follow-up to the
-/// reporting reserve.
 #[test]
-fn a_late_walk_still_considers_one_candidate_per_pass() {
+fn slow_stateful_passes_keep_publishing_holds() {
     use std::rc::Rc;
-    const FIRST: &str = "cgwalters-forge/tracker#446";
-    const HELD: &str = "cgwalters-forge/tracker#540";
+
     let mut state = State::default();
-    for (focus, wip, expected, cut, late) in [
-        (false, 8, FIRST, true, 601),
-        (false, 8, "cgwalters-forge/tracker#459", true, 601),
-        // Two runs are already active.
-        (false, 3, FIRST, false, 601),
-        (false, 3, FIRST, false, 751),
-        (true, 8, FIRST, true, 601),
-        (true, 8, "cgwalters-forge/tracker#459", true, 601),
-    ] {
-        let mut settings = json!({"state": "pass-state.json", "wip": wip});
+    let mut previous = holds::render(&holds::snapshot(
+        &[],
+        "2026-10-01T00:00:00Z".into(),
+        Default::default(),
+    ))
+    .unwrap();
+    // Two passes with room to start work, then one that returns early
+    // because the listing already fills WIP. A slow optional read must not
+    // spend the time these passes have left before reporting.
+    const POLICY: &str = "contents/upstream-policy/composefs/composefs-rs.md";
+    let removed = "cgwalters-forge/tracker#527";
+    for (wip, changed_board) in [(8, false), (8, true), (2, false)] {
+        let mut cfg = config(json!({
+            "holds": {"repository": "cgwalters-forge/bot-ops", "issue": 1},
+            "state": "pass-state.json", "wip": wip
+        }));
+        let (mut promotion, promotion_config) = crate::promote::tests::awaiting_scenario();
+        cfg.promote = promotion_config.promote;
+        *answer(&mut promotion, POLICY) = json!({"absent": true});
         let mut forge = Forge::new(None, false);
-        if focus {
-            // The recording's epics, the focus among them.
-            forge.replay = replay();
-            only(&mut forge.replay, crate::pass::tests::FIRST);
+        if changed_board {
+            let remaining: Vec<_> = FIRST
+                .iter()
+                .copied()
+                .filter(|issue| *issue != removed)
+                .collect();
+            only(&mut forge.replay, &remaining);
         }
+        forge.replay.requests.extend(promotion.requests);
         rest_comment_pages(&mut forge.replay);
-        if focus {
-            focused(&mut settings, FOCUS_890);
-            child_of(&mut forge.replay, HELD, (TRACKER, 890));
-            for entry in &mut forge.replay.requests {
-                let nodes = (entry["answer"]
-                    .pointer_mut("/data/repositoryOwner/projectV2/items/nodes"))
-                .and_then(Value::as_array_mut);
-                for node in nodes.into_iter().flatten() {
-                    if node["content"]["number"] == 540 {
-                        let labels = &mut node["content"]["labels"];
-                        let names = labels["nodes"].as_array_mut().unwrap();
-                        names.push(json!({"name": "needs-design"}));
-                        labels["totalCount"] = names.len().into();
-                    }
-                }
-            }
-        }
-        let cfg = config(settings);
-        if !cut || (focus && expected == FIRST) {
-            state = State::default();
-        }
+        forge.holds_destination(true);
+        forge.previous_holds(previous);
         let began = Instant::now();
         let clock = Rc::new(Cell::new(began));
         let bounds = Rc::new(Bounds {
             clock: Some(clock.clone()),
-            ..Bounds::github_pass(began)
+            ..Bounds::new(
+                PASS_REQUEST_LIMIT,
+                began + Duration::from_secs(PASS_SECONDS_LIMIT),
+            )
         });
         let observed = bounds.clone();
-        forge.on_request = Some(Box::new(move |_| {
-            if observed.stage.get() == Stage::Schedule {
-                clock.set(clock.get().max(began + Duration::from_secs(late)));
+        forge.on_request = Some(Box::new(move |request| {
+            if request.contains(POLICY) {
+                clock.set(began + Duration::from_secs(PASS_SECONDS_LIMIT - 1));
+            } else if observed.stage.get() == Stage::Schedule && clock.get() == began {
+                clock.set(began + Duration::from_secs(760));
             }
             Ok(())
         }));
         let pass = (
             state,
             Mode::Actions(&own()),
-            Limits::default(),
+            Limits {
+                dispatch: Some(0),
+                ..Limits::default()
+            },
             forge.replay.now,
         );
         let report = block(run_within(&forge, &forge, &cfg, pass, &bounds)).unwrap();
-        assert_eq!(forge.dispatches(), [expected], "{:#?}", report.lines);
-        let held = format!("hold {HELD}:");
-        assert_eq!(
-            (report.lines.iter()).any(|l| l.starts_with(&held)),
-            focus,
-            "{:#?}",
-            report.lines
+        assert_eq!(report.failures, 0, "{:#?}", report.lines);
+        assert_eq!(report.scan_cursor, None, "{:#?}", report.lines);
+        let line = |prefix: &str| {
+            report
+                .lines
+                .iter()
+                .position(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix}: {:#?}", report.lines))
+        };
+        assert!(line("status:") < line("holds: published"));
+        assert!(
+            line("holds: published")
+                < line("promote awaiting cgwalters-forge/composefs-rs#34: policy missing:")
         );
-        let time_cut = format!("time: {SCHEDULE_TIME_CUT};");
         assert_eq!(
-            (report.lines.iter()).any(|l| l.starts_with(&time_cut)),
-            cut,
-            "{:#?}",
-            report.lines
+            bounds.now() - began,
+            Duration::from_secs(PASS_SECONDS_LIMIT - 1)
         );
-        assert_eq!(report.scan_cursor.as_deref(), cut.then_some(expected));
-        let optional = format!("time: diagnoses deferred; {OPTIONAL_TIME_CUT}");
-        assert_eq!(
-            report.lines.contains(&optional),
-            late > 750,
-            "{:#?}",
-            report.lines
-        );
+        let early = report
+            .lines
+            .iter()
+            .any(|line| line.contains("2 of 2 runs active"));
+        assert_eq!(early, wip == 2, "{:#?}", report.lines);
+        previous = forge
+            .holds_publication()
+            .unwrap_or_else(|| panic!("no holds published: {:#?}", report.lines));
+        if wip > 2 {
+            let published = holds::parse(&previous).unwrap();
+            let has_hold = published["holds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|hold| hold["item"] == removed);
+            assert_eq!(has_hold, !changed_board, "{published:#?}");
+        }
         state = scan_only(&report);
     }
 }
@@ -3818,10 +3824,9 @@ fn replay_idle_board_starts_work() {
         "schedule: claude under pace; would start cgwalters-forge/tracker#446, cgwalters-forge/tracker#459, cgwalters-forge/tracker#533, cgwalters-forge/agent-board#40, cgwalters-forge/agent-board#44, cgwalters-forge/tracker#540",
         "; scan stopped: no WIP slot left; 270 candidate(s) deferred, first deferred cgwalters-forge/agent-board#46",
     ));
-    // No promote section: stage 4b is off. The recording's whole-board read
-    // is an empty board: the Status stage has its own recording.
-    expected.push("promote: off");
+    // The recording's whole-board read is empty. Optional promotion is off.
     expected.push("status: 0 change(s) of 0 item(s) read");
+    expected.push("promote: off");
     assert_eq!(report.lines, expected);
     assert_eq!(report.failures, 0);
     // Each stage's requests, which add up to the pass's, as do the endpoint
@@ -7733,16 +7738,6 @@ impl Transport for Forge {
         .into_iter()
         .find(|m| query.contains(m))
         {
-            if name == "updateProjectV2ItemFieldValue" && query.contains("fieldValueByName") {
-                let receipt = json!({"updateProjectV2ItemFieldValue": {"projectV2Item": {
-                    "id": variables["item"],
-                    "fieldValueByName": {"optionId": variables["value"]["singleSelectOptionId"]}
-                }}});
-                self.writes
-                    .borrow_mut()
-                    .push(("GRAPHQL".into(), name.into(), variables));
-                return Ok(receipt);
-            }
             self.writes
                 .borrow_mut()
                 .push(("GRAPHQL".into(), name.into(), variables));
@@ -11953,387 +11948,6 @@ fn apply_stops_at_its_time_bound() {
     assert!(forge.writes.borrow().is_empty());
     // Nor did the PR walk run, so `publicState` keeps its turn.
     assert!(!report.followed);
-}
-
-#[test]
-fn scheduling_time_cut_keeps_reporting_and_resumes() {
-    use std::rc::Rc;
-
-    const FIRST: &str = "cgwalters-forge/tracker#446";
-    const NEXT: &str = "cgwalters-forge/tracker#459";
-    const ITEM: &str = "PVTI_446";
-    const PROJECT: &str = "PVT_kwDOE9oHIs4BlJLc";
-    let said = |report: &Report, prefix: &str| {
-        assert!(
-            report.lines.iter().any(|line| line.starts_with(prefix)),
-            "missing {prefix}: {:#?}",
-            report.lines
-        );
-    };
-    let settings = json!({
-        "holds": {"repository": "cgwalters-forge/bot-ops", "issue": 1},
-        "state": "pass-state.json"
-    });
-    let cfg = config(settings.clone());
-    let previous = holds::render(&holds::snapshot(
-        &[],
-        "2026-10-01T00:00:00Z".into(),
-        Default::default(),
-    ))
-    .unwrap();
-    // The Status snapshot of a forge, with `repository`'s #446 added as Todo.
-    let todo = |forge: &mut Forge, repository: &str, id: &str| {
-        let snapshot = forge
-            .replay
-            .requests
-            .iter_mut()
-            .find_map(|entry| entry["answer"].pointer_mut("/data/node/items/nodes"))
-            .unwrap()
-            .as_array_mut()
-            .unwrap();
-        snapshot.push(json!({"id": id, "content": {
-            "__typename": "Issue", "id": format!("I_{id}"), "number": 446,
-            "title": "Work", "state": "OPEN", "repository": {"nameWithOwner": repository},
-            "createdAt": "2026-10-07T21:25:47Z", "updatedAt": "2026-10-07T21:25:47Z", "closedAt": null,
-            "labels": {"nodes": [], "pageInfo": {"hasNextPage": false}},
-            "assignees": {"nodes": [], "pageInfo": {"hasNextPage": false}}
-        }, "fieldValues": {"nodes": [{"__typename": "ProjectV2ItemFieldSingleSelectValue",
-            "field": {"name": "Status"}, "name": "Todo", "optionId": "8911aadd"
-        }], "pageInfo": {"hasNextPage": false}}}));
-    };
-    let fixture = || {
-        let mut forge = Forge::new(None, false);
-        rest_comment_pages(&mut forge.replay);
-        forge.holds_destination(true);
-        forge.previous_holds(previous.clone());
-        // The candidate recording's Status inventory is empty. Put the first
-        // candidate on it as Todo, including its fresh pre-write view.
-        todo(&mut forge, "cgwalters-forge/tracker", ITEM);
-        forge.replay.requests.push(
-            json!({"request": graphql_key(status::ITEM_QUERY, &json!({"item": ITEM})),
-            "answer": {"data": {"node": {"id": ITEM, "status": {"name": "Todo"},
-                "project": {"id": PROJECT, "number": 1, "owner": {"login": "cgwalters-forge"}}
-            }}}}),
-        );
-        forge
-    };
-    let run = |forge: &Forge, config: &Config, bounds: &Bounds, state| {
-        block(run_within(
-            forge,
-            forge,
-            config,
-            (
-                state,
-                Mode::Actions(&own()),
-                Limits::default(),
-                forge.replay.now,
-            ),
-            bounds,
-        ))
-        .unwrap()
-    };
-    // Without a state file that keeps the cursor (`publicState` does not),
-    // a cut would strand the same candidates every pass: the walk keeps the
-    // whole window.
-    let mut stateless = config(settings.clone());
-    stateless.state = None;
-    let mut public = config(settings.clone());
-    public.public_state = true;
-    for (reserve, crosses_during_start, cfg) in [
-        (false, false, &cfg),
-        (true, false, &stateless),
-        (true, false, &public),
-        (true, false, &cfg),
-        (true, true, &cfg),
-    ] {
-        let began = Instant::now();
-        let clock = Rc::new(Cell::new(began));
-        let bounds = Rc::new(Bounds {
-            reporting_reserve: reserve,
-            clock: Some(clock.clone()),
-            ..Bounds::github_pass(began)
-        });
-        let mut forge = fixture();
-        let observed = bounds.clone();
-        let after_first = Cell::new(false);
-        forge.on_request = Some(Box::new(move |request| {
-            let candidate = observed.cause.borrow();
-            if candidate.as_deref() == Some(FIRST) && request.ends_with("/dispatches") {
-                // Model a pass already deep into its time budget, with the
-                // first start committed and its bookkeeping still to finish.
-                assert!(observed.finishing.get());
-                let seconds = if crosses_during_start { 601 } else { 585 };
-                clock.set(began + Duration::from_secs(seconds));
-                after_first.set(true);
-            } else {
-                let slow_candidate = after_first.get()
-                    && observed.stage.get() == Stage::Schedule
-                    && !observed.finishing.get()
-                    && candidate.as_deref().is_some_and(|cause| cause != FIRST);
-                clock.set(clock.get() + Duration::from_secs(if slow_candidate { 30 } else { 1 }));
-            }
-            Ok(())
-        }));
-        let report = run(&forge, cfg, &bounds, State::default());
-        for line in report.timings.iter().chain(&report.lines) {
-            if ["timing:", "time:", "status:", "status deferred:", "holds:"]
-                .iter()
-                .any(|p| line.starts_with(p))
-            {
-                eprintln!("reserve={reserve}, crosses_during_start={crosses_during_start}: {line}");
-            }
-        }
-        assert!(forge.holds_publication().is_none(), "{:#?}", report.lines);
-        if !reserve || cfg.state.is_none() || cfg.public_state {
-            said(&report, "status deferred: budget");
-            let cut = format!("time: {SCHEDULE_TIME_CUT}");
-            assert!(
-                !report.lines.iter().any(|line| line.starts_with(&cut)),
-                "{:#?}",
-                report.lines
-            );
-            // The walk reached the candidate a cut would have deferred.
-            assert!(forge.dispatches().contains(&NEXT.to_owned()));
-            continue;
-        }
-        assert_eq!(report.failures, 0, "{:#?}", report.lines);
-        assert_eq!(forge.dispatches(), [FIRST]);
-        assert!(
-            forge
-                .comments_on("cgwalters-forge/tracker", 446)
-                .iter()
-                .any(|body| body.contains("actions/runs/"))
-        );
-        said(
-            &report,
-            &format!("time: {SCHEDULE_TIME_CUT}; 8 candidate(s) deferred, first deferred {NEXT}"),
-        );
-        said(
-            &report,
-            "holds: not published; scheduling time cutoff left the holds partial; previous snapshot retained",
-        );
-        said(&report, "status:");
-        assert!(
-            report
-                .lines
-                .iter()
-                .any(|line| line.starts_with(&format!("status {FIRST}:"))
-                    && line.contains("started in this pass")),
-            "{:#?}",
-            report.lines
-        );
-        assert!(forge.writes.borrow().iter().any(|(_, operation, args)| {
-            operation == "updateProjectV2ItemFieldValue"
-                && args["item"] == ITEM
-                && args["value"]["singleSelectOptionId"] == "03615cbc"
-        }));
-        let state = scan_only(&report);
-        let cursor = state.scan_cursor.clone().unwrap();
-        // The cursor advances only once consideration has begun.
-        assert_eq!(cursor, if crosses_during_start { FIRST } else { NEXT });
-
-        let complete_forge = fixture();
-        let complete = run(
-            &complete_forge,
-            cfg,
-            &Bounds::github_pass(Instant::now()),
-            state,
-        );
-        assert_eq!(complete.failures, 0, "{:#?}", complete.lines);
-        said(
-            &complete,
-            &format!("schedule: scan resumed after {cursor},"),
-        );
-        assert_eq!(complete.scan_cursor, None);
-        said(&complete, "holds: published");
-        assert!(complete_forge.holds_publication().is_some());
-    }
-
-    let mut refused = fixture();
-    only(&mut refused.replay, &[FIRST]);
-    *refused.refuse.borrow_mut() = Some(
-        "POST https://api.github.com/repos/cgwalters-forge/tracker/issues/446/comments".into(),
-    );
-    let report = run(
-        &refused,
-        &cfg,
-        &Bounds::github_pass(Instant::now()),
-        State::default(),
-    );
-    assert_eq!(report.failures, 1, "{:#?}", report.lines);
-    assert!(refused.dispatches().is_empty());
-    said(&report, "status: 0 change(s) of 1 item(s) read");
-
-    let started = |report: &Report| {
-        assert!(
-            report.lines.iter().any(|line| line
-                .starts_with(&format!("status {FIRST}: Todo -> In Progress"))
-                && line.contains("started in this pass")),
-            "{:#?}",
-            report.lines
-        );
-    };
-    // A preview's Status shows the start it proposes.
-    let proposed = fixture();
-    let pass = (
-        State::default(),
-        Mode::Preview,
-        Limits::default(),
-        proposed.replay.now,
-    );
-    let bounds = Bounds::github_pass(Instant::now());
-    let report = block(run_within(&proposed, &proposed, &cfg, pass, &bounds)).unwrap();
-    assert!(proposed.dispatches().is_empty());
-    started(&report);
-
-    // GitHub accepts a staged plan's dispatch, which names the target
-    // repository's item, and then its receipt's edit fails: Status follows
-    // the tracking issue the start's checks verified, not the target
-    // repository's same-numbered item, which is on the board too.
-    const TARGET: &str = "cgwalters-forge/ostree";
-    let mut staged = fixture();
-    todo(&mut staged, TARGET, "PVTI_ostree_446");
-    only(&mut staged.replay, &[FIRST]);
-    implement_plan(&mut staged.replay);
-    let comments = &mut answer(&mut staged.replay, r#""name":"tracker","number":446"#)["data"]["repository"]
-        ["issue"]["comments"]["nodes"];
-    let comment = comments.as_array_mut().unwrap().last_mut().unwrap();
-    comment["body"] = text(comment, "/body")
-        .replace(
-            "\"item\":446",
-            &format!("\"item\":446,\"target_repo\":\"{TARGET}\""),
-        )
-        .into();
-    staged.replay.requests.push(json!({
-        "request": graphql_key(overlap::TEXT_QUERY, &json!({"owner": "cgwalters-forge", "name": "tracker", "number": 446})),
-        "answer": {"data": {"repository": {"issue": {"title": "Design", "body": format!("Target: {TARGET}")}}}}
-    }));
-    *staged.refuse.borrow_mut() = Some(format!(
-        "PATCH {API_ROOT}repos/cgwalters-forge/tracker/issues/comments/"
-    ));
-    let mut targeted = config(settings.clone());
-    targeted.work_repositories.push(TARGET.into());
-    let report = run(
-        &staged,
-        &targeted,
-        &Bounds::github_pass(Instant::now()),
-        State::default(),
-    );
-    assert_eq!(report.failures, 1, "{:#?}", report.lines);
-    assert_eq!(staged.dispatches(), [format!("{TARGET}#446")]);
-    started(&report);
-    said(&report, "status: 1 change(s) of 2 item(s) read");
-
-    // A lease reserving a dispatch whose run is not yet known, on `item`.
-    let reserved = |replay: &mut Replay, item: &str| {
-        let get = |path: &str, body: Value| {
-            let url = format!("{API_ROOT}repos/cgwalters-forge/tracker/{path}");
-            json!({"request": {"get": url}, "answer": {"status": 200, "body": body}})
-        };
-        let lease = json!({"run": 0, "item": item, "pool": "claude",
-            "taken_at": "2026-10-23T15:00:00Z", "expires_at": "2026-10-24T15:00:00Z"});
-        let refs = json!([{"ref": "refs/agent-board/leases/0", "object": {"sha": "c0"}}]);
-        replay.requests.extend([
-            get("git/matching-refs/agent-board/leases/", refs),
-            get("git/commits/c0", json!({"message": lease.to_string()})),
-        ]);
-    };
-    // A lease on the item holds its start, but is no run in flight: the
-    // idle item stays Todo.
-    let mut forge = fixture();
-    only(&mut forge.replay, &[FIRST]);
-    reserved(&mut forge.replay, FIRST);
-    let mut leasing = settings.clone();
-    leasing["leases"] = true.into();
-    let report = run(
-        &forge,
-        &config(leasing),
-        &Bounds::github_pass(Instant::now()),
-        State::default(),
-    );
-    assert_eq!(report.failures, 0, "{:#?}", report.lines);
-    assert!(forge.dispatches().is_empty());
-    said(
-        &report,
-        &format!("hold {FIRST}: a run is in flight, leased by run 0"),
-    );
-    said(&report, "status: 0 change(s) of 1 item(s) read");
-
-    // The first item as In Progress, on the snapshot and in its fresh view.
-    let in_progress = |forge: &mut Forge| {
-        let snapshot = forge
-            .replay
-            .requests
-            .iter_mut()
-            .find_map(|entry| {
-                entry["answer"].pointer_mut("/data/node/items/nodes/0/fieldValues/nodes/0")
-            })
-            .unwrap();
-        snapshot["name"] = "In Progress".into();
-        snapshot["optionId"] = "03615cbc".into();
-        let fresh = (forge.replay.requests.iter_mut())
-            .find_map(|entry| entry["answer"].pointer_mut("/data/node/status"))
-            .unwrap();
-        fresh["name"] = "In Progress".into();
-    };
-    // With nothing to schedule, Status reads the leases itself, and only
-    // for a move back to Todo, after the writes that do not wait on them:
-    // a closed item still moves to Done. Where it cannot read them, the
-    // item stays In Progress and the pass does not fail.
-    const CLOSED: &str = "PVTI_closed";
-    let mut forge = fixture();
-    in_progress(&mut forge);
-    todo(&mut forge, "cgwalters-forge/agent-board", CLOSED);
-    let closed = (forge.replay.requests.iter_mut())
-        .find_map(|entry| entry["answer"].pointer_mut("/data/node/items/nodes"))
-        .and_then(|nodes| nodes.as_array_mut()?.last_mut())
-        .unwrap();
-    closed["content"]["state"] = "CLOSED".into();
-    closed["content"]["closedAt"] = "2026-10-08T00:00:00Z".into();
-    forge.replay.requests.push(
-        json!({"request": graphql_key(status::ITEM_QUERY, &json!({"item": CLOSED})),
-        "answer": {"data": {"node": {"id": CLOSED, "status": {"name": "Todo"},
-            "project": {"id": PROJECT, "number": 1, "owner": {"login": "cgwalters-forge"}}
-        }}}}),
-    );
-    let leases =
-        format!("{API_ROOT}repos/cgwalters-forge/tracker/git/matching-refs/agent-board/leases/");
-    forge
-        .replay
-        .requests
-        .push(json!({"request": {"get": &leases},
-        "answer": {"status": 403, "body": {"message": "Resource not accessible by integration"}}}));
-    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let log = sent.clone();
-    forge.on_request = Some(Box::new(move |request| {
-        log.borrow_mut().push(request.to_owned());
-        Ok(())
-    }));
-    let mut idle = settings.clone();
-    idle["leases"] = true.into();
-    idle["wip"] = 0.into();
-    let report = run(
-        &forge,
-        &config(idle),
-        &Bounds::github_pass(Instant::now()),
-        State::default(),
-    );
-    assert_eq!(report.failures, 0, "{:#?}", report.lines);
-    said(&report, "status: 2 change(s) of 2 item(s) read");
-    said(
-        &report,
-        "status cgwalters-forge/agent-board#446: Todo -> Done (closed)",
-    );
-    said(&report, "status: the leases could not be listed (");
-    assert!(
-        !(report.lines.iter()).any(|line| line.starts_with(&format!("status {FIRST}:"))),
-        "{:#?}",
-        report.lines
-    );
-    let sent = sent.borrow();
-    let at = |what: &str| sent.iter().position(|request| request.contains(what));
-    let (done, listed) = (at("updateProjectV2ItemFieldValue"), at(&leases));
-    assert!(done.is_some() && done < listed, "{sent:#?}");
 }
 
 /// An applying pass starts what the preview names, each with the triage
@@ -30729,8 +30343,7 @@ fn blockers_move_or_are_carded() {
             false,
         ),
     ];
-    // The forge after a pass seven hours before published the same holds.
-    let setup = |edit: &Value, read: &Read, carded: bool| {
+    for (name, edit, read, cap, lines, dispatched, carded) in cases {
         let mut forge = Forge::new(None, false);
         let mut settings = json!({"reruns": true, "overlap": {},
             "holds": {"repository": "cgwalters-forge/bot-ops", "issue": 1, "needsYou": true}});
@@ -30743,10 +30356,6 @@ fn blockers_move_or_are_carded() {
             settings[key] = value.clone();
         }
         blocking_889(&mut forge.replay);
-        // With a state file, the shared cache reads comments over REST.
-        if edit.get("state").is_some() {
-            rest_comment_pages(&mut forge.replay);
-        }
         // A card's pull request has the bot's summary, which only a pull
         // request's read finds; a followed one's comments are stage 2's.
         if carded {
@@ -30767,12 +30376,7 @@ fn blockers_move_or_are_carded() {
         }
         match read {
             Read::Followed(change, comments, besides) => {
-                followed(
-                    &mut forge.replay,
-                    (REPO, 889),
-                    change.clone(),
-                    comments.clone(),
-                );
+                followed(&mut forge.replay, (REPO, 889), change, comments);
                 if let Some((url, body)) = besides {
                     if url.contains("/actions/workflows/review.yml/") {
                         reservations(&mut forge.replay, REPO, json!([]));
@@ -30815,10 +30419,6 @@ fn blockers_move_or_are_carded() {
         let comments = &mut answer(&mut forge.replay, "bot-ops/issues/1/comments")["body"];
         let comment = json!({"id": 7, "user": {"login": "cgwalters-bot"}, "body": body});
         comments.as_array_mut().unwrap().push(comment);
-        (forge, config)
-    };
-    for (name, edit, read, cap, lines, dispatched, carded) in cases {
-        let (forge, config) = setup(&edit, &read, carded);
         let limits = Limits {
             dispatch: cap,
             ..Limits::default()
@@ -30901,61 +30501,6 @@ fn blockers_move_or_are_carded() {
             false => assert!(cards.is_empty() && asks.is_empty(), "{name}: {cards:?}"),
         }
     }
-
-    // A walk that completes just before the scheduling cutoff still reads
-    // the blocker outside `follow` and publishes holds with it: no cursor
-    // would resume a cut after a complete walk, so the cutoff does not hold
-    // back the rest of stage 4. The first pass finds the blocker's read; the
-    // second crosses the cutoff on the request before it.
-    let outside = Read::Outside(unread("OPEN", "CONFLICTING", 30));
-    let clocked = |forge: &mut Forge, cross: Option<usize>| {
-        use std::rc::Rc;
-        let began = Instant::now();
-        let clock = Rc::new(Cell::new(began));
-        let bounds = Bounds {
-            clock: Some(clock.clone()),
-            ..Bounds::github_pass(began)
-        };
-        let requests = Rc::new(RefCell::new(Vec::new()));
-        let seen = requests.clone();
-        forge.on_request = Some(Box::new(move |request| {
-            let mut seen = seen.borrow_mut();
-            if cross == Some(seen.len()) {
-                clock.set(began + Duration::from_secs(601));
-            }
-            seen.push(request.to_owned());
-            Ok(())
-        }));
-        (bounds, requests)
-    };
-    let run_clocked = |forge: &Forge, config: &Config, bounds: &Bounds| {
-        let pass = (
-            State::default(),
-            Mode::Actions(&own()),
-            Limits::default(),
-            now,
-        );
-        block(run_within(forge, forge, config, pass, bounds)).unwrap()
-    };
-    // Only a pass that saves its cursor has the cutoff.
-    let stateful = json!({"state": "pass-state.json"});
-    let (mut forge, config) = setup(&stateful, &outside, true);
-    let (bounds, requests) = clocked(&mut forge, None);
-    let report = run_clocked(&forge, &config, &bounds);
-    assert!(forge.holds_publication().is_some(), "{:#?}", report.lines);
-    let read = (requests.borrow().iter())
-        .position(|r| r.contains(blockers::PULL_QUERY))
-        .unwrap_or_else(|| panic!("no blocker read: {:#?}", report.lines));
-    let (mut forge, config) = setup(&stateful, &outside, true);
-    let (bounds, _) = clocked(&mut forge, Some(read - 1));
-    let report = run_clocked(&forge, &config, &bounds);
-    assert_eq!(report.failures, 0, "{:#?}", report.lines);
-    assert!(
-        !(report.lines.iter()).any(|l| l.starts_with("time: ") || l.contains(SCHEDULE_TIME_CUT)),
-        "{:#?}",
-        report.lines
-    );
-    assert!(forge.holds_publication().is_some(), "{:#?}", report.lines);
 }
 
 /// A run list longer than the request budget is read until the budget is

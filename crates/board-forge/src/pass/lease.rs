@@ -65,34 +65,13 @@ pub struct Held {
 /// Invalid lease data must not silently guess which candidate is occupied.
 pub(super) fn busy(held: &[Held], busy: &mut BTreeMap<String, String>) -> Result<()> {
     for h in held {
-        busy.entry(item(h)?)
+        let item =
+            crate::github::parse_github_issue(&h.lease.item, None, crate::github::DEFAULT_HOST)
+                .context("lease has an invalid item")?;
+        busy.entry(key(&item))
             .or_insert_with(|| format!("leased by run {}", h.lease.run));
     }
     Ok(())
-}
-
-/// The items `held` take slots for. A slot taken is not a run seen: a lease
-/// may wait on its dispatch (run zero) or outlive its run until reaped, so
-/// Status neither moves its item to In Progress nor back to Todo.
-pub(super) fn items(held: &[Held]) -> Result<BTreeSet<String>> {
-    held.iter().map(item).collect()
-}
-
-fn item(held: &Held) -> Result<String> {
-    let item =
-        crate::github::parse_github_issue(&held.lease.item, None, crate::github::DEFAULT_HOST)
-            .context("lease has an invalid item")?;
-    Ok(key(&item))
-}
-
-/// The leases that have not ended, without reaping any.
-pub(super) fn live(client: &impl Rest, repo: &str, now: OffsetDateTime) -> Result<Vec<Held>> {
-    let found = read(client, repo, now)?;
-    Ok(found
-        .into_iter()
-        .filter(Found::live)
-        .filter_map(|f| f.held)
-        .collect())
 }
 
 /// A lease ref as read: its name under `refs/`, its commit, its slot where

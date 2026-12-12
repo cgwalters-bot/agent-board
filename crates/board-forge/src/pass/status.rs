@@ -29,7 +29,7 @@ pub const PASS_STATUS_RULES: StatusRules<'static> = StatusRules {
 /// it since. Not through the issue's `projectItems`, which lists nothing to
 /// the bot for a repository of another owner, though the item is on the
 /// board.
-pub(super) const ITEM_QUERY: &str = r#"query($item: ID!) {
+const ITEM_QUERY: &str = r#"query($item: ID!) {
   node(id: $item) { ... on ProjectV2Item {
     id
     project { id number owner { ... on Organization { login } ... on User { login } } }
@@ -201,11 +201,8 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
         // What scheduling read is reused, and what it failed to read, which
         // it reported, is not read again; what it did not reach is read here.
         let runs = "the runs in flight could not be listed";
-        // A listing proves absence only beside the leases, whose items stay
-        // unknown ([`lease::items`]): where scheduling did not read them,
-        // they are read once a move back to Todo needs them.
-        let (busy, leases_unread) = match self.busy.take() {
-            Some(busy) => (busy, false),
+        let busy = match self.busy.take() {
+            Some(busy) => busy,
             None => {
                 let listed = self.runs(&config.target(git_ref));
                 if listed
@@ -214,16 +211,12 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
                 {
                     return Ok(());
                 }
-                let busy = self.unread(listed.map(|(_, busy)| busy), runs);
-                let unread = busy.is_some() && config.leases;
-                (busy, unread)
+                self.unread(listed.map(|(_, busy)| busy), runs)
             }
         };
-        let runs_read = busy.is_some();
         if busy.is_none() {
             self.line(format!("status: {runs}, so none goes back to Todo"));
         }
-        let started = self.status_starts.take();
         let pulls = "the open issues' pull requests could not be read";
         let open = match self.board.take() {
             Some(mut read) => {
@@ -257,41 +250,22 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
         };
         let assigned = config.assign_holds.then_some(config.operator.as_str());
         let mut changes: Vec<(&Item, Change)> = Vec::new();
-        // The moves back to Todo that wait on the leases.
-        let mut absent: Vec<(&Item, Change)> = Vec::new();
         let mut kept = 0;
         for item in &snapshot.items {
             let mut facts = item_facts(item, busy.as_ref(), open.as_ref(), &ours);
-            let at = key(&item.identity);
-            facts.runs_read = runs_read && !self.status_uncertain.contains(&at);
-            if started.contains(&at) {
-                facts.run = Some("started in this pass".into());
-            }
             facts.assigned = waits_by_assignment(item, assigned);
             kept += usize::from(!facts.complete);
-            let Some(change) = derive(&facts) else {
-                continue;
-            };
-            // Absence only adds a move back to Todo ([`derive_status`]).
-            let unknown = ItemFacts {
-                runs_read: false,
-                ..facts
-            };
-            if leases_unread && derive(&unknown).is_none() {
-                absent.push((item, change));
-            } else {
+            if let Some(change) = derive(&facts) {
                 changes.push((item, change));
             }
         }
-        let order = |(item, _): &(&Item, Change)| {
+        changes.sort_by_key(|(item, _)| {
             let at = &item.identity;
             (at.repository.to_ascii_lowercase(), at.number)
-        };
-        changes.sort_by_key(order);
-        absent.sort_by_key(order);
+        });
         let mut summary = format!(
             "status: {} change(s) of {} item(s) read",
-            changes.len() + absent.len(),
+            changes.len(),
             snapshot.items.len()
         );
         if kept > 0 {
@@ -299,71 +273,34 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
         }
         self.line(summary);
         let bound = self.caps.status_changes();
-        let total = changes.len() + absent.len();
-        if total > bound {
+        if changes.len() > bound {
             self.report.failure(format!(
-                "status: refused, {total} changes are more than --max-status-changes {bound}; nothing is written. Check them, then pass a higher cap once"
+                "status: refused, {} changes are more than --max-status-changes {bound}; nothing is written. Check them, then pass a higher cap once",
+                changes.len()
             ));
-            let mut refused: Vec<_> = changes.iter().chain(&absent).collect();
-            refused.sort_by_key(|change| order(change));
-            for (item, change) in refused {
+            for (item, change) in &changes {
                 self.line(format!("refused: {}", line(&item.identity, change)));
             }
             return Ok(());
         }
-        // The changes that do not wait on the leases go first, so that
-        // reading them cannot spend what those writes need.
-        let fields = &snapshot.fields;
-        if !self.write_changes((&github, board, fields), &changes, absent.len())
-            || absent.is_empty()
-        {
-            return Ok(());
-        }
-        let read = match &self.report.leases {
-            Some(held) => Ok(held.clone()),
-            None => lease::live(&self.client, &config.dispatch_repo, self.now),
-        };
-        // Unread leases, for the budget too, only stop moves back to Todo;
-        // they fail no pass. Status reaps none.
-        match read.and_then(|held| lease::items(&held)) {
-            Ok(occupied) => absent.retain(|(item, _)| !occupied.contains(&key(&item.identity))),
-            Err(error) => {
-                self.line(format!(
-                    "status: the leases could not be listed ({error:#}), so none goes back to Todo"
-                ));
-                return Ok(());
-            }
-        }
-        self.write_changes((&github, board, fields), &absent, 0);
-        Ok(())
-    }
-
-    /// Writes `changes` in order, or stops where the rest, and `later`
-    /// more, wait for the next pass: whether it reached the end.
-    fn write_changes(
-        &mut self,
-        (github, board, fields): (&GitHub<Budget<'a, C>>, &Board, &[Value]),
-        changes: &[(&Item, Change)],
-        later: usize,
-    ) -> bool {
         for (n, (item, change)) in changes.iter().enumerate() {
-            let waiting = changes.len() - n + later;
             let said = line(&item.identity, change);
             // An applying change needs a read and a write: past the budget or
             // the time bound the rest wait for the next pass, a line for all.
             let bounds = self.client.bounds;
             if self.apply
-                && (bounds.left.get() < WRITE_RESERVE + 2 || bounds.now() > bounds.admit_by)
+                && (bounds.left.get() < WRITE_RESERVE + 2 || Instant::now() > bounds.admit_by)
             {
                 self.line(format!(
-                    "status: the pass's request budget or time is spent; {waiting} change(s) wait for the next pass"
+                    "status: the pass's request budget or time is spent; {} change(s) wait for the next pass",
+                    changes.len() - n
                 ));
-                return false;
+                break;
             }
             // Resolved against the board's options before anything is sent,
             // in a preview too.
             let edit = format!("Status={}", name(Some(&change.to)));
-            let write = field_writes(fields, &[edit])
+            let write = field_writes(&snapshot.fields, &[edit])
                 .and_then(|writes| writes.into_iter().next().context("no Status write"));
             let write = match write {
                 Ok(write) => write,
@@ -381,7 +318,7 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
                 self.line(said);
                 continue;
             }
-            match self.write(github, board, item, change, &write) {
+            match self.write(&github, board, item, change, &write) {
                 Ok(Wrote::Done) => self.line(said),
                 Ok(Wrote::Changed(now)) => self.line(format!(
                     "status {}: changed to {now} since the board was read; left for the next pass",
@@ -390,15 +327,16 @@ impl<'a, C: Rest + Transport + crate::github::GraphQl> Scheduler<'a, C> {
                 Err(error) => {
                     if let Some(reason) = self.deferral(&error) {
                         self.line(format!(
-                            "status deferred: {reason}; {waiting} change(s) wait for the next pass"
+                            "status deferred: {reason}; {} change(s) wait for the next pass",
+                            changes.len() - n
                         ));
-                        return false;
+                        break;
                     }
                     self.report.error(&said, &error);
                 }
             }
         }
-        true
+        Ok(())
     }
 
     /// Why `error` defers Status's remaining work to the next pass rather
@@ -634,8 +572,20 @@ mod tests {
 
     /// The Status stage's lines of a pass.
     fn stage(report: &Report) -> Vec<&str> {
-        let lines = report.lines.iter().map(String::as_str);
-        lines.skip_while(|l| !l.starts_with("status")).collect()
+        report
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| {
+                [
+                    "status",
+                    "refused: status ",
+                    "held by --max-writes: status ",
+                ]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+            })
+            .collect()
     }
 
     /// A preview of the recorded board derives every rule's change and
@@ -1592,59 +1542,7 @@ mod tests {
                     report.lines
                 );
             } else if case == "merge" {
-                let merged = |report: &Report| {
-                    let done = format!("status {REPO}#31: Todo -> Done (merged)");
-                    assert!(
-                        report.lines.iter().any(|l| l.starts_with(&done)),
-                        "{:?}",
-                        report.lines
-                    );
-                };
-                merged(&report);
-                // Past the scheduling cutoff at the fork's metadata, the
-                // board read keeps its handoff reads: the cutoff waits for
-                // the walk to consider a candidate, and only cuts the walk.
-                use std::rc::Rc;
-                config.state = Some("pass-state.json".into());
-                let mut forge = crate::pass::tests::Forge::new(None, false);
-                forge.replay = Replay {
-                    now: replay.now,
-                    requests: replay.requests.clone(),
-                };
-                let began = Instant::now();
-                let clock = Rc::new(Cell::new(began));
-                let bounds = Rc::new(Bounds {
-                    clock: Some(clock.clone()),
-                    ..Bounds::github_pass(began)
-                });
-                let observed = bounds.clone();
-                let metadata = format!("{API_ROOT}repos/{REPO}");
-                forge.on_get = Some(Box::new(move |url, _| {
-                    if observed.stage.get() == Stage::Schedule && url == metadata {
-                        clock.set(began + Duration::from_secs(601));
-                    }
-                }));
-                let pass = (
-                    State::default(),
-                    Mode::Preview,
-                    Limits::default(),
-                    replay.now,
-                );
-                let report = block(run_within(&forge, &forge, &config, pass, &bounds)).unwrap();
-                assert!(
-                    !report.lines.iter().any(|l| l.starts_with("time: ")),
-                    "{:?}",
-                    report.lines
-                );
-                assert!(
-                    !report
-                        .lines
-                        .iter()
-                        .any(|l| l == "promotion handoff deferred: budget"),
-                    "{:?}",
-                    report.lines
-                );
-                merged(&report);
+                assert!(report.lines.iter().any(|l| l.starts_with(&format!("status {REPO}#31: Todo -> Done (merged)"))), "{:?}", report.lines);
             } else {
                 assert!(
                     report.holds.iter().any(|h| h.hold.kind == HoldKind::PrOpen

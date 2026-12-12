@@ -333,8 +333,8 @@ was held, `epics.heldPlanHours` may then plan an epic with what the stop kept
 ([what is built](built.md#what-is-built)). Revisits, daily sessions, the weekly sweep and blocker reads
 that meet the reserve wait too, saying so (`sweep: budget: …`); none holds,
 labels or fails an item for it, nor fails the pass.
-Stage 5 and the hold snapshot, which come after every start, spend what is left. There is
-no second fill-page budget.
+Stage 5 and the hold snapshot come after primary starts and before optional
+follow-up. There is no second fill-page budget.
 
 Stage 4 comes after the pull requests and the epics, so each of those stages
 reads only its share (agent-board#748): by default, stage 2's reads leave 58% of the

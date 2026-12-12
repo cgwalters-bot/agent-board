@@ -174,10 +174,11 @@ The first pass includes `usage: no usage.url; pacing reads the published snapsho
 exercised), `start triage … pool=claude` (would start, no model is invoked), and
 `held by --max-dispatch: start …` (the cap deferred it). Other `hold …` lines
 explain dependencies or operator work; they are not command failures. The last
-two lines are:
+three lines are:
 
 ```text
 status: 0 change(s) of 0 item(s) read
+promote: off
 summary: dispatched 1/1, writes 3/3, held 5, requests 57 (epics 17, schedule 37, status 3), endpoints {…}, causes {…}, points ~43, starts {}, comments created 0, edited 0, not ready {…}, planned starts {"triage":1}
 ```
 

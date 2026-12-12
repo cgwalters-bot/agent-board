@@ -579,7 +579,7 @@ fn setup_credential_free_rehearsal() {
             assert_eq!(text.lines().filter(|l| l.starts_with("start ")).count(), 1);
             assert!(text.contains("held by --max-dispatch: start "), "{text}");
             let (trace, operations) = text.trim_end().rsplit_once(", stage operations ").unwrap();
-            assert!(trace.ends_with(&format!("status: 0 change(s) of 0 item(s) read\nsummary: dispatched 1/1, writes 3/3, held 5, {REPLAY_SPENT}, starts {{}}, comments created 0, edited 0, {REPLAY_NOT_READY}, planned starts {{\"triage\":1}}")), "{text}");
+            assert!(trace.ends_with(&format!("status: 0 change(s) of 0 item(s) read\npromote: off\nsummary: dispatched 1/1, writes 3/3, held 5, {REPLAY_SPENT}, starts {{}}, comments created 0, edited 0, {REPLAY_NOT_READY}, planned starts {{\"triage\":1}}")), "{text}");
             let operations: Value = serde_json::from_str(operations).unwrap();
             assert_eq!(
                 operations["epics/PlanComments"],

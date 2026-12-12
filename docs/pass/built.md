@@ -8,8 +8,8 @@ infrastructure failures, and stage 2 still writes poll's claim
 and marker comments in every followed repository, external ones included,
 unless `pr.ownSpaceOnly` keeps every write out of them but those on the bot's
 own pull requests ([the poll](../poll.md)).
-Stage 4b reports approved promotion candidates and their first held gate using
-the standalone [`agent-board promote`](../cli.md#agent-board-promote) evaluator.
+After Status and holds, the pass reports approved promotion candidates and their
+first held gate using the standalone [`agent-board promote`](../cli.md#agent-board-promote) evaluator.
 It never publishes, even in an applying pass. Shared `promote` settings with
 `midstream` discovery or legacy `promote.forks` hints enable these reads.
 Publication requires both `origin=fork` and `bot-midstream` metadata and the
