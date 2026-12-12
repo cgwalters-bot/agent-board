@@ -1415,6 +1415,26 @@ fix round, released review slot or reservation, or merge. The review stays
 required, failing branch CI still takes its own step, and each pass decides
 again, so a run that starts or a review that counts ends the stop.
 
+`staleRunHours` (pass: `pr.staleRunHours`, 31 to 168, default 48) counts an
+active run past the cutoff as ended, by age alone and with no cancel
+attempt. A run GitHub never starts can report `queued` for days and refuse
+cancellation. The poll and scheduler check `created_at` and, when available,
+`run_started_at`, so a fresh attempt on an old run still holds its slot. No
+jobs read is needed. Past the cutoff a run can no longer write: a job's
+`GITHUB_TOKEN` expires after at most 24 hours and the harness's App tokens
+after one.
+
+A stale run no longer holds a fix wait, a review wait, an in-flight or WIP
+hold, lease admission, an overlap check, a research hold or an epic's
+planning request. A stale fix round is charged as a failed round that
+pushed nothing, so the poll starts another ordinary fix only within
+`fixRounds` (a rebase round within `rebaseRounds`); nothing is given back. Rounds on the
+operator's answer or comments go back to the operator, not to
+`agentRecovery` triage. A stale review run is not a verdict: the head still
+needs review, and the wait goes to a person. `reapOverdueRuns` is unchanged.
+If enabled, the seven-hour `expireQueuedFixes` and `expireQueuedReviews`
+reports apply before the cutoff.
+
 `waitPriorFix` (pass: `pr.waitPriorFix`, off by default, agent-board#1169)
 keeps the ordinary walk from starting a fix, continuation or rebase round on a
 new head while the fix recorded for the previous head may still be running. A

@@ -505,6 +505,26 @@ fn unleased_caller_work_leaves_only_shared_remaining_capacity() {
     assert!(take(&forge, &config, 14, false).0.unwrap().is_err());
 }
 
+/// An unleased caller run past `staleRunHours` stops holding admission by
+/// age alone, even with a job GitHub still reports unfinished.
+#[test]
+fn a_stale_caller_run_releases_its_admission_slot() {
+    let config = config(json!({"leases": true, "wip": 1}));
+    for (hours, admitted) in [(47, false), (49, true)] {
+        let mut forge = forge(BOT, &[]);
+        let (id, mut run) = run(10, "in_progress", hours * 3600);
+        run["created_at"] = run["run_started_at"].clone();
+        forge.runs.insert(id, run);
+        forge.caller.push(id);
+        forge.jobs.insert(
+            id,
+            json!({"total_count": 1, "jobs": [{"status": "in_progress"}]}),
+        );
+        let taken = take(&forge, &config, 11, false).0.unwrap();
+        assert_eq!(taken.is_ok(), admitted, "{hours}h: {taken:?}");
+    }
+}
+
 #[test]
 fn concurrent_retries_never_take_a_second_slot() {
     let config = Rc::new(config(json!({"wip": 2})));

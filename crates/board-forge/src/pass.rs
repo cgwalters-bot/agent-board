@@ -6077,8 +6077,9 @@ fn bot_comments(
 
 /// Whether `run` on `repo`, which GitHub says is `in_progress`, has ended
 /// all the same at `now`: past [`STUCK_CHECK_SECONDS`] with every job
-/// completed, the last over [`JOBS_SETTLED_SECONDS`] ago. Age alone is no
-/// evidence, as a run may legitimately take days. Younger runs cost no
+/// completed, the last over [`JOBS_SETTLED_SECONDS`] ago. Short of
+/// `staleRunHours` ([`poll::stale_run`]), age alone is no evidence, as a
+/// run may legitimately take days. Younger runs cost no
 /// request; jobs that cannot be read, or not on one page, leave the run in
 /// flight.
 fn jobs_ended(client: &impl Rest, repo: &str, run: &Value, now: OffsetDateTime) -> bool {
@@ -8463,14 +8464,22 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         Ok((ids, busy, pools))
     }
 
-    /// [`jobs_ended`], each run's jobs read once a pass.
+    fn stale_run(&self, run: &Value) -> bool {
+        poll::stale_run(self.config.pr.poll.stale_run_hours, self.now, run)
+    }
+
+    /// Stale runs or [`jobs_ended`], each run's jobs read once a pass.
     fn ended(&self, repo: &str, run: &Value) -> bool {
-        let Some(id) = run["id"]
-            .as_u64()
-            .filter(|_| run["status"] == "in_progress")
-        else {
+        let Some(id) = run["id"].as_u64() else {
             return false;
         };
+        if self.stale_run(run) {
+            self.ended.borrow_mut().insert(id, true);
+            return true;
+        }
+        if run["status"] != "in_progress" {
+            return false;
+        }
         if let Some(&ended) = self.ended.borrow().get(&id) {
             return ended;
         }

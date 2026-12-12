@@ -411,6 +411,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && !marker.answering
             && marker.comments.is_empty()
             && older_than(self.now, marker.at.as_deref(), FIX_RUN_TIMEOUT_SECONDS);
+        let stale_fix_run = fix_run
+            .as_ref()
+            .is_some_and(|run| self.stale_run(run) && run["id"].as_u64() == marker.run);
         // Kept to the fields the check reads: the cache is kept between passes.
         // Not read for a labelled pull request, as the fix run is not.
         let review_run = match priority_review_run {
@@ -583,6 +586,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                         decision = draft_handoff(
                             "draft round on the previous head has no readable run; verify it before marking ready",
                         );
+                    }
+                    Some(run) if self.stale_run(&run) => {
+                        decision = draft_handoff(UNSUCCESSFUL_DRAFT_ROUND);
                     }
                     Some(run) if run["status"] != "completed" => {
                         decision = step("wait", "draft round pending on the previous head")
@@ -846,10 +852,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let fix_exhausted = decision.fix_exhausted;
         // A reported stop is a hold, as a missing-data one: triage would
         // spend another run on what the run already said it could not fix.
+        // A stale operator-directed round is also theirs to take over.
         if self.config.policy.agent_recovery
             && !missing_data
             && reported.is_none()
             && !queue_stop
+            && !(stale_fix_run
+                && decision.action == "needs-human"
+                && (marker.answering || !marker.comments.is_empty()))
             && is_harness(&pull, self.config)
             && !labelled(&pull)
             && !is_held(&pull)
@@ -892,6 +902,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && !older_than(self.now, marker.at.as_deref(), FIX_RUN_TIMEOUT_SECONDS))
             || retain_live_receipt;
         if retain_live_receipt
+            && !stale_fix_run
             && let Some(run) = fix_run.as_ref().filter(|r| r["status"] != "completed")
         {
             // A stack stop, for example, can replace the decision to wait
@@ -945,7 +956,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && earliest_claim(&comments, &self.config.bot, &claim_from(&marker)).is_none()
             && !fix_run
                 .as_ref()
-                .is_some_and(|run| run["status"] != "completed")
+                .is_some_and(|run| run["status"] != "completed" && !stale_fix_run)
             && matches!(self.prior_fix_running(&marker, head), Ok(None))
             // A round marked on this head before its run was named may
             // still be dispatching; wait out the same timeout as above.
@@ -1577,7 +1588,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 // the repair uses rather than guessing from its report string.
                 && earliest_claim(&comments, &self.config.bot, &claim_from(&marker)).is_none()
                 && !recovery::pending(&marker)
-                && fix_run.as_ref().is_none_or(|r| r["status"] == "completed")
+                && fix_run.as_ref().is_none_or(|r| r["status"] == "completed" || stale_fix_run)
                 && review_run
                     .as_ref()
                     .is_none_or(|r| r["status"] == "completed");
@@ -1732,10 +1743,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             );
         let wait = operator_wait(self.config, &pull, &decision)
             .or_else(|| {
-                // So too a review run never started ([`Pass::queued_review`]).
-                let queued_review = decision.action == "wait"
-                    && decision.reason.ends_with(REVIEW_QUEUED_WITHOUT_JOBS);
-                (expired_queue_wait || queued_review).then_some("needs-human")
+                // So too a review run the poll stopped waiting for.
+                let stopped_review = decision.action == "wait"
+                    && (decision.reason.ends_with(REVIEW_QUEUED_WITHOUT_JOBS)
+                        || decision.reason.ends_with(REVIEW_RUN_STALE));
+                (expired_queue_wait || stopped_review).then_some("needs-human")
             })
             .or_else(|| approval_only.then_some("approve"))
             .map(|kind| Wait {

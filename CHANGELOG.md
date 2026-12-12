@@ -11,6 +11,10 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- The poll and scheduler stop waiting for runs past `pr.staleRunHours`
+  (default 48). Stale runs release scheduler slots, and stale fix rounds
+  still count toward the fix limit (agent-board#1416).
+
 - With `pr.rebaseBehind: N`, a clean bot pull request waiting on the operator
   (a midstream draft to promote, or an approve or withheld wait in our own
   space) more than N commits behind its base is rebased onto it first where

@@ -269,7 +269,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                 let url = format!("{API_ROOT}repos/{}/actions/runs/{id}", target.caller);
                 let run = self.kept().get(&url, None)?;
                 ensure!(run.status == 200, "research run: HTTP {}", run.status);
-                if ACTIVE_RUNS.contains(&text(&run.body, "/status")) {
+                if ACTIVE_RUNS.contains(&text(&run.body, "/status")) && !self.stale_run(&run.body) {
                     return Ok(Some((
                         "research",
                         Hold::new(

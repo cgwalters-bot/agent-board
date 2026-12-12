@@ -491,6 +491,15 @@ fn decide_table() {
             None,
         ),
         (
+            "unstall: a rebase round past staleRunHours gets a fresh rebase run",
+            "pull-470",
+            json!({"mergeable": CONFLICTING, "unstall": true, "policy": rebase.clone()}),
+            json!({"rounds": 0, "rebased": 1, "rebasing": true, "sha": HEAD, "run": 7}),
+            json!({"id": 7, "status": "queued", "conclusion": null, "created_at": "2026-10-09T00:00:00Z"}),
+            "rebase",
+            Some(2),
+        ),
+        (
             "a failed rebase round is not counted as a fix round",
             "pull-470",
             json!({"mergeable": CONFLICTING, "contexts": ci_failed.clone(), "policy": rebase.clone()}),
@@ -3546,6 +3555,8 @@ struct Fake {
     failing: Vec<String>,
     /// A REST read whose transport retries are exhausted.
     exhausted_read: Option<String>,
+    /// REST reads that fail with a typed error, such as a rate limit.
+    read_errors: BTreeMap<String, fn() -> anyhow::Error>,
     downloads: BTreeMap<String, Vec<u8>>,
     pulls: BTreeMap<u64, Value>,
     pull_read_error: Option<(u64, bool)>,
@@ -3662,6 +3673,9 @@ impl Rest for Fake {
         }
         if self.exhausted_read.as_deref() == Some(url) {
             return Err(ReadTransportExhausted.into());
+        }
+        if let Some(error) = self.read_errors.get(url) {
+            return Err(error());
         }
         let (etag, modified, next, body) = self
             .rest

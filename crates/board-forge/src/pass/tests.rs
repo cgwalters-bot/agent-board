@@ -5944,10 +5944,15 @@ fn overdue_cleanup_is_opt_in_capped_rechecked_and_does_not_invent_capacity() {
         ("wrong-workflow", true, true, 10, false, false, 0),
         ("missing-clock", true, true, 10, false, false, 0),
         ("failed", true, true, 10, false, true, 1),
+        ("stale", true, true, 10, false, false, 3),
     ] {
         let mut forge = Forge::new(None, false);
         forge.replay = without_epics(replay());
-        let old = "2026-10-01T00:00:00Z";
+        let old = if name == "stale" {
+            "2026-10-20T00:00:00Z"
+        } else {
+            "2026-10-22T20:00:00Z"
+        };
         let active: Vec<_> = (1..=4)
             .map(|id| {
                 json!({"id": id, "workflow_id": 9,
@@ -5997,7 +6002,8 @@ fn overdue_cleanup_is_opt_in_capped_rechecked_and_does_not_invent_capacity() {
             report
                 .lines
                 .iter()
-                .any(|l| l == "hold wip: 6 of 4 runs active"),
+                .any(|l| l == "hold wip: 6 of 4 runs active")
+                == (name != "stale"),
             "{name}: {:?}",
             report.lines
         );
@@ -6294,6 +6300,24 @@ fn replay_scenarios() {
                 "wip: no slot left; 270 more candidate(s) wait",
             ],
             5,
+            0,
+        ),
+        (
+            "a stale queued run releases its issue and its slot",
+            Box::new(|r, _| {
+                in_flight(
+                    r,
+                    vec![
+                        json!({"id": 7, "status": "queued", "created_at": "2026-10-20T19:12:00Z", "display_title": "triage cgwalters-forge/tracker#446 (claude)", "html_url": "https://github.com/cgwalters-forge/tracker/actions/runs/7"}),
+                    ],
+                )
+            }),
+            vec![
+                "start triage cgwalters-forge/tracker#446 pool=claude",
+                "start triage cgwalters-forge/tracker#459 pool=claude",
+                "wip: no slot left; 270 more candidate(s) wait",
+            ],
+            6,
             0,
         ),
         (
@@ -25098,6 +25122,14 @@ fn config_table() {
         (
             json!({"pr": {"fixRounds": 6}}),
             "pr fixRounds is not 1 to 5",
+        ),
+        (
+            json!({"pr": {"staleRunHours": 30}}),
+            "pr staleRunHours is not 31 to 168",
+        ),
+        (
+            json!({"pr": {"staleRunHours": 169}}),
+            "pr staleRunHours is not 31 to 168",
         ),
         (
             json!({"pr": {"fixRounds": "3"}}),

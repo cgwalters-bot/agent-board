@@ -3029,24 +3029,25 @@ fn a_fix_without_a_recorded_run_is_not_dispatched_again_after_timeout() {
 }
 
 #[test]
-fn expired_queued_fix_keeps_its_round_and_dispatch_receipt() {
+fn queued_fix_reports_before_cutoff_and_hands_off_at_the_limit() {
+    const RATE_LIMITED: &str = "secondary rate limit";
     let at = now().format(&Rfc3339).unwrap();
-    let receipt = marker_body(
-        &json!({"rounds": 1, "sha": HEAD, "run": 1234, "at": at}),
-        "Fix round 1.",
-    );
     let mut cfg = config();
     let mut state = State::default();
     let run_path = format!("repos/{}/actions/runs/1234", cfg.dispatch_repo);
     let jobs_path = format!("{run_path}/jobs?filter=all&per_page=1");
     let cutoff = now() + time::Duration::seconds(FIX_RUN_TIMEOUT_SECONDS);
+    let stale = (time::Duration::hours(STALE_RUN_HOURS as i64)
+        - time::Duration::seconds(FIX_RUN_TIMEOUT_SECONDS))
+    .whole_seconds();
     let empty = json!({"total_count": 0, "jobs": []});
     let running = "wait: fix round 1 is running";
     let expired = "wait: fix round 1 remains charged (1 of 2 fix rounds used)";
     let blocked = "wait: a recorded fix run is still in flight";
+    let handed_off = "needs-human: fix round 1 is blocked: its run";
     for (case, after, status, head, jobs, jobs_reads, expected) in [
         (
-            "off by default",
+            "early report off by default",
             1,
             "queued",
             HEAD,
@@ -3163,11 +3164,100 @@ fn expired_queued_fix_keeps_its_round_and_dispatch_receipt() {
             0,
             QUEUED,
         ),
-        ("broken stack", 12, "queued", HEAD, Some(empty), 1, expired),
+        (
+            "broken stack",
+            12,
+            "queued",
+            HEAD,
+            Some(empty.clone()),
+            1,
+            expired,
+        ),
+        (
+            "at stale cutoff",
+            stale,
+            "queued",
+            HEAD,
+            Some(empty.clone()),
+            0,
+            running,
+        ),
+        (
+            "queued round past stale cutoff without a jobs response",
+            stale + 1,
+            "queued",
+            HEAD,
+            None,
+            0,
+            handed_off,
+        ),
+        (
+            "answer round past stale cutoff",
+            stale + 2,
+            "queued",
+            HEAD,
+            None,
+            0,
+            handed_off,
+        ),
+        (
+            "comment round past stale cutoff",
+            stale + 2,
+            "queued",
+            HEAD,
+            None,
+            0,
+            handed_off,
+        ),
+        (
+            "executed round past stale cutoff",
+            stale + 3,
+            "in_progress",
+            HEAD,
+            None,
+            0,
+            handed_off,
+        ),
+        (
+            "fresh attempt on old run",
+            stale + 4,
+            "queued",
+            HEAD,
+            Some(empty),
+            0,
+            running,
+        ),
+        (
+            "rate-limited jobs",
+            3,
+            "queued",
+            HEAD,
+            None,
+            1,
+            RATE_LIMITED,
+        ),
+        (
+            "unauthenticated jobs",
+            3,
+            "queued",
+            HEAD,
+            None,
+            1,
+            "authentication required",
+        ),
     ] {
         let mut fake = github();
         let dispatcher = Fake::default();
-        cfg.policy = if case == "off by default" {
+        cfg.policy = if matches!(
+            case,
+            "answer round past stale cutoff" | "comment round past stale cutoff"
+        ) {
+            PollPolicy::from_json(&json!({"agentRecovery": true})).unwrap()
+        } else if expected == handed_off {
+            PollPolicy::from_json(&json!({"fixRounds": 1})).unwrap()
+        } else if after >= stale {
+            PollPolicy::default()
+        } else if case == "early report off by default" {
             PollPolicy::from_json(&json!({"fixRounds": 2})).unwrap()
         } else if case == "late push at round limit" {
             PollPolicy::from_json(&json!({"expireQueuedFixes": true, "fixRounds": 1})).unwrap()
@@ -3196,6 +3286,14 @@ fn expired_queued_fix_keeps_its_round_and_dispatch_receipt() {
             }
         }
         fake.pulls.insert(470, pull("pull-470", fields));
+        let receipt = marker_body(
+            &json!({"rounds": 1, "sha": HEAD, "run": 1234, "at": at,
+                "answering": case == "answer round past stale cutoff",
+                "comments": if case == "comment round past stale cutoff" {
+                    vec!["issuecomment-100"]
+                } else { Vec::new() }}),
+            "Fix round 1.",
+        );
         fake.page(
             &format!("repos/{REPO}/issues/470/comments?per_page=100"),
             None,
@@ -3208,17 +3306,29 @@ fn expired_queued_fix_keeps_its_round_and_dispatch_receipt() {
             None,
             json!({
                 "id": 1234, "status": status, "created_at": at, "conclusion": null,
+                "run_started_at": (case == "fresh attempt on old run")
+                    .then(|| (cutoff + time::Duration::seconds(after)).format(&Rfc3339).unwrap()),
             }),
         );
         if status.is_empty() {
             fake.failing.push(format!("{API_ROOT}{run_path}"));
         }
-        if let Some(jobs) = jobs {
-            fake.page(&jobs_path, Some("jobs"), None, jobs);
-        } else {
-            fake.failing.push(format!("{API_ROOT}{jobs_path}"));
+        // A probe that fails for want of budget or a credential is the
+        // pass's error, not a reason to keep waiting.
+        let probe_error: Option<fn() -> anyhow::Error> = match case {
+            "rate-limited jobs" => Some(|| crate::github::RateLimited(RATE_LIMITED.into()).into()),
+            "unauthenticated jobs" => Some(|| crate::github::AuthenticationRequired.into()),
+            _ => None,
+        };
+        match (jobs, probe_error) {
+            (Some(jobs), _) => fake.page(&jobs_path, Some("jobs"), None, jobs),
+            (None, Some(error)) => {
+                fake.read_errors
+                    .insert(format!("{API_ROOT}{jobs_path}"), error);
+            }
+            (None, None) => fake.failing.push(format!("{API_ROOT}{jobs_path}")),
         }
-        let outcome = run(
+        let result = run(
             &fake,
             &fake,
             &cfg,
@@ -3227,23 +3337,44 @@ fn expired_queued_fix_keeps_its_round_and_dispatch_receipt() {
             &[REPO.into()],
             applying(&dispatcher),
             cutoff + time::Duration::seconds(after),
-        )
-        .unwrap();
+        );
+        let outcome = result.unwrap();
+        if probe_error.is_some() {
+            assert_eq!(outcome.errors, 1, "{case}: {:?}", outcome.lines);
+            assert!(
+                outcome
+                    .lines
+                    .iter()
+                    .any(|line| line.contains(&format!("#470 error: {expected}"))),
+                "{case}: {:?}",
+                outcome.lines
+            );
+            assert!(outcome.waits.is_empty(), "{case}");
+            assert!(fake.writes.borrow().is_empty(), "{case}");
+            state = outcome.state;
+            continue;
+        }
         assert!(
             outcome.lines.iter().any(|line| line.contains(expected)),
             "{case}: {:?}",
             outcome.lines
         );
         assert_eq!(outcome.errors, usize::from(status.is_empty()), "{case}");
-        assert_eq!(outcome.in_flight, usize::from(!status.is_empty()), "{case}");
         assert_eq!(
-            outcome.state.interval_seconds, MIN_INTERVAL_SECONDS,
+            outcome.in_flight,
+            usize::from(!status.is_empty() && expected != handed_off),
             "{case}"
         );
+        if expected != handed_off {
+            assert_eq!(
+                outcome.state.interval_seconds, MIN_INTERVAL_SECONDS,
+                "{case}"
+            );
+        }
         assert!(outcome.stalled_heads.is_empty(), "{case}");
         assert_eq!(
             outcome.waits.iter().any(|wait| wait.kind == "needs-human"),
-            expected == expired,
+            expected == expired || expected == handed_off,
             "{case}"
         );
         assert_eq!(
@@ -3256,10 +3387,293 @@ fn expired_queued_fix_keeps_its_round_and_dispatch_receipt() {
             "{case}"
         );
         assert_eq!(outcome.dispatched, 0, "{case}");
-        assert!(fake.writes.borrow().is_empty(), "{case}");
+        let writes = fake.writes.borrow();
+        if expected != handed_off {
+            assert!(writes.is_empty(), "{case}");
+        }
         assert!(dispatcher.writes.borrow().is_empty(), "{case}");
         state = outcome.state;
+
+        if case == "first expiry" {
+            // Through the poll's entry point, each budget alone: the
+            // client's share with no poll ceiling, then the poll's requests
+            // with share to spare. Near either limit the pull request waits
+            // for the next pass or gets the probed decision, never a wait
+            // that skipped the probe or an error.
+            let walk = |share: usize, requests: Option<usize>| {
+                let meter = Metered {
+                    fake: &fake,
+                    left: Cell::new(share),
+                    trace: RefCell::default(),
+                };
+                let outcome = run_capped_after_direction(
+                    &meter,
+                    &meter,
+                    &cfg,
+                    State::default(),
+                    (&[], &[REPO.to_owned()]),
+                    None,
+                    None,
+                    cutoff + time::Duration::seconds(after),
+                    requests.map(|used| (Outcome::default(), POLL_REQUEST_LIMIT - used)),
+                    requests.is_none(),
+                )
+                .unwrap();
+                (outcome, meter.trace.into_inner())
+            };
+            let (_, reads) = walk(usize::MAX, None);
+            let before_probe = reads
+                .iter()
+                .position(|path| path.ends_with(&jobs_path))
+                .unwrap();
+            let rest_before_probe = reads[..before_probe]
+                .iter()
+                .filter(|read| read.starts_with(API_ROOT))
+                .count();
+            for limit in ["share", "requests"] {
+                let mut seen = (false, false);
+                for spare in 0..=PULL_SHARE_MARGIN {
+                    let (outcome, reads) = if limit == "share" {
+                        walk(before_probe + spare, None)
+                    } else {
+                        walk(usize::MAX, Some(rest_before_probe + spare))
+                    };
+                    assert_eq!(outcome.errors, 0, "{limit} {spare}: {:?}", outcome.lines);
+                    let probes = reads.iter().filter(|p| p.ends_with(&jobs_path)).count();
+                    let decided = outcome
+                        .lines
+                        .iter()
+                        .any(|line| line.contains("#470") && line.contains(expired));
+                    let deferred = outcome
+                        .lines
+                        .iter()
+                        .any(|line| line.contains("request share is spent"));
+                    assert!(
+                        (decided && probes == 1) != (deferred && probes == 0),
+                        "{limit} {spare}: {:?}",
+                        outcome.lines
+                    );
+                    seen = (seen.0 || decided, seen.1 || deferred);
+                }
+                assert_eq!(seen, (true, true), "{limit}");
+            }
+        }
     }
+}
+
+/// A replay of agent-board#1384's fix round 1: tracker run 47899536152 was
+/// dispatched on 2026-12-07 and still reported `queued` five days later,
+/// refusing cancellation. Age alone ends it, without a jobs read or a cancel
+/// request: the next ordinary round replaces it within `fixRounds`, and at
+/// the limit the pull request goes to a person.
+#[test]
+fn a_fix_run_queued_for_days_is_replaced_within_the_fix_rounds() {
+    const STUCK: u64 = 47899536152;
+    const NEXT: u64 = 48000000000;
+    let at = OffsetDateTime::parse("2026-12-12T11:00:00Z", &Rfc3339).unwrap();
+    let comments_path = format!("repos/{REPO}/issues/470/comments");
+    for (fix_rounds, dispatched, expected) in [
+        (2, 1, "counted, so fix round 2 of 2"),
+        (1, 0, "needs-human: fix round 1 is blocked: its run"),
+    ] {
+        let mut cfg = config();
+        cfg.policy =
+            PollPolicy::from_json(&json!({"fixRounds": fix_rounds, "expireQueuedFixes": true}))
+                .unwrap();
+        let mut fake = github();
+        fake.pulls.insert(
+            470,
+            pull(
+                "pull-470",
+                json!({"contexts": {"review": {"state": "FAILURE"}}}),
+            ),
+        );
+        let receipt = marker_body(
+            &json!({"rounds": 1, "sha": HEAD, "at": "2026-12-07T19:08:09Z",
+                "run": STUCK, "pool": "claude"}),
+            "Fix round 1.",
+        );
+        fake.page(
+            &format!("{comments_path}?per_page=100"),
+            None,
+            None,
+            json!([{"id": 99, "user": {"login": BOT}, "body": receipt}]),
+        );
+        let run_path = format!("repos/{}/actions/runs/{STUCK}", cfg.dispatch_repo);
+        fake.page(
+            &run_path,
+            None,
+            None,
+            json!({"id": STUCK, "status": "queued", "conclusion": null, "run_attempt": 1,
+                "created_at": "2026-12-07T19:12:23Z", "run_started_at": "2026-12-07T19:12:23Z",
+                "updated_at": "2026-12-07T19:12:23Z"}),
+        );
+        fake.answers.borrow_mut().insert(
+            format!("{API_ROOT}{comments_path}"),
+            vec![(201, json!({"id": 100}))],
+        );
+        let dispatcher = Fake::default();
+        dispatcher.answers.borrow_mut().insert(
+            DISPATCHES.into(),
+            vec![(200, json!({"workflow_run_id": NEXT}))],
+        );
+        let outcome = run(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            at,
+        )
+        .unwrap();
+        assert_eq!(outcome.errors, 0, "{fix_rounds}: {:?}", outcome.lines);
+        assert!(
+            outcome.lines.iter().any(|line| line.contains(expected)),
+            "{fix_rounds}: {:?}",
+            outcome.lines
+        );
+        assert_eq!(outcome.dispatched, dispatched, "{fix_rounds}");
+        assert_eq!(outcome.in_flight, dispatched, "{fix_rounds}");
+        assert!(
+            !fake
+                .sent
+                .borrow()
+                .iter()
+                .any(|(url, _)| url.contains(&format!("{run_path}/jobs"))),
+            "{fix_rounds}"
+        );
+        let writes = fake.writes.borrow();
+        assert!(
+            !writes.iter().any(|(url, _)| url.ends_with("/cancel")),
+            "{writes:?}"
+        );
+        if dispatched == 0 {
+            assert!(outcome.waits.iter().any(|wait| wait.kind == "needs-human"));
+            continue;
+        }
+        let (_, body) = writes
+            .iter()
+            .rev()
+            .find(|(url, _)| url.ends_with("issues/comments/100"))
+            .expect("the new round's receipt");
+        let marker = find_marker(
+            &[json!({"id": 100, "user": {"login": BOT}, "body": body["body"]})],
+            BOT,
+        );
+        assert_eq!((marker.rounds, marker.run), (2, Some(NEXT)));
+    }
+}
+
+#[test]
+fn successive_stale_fixes_spend_the_round_budget() {
+    let mut cfg = config();
+    cfg.policy =
+        PollPolicy::from_json(&json!({"fixRounds": 2, "expireQueuedFixes": true})).unwrap();
+    let comments_path = format!("repos/{REPO}/issues/470/comments");
+    let mut comments = Vec::new();
+    let mut state = State::default();
+    let mut time = now();
+    let mut created = time;
+    let mut started = None;
+    let mut total_dispatched = 0;
+    for (pass, previous, fresh_attempt, dispatched, expected) in [
+        (0, None, false, 1, "fix: review requested changes"),
+        (1, Some(1234), true, 0, "fix round 1 is running"),
+        (2, Some(1234), false, 1, "counted, so fix round 2 of 2"),
+        (
+            3,
+            Some(1235),
+            false,
+            0,
+            "needs-human: fix round 2 is blocked: its run",
+        ),
+    ] {
+        let mut fake = github();
+        fake.pulls.insert(
+            470,
+            pull(
+                "pull-470",
+                json!({"contexts": {"review": {"state": "FAILURE"}}}),
+            ),
+        );
+        fake.page(
+            &format!("{comments_path}?per_page=100"),
+            None,
+            None,
+            json!(comments),
+        );
+        if let Some(id) = previous {
+            time += time::Duration::hours(STALE_RUN_HOURS as i64 + 1);
+            if fresh_attempt {
+                started = Some(time);
+            }
+            fake.page(
+                &format!("repos/{}/actions/runs/{id}", cfg.dispatch_repo),
+                None,
+                None,
+                json!({"id": id, "status": "queued", "conclusion": null,
+                    "created_at": created.format(&Rfc3339).unwrap(),
+                    "run_started_at": started.map(|at| at.format(&Rfc3339).unwrap())}),
+            );
+        }
+        let comment_id = 100 + pass;
+        fake.answers.borrow_mut().insert(
+            format!("{API_ROOT}{comments_path}"),
+            vec![(201, json!({"id": comment_id}))],
+        );
+        let dispatcher = Fake::default();
+        let next = 1234 + total_dispatched;
+        dispatcher.answers.borrow_mut().insert(
+            DISPATCHES.into(),
+            vec![(200, json!({"workflow_run_id": next}))],
+        );
+        let outcome = run(
+            &fake,
+            &fake,
+            &cfg,
+            state,
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            time,
+        )
+        .unwrap();
+        assert_eq!(outcome.errors, 0, "{pass}: {:?}", outcome.lines);
+        assert!(
+            outcome.lines.iter().any(|line| line.contains(expected)),
+            "{pass}: {:?}",
+            outcome.lines
+        );
+        assert_eq!(
+            outcome.dispatched, dispatched,
+            "{pass}: {:?}",
+            outcome.lines
+        );
+        assert_eq!(dispatcher.writes.borrow().len(), dispatched);
+        if dispatched != 0 {
+            total_dispatched += dispatched;
+            let writes = fake.writes.borrow();
+            let (url, body) = writes.last().unwrap();
+            assert!(
+                url.ends_with(&format!("issues/comments/{comment_id}")),
+                "{writes:?}"
+            );
+            comments.push(json!({"id": comment_id, "user": {"login": BOT}, "body": body["body"]}));
+            let marker = find_marker(&comments, BOT);
+            assert_eq!(marker.rounds, total_dispatched as u64);
+            assert_eq!(marker.run, Some(next as u64));
+            created = time;
+            started = None;
+        } else if fresh_attempt {
+            assert!(fake.writes.borrow().is_empty());
+        } else {
+            assert!(outcome.waits.iter().any(|wait| wait.kind == "needs-human"));
+        }
+        state = outcome.state;
+    }
+    assert_eq!(total_dispatched, 2);
 }
 
 #[test]

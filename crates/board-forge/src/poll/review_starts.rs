@@ -25,8 +25,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if let Some(run) = runs
             .first()
             .filter(|r| r["status"] != "completed" && reviews_head(pull, r, self.config))
-            && let (Some(id), Some(stop)) =
-                (run["id"].as_u64(), self.queued_review(repo, pull, run)?)
+            && let (Some(id), Some(stop)) = (
+                run["id"].as_u64(),
+                self.review_wait_for_person(repo, pull, run)?,
+            )
         {
             // A wait: the run is not re-run ([`REVIEW_RERUN`] alone takes it).
             return Ok(Some((stop, id)));
@@ -34,16 +36,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         self.review_rerun_of(repo, pull, &runs, whole)
     }
 
-    /// With [`PollPolicy::expire_queued_reviews`], the step for a head that
-    /// waits on `run` of `repo`, the review job's newest run for it, where
-    /// GitHub never started that run: still queued with no jobs past the run
-    /// timeout ([`Self::queued_without_jobs`]). None where the run was
-    /// created before the base last changed, conservatively, as a rerun is
-    /// refused then. The step is a wait only a person moves, which writes
-    /// nothing: the run, a dispatched run's slot, and the review the head
-    /// needs are kept, and each pass decides again, so a run that starts or
-    /// a review that counts ends it.
-    pub(super) fn queued_review(
+    /// A stale run is no longer worth waiting for. Before the cutoff,
+    /// `expireQueuedReviews` can also report a queued run with no jobs.
+    /// Neither wait writes anything or clears the review requirement.
+    pub(super) fn review_wait_for_person(
         &mut self,
         repo: &str,
         pull: &Value,
@@ -52,16 +48,20 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let Some(id) = run["id"].as_u64() else {
             return Ok(None);
         };
-        if !self.config.policy.expire_queued_reviews
-            || !created_since_base(pull, run)
-            || !self.queued_without_jobs(repo, id, run)?
+        let reason = if self.stale_run(run) {
+            REVIEW_RUN_STALE
+        } else if self.config.policy.expire_queued_reviews
+            && created_since_base(pull, run)
+            && self.queued_without_jobs(repo, id, run)?
         {
+            REVIEW_QUEUED_WITHOUT_JOBS
+        } else {
             return Ok(None);
-        }
+        };
         let mut stop = step(
             "wait",
             format!(
-                "the review job's run https://github.com/{repo}/actions/runs/{id} for {}{REVIEW_QUEUED_WITHOUT_JOBS}",
+                "the review job's run https://github.com/{repo}/actions/runs/{id} for {}{reason}",
                 short(text(pull, "/headRefOid"))
             ),
         );
@@ -128,7 +128,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             return Ok(None);
         }
         if run["status"] != "completed" {
-            if let Some(stop) = self.queued_review(repo, pull, run)? {
+            if let Some(stop) = self.review_wait_for_person(repo, pull, run)? {
                 return Ok(Some((stop, None)));
             }
             let why = format!(
@@ -256,7 +256,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let id = newest["id"].as_u64().context("review run has no id")?;
         // Counted with the repository's runs already ([`Self::review_runs`]).
         if newest["status"] != "completed" {
-            if let Some(stop) = self.queued_review(repo, pull, newest)? {
+            if let Some(stop) = self.review_wait_for_person(repo, pull, newest)? {
                 return Ok(Some((stop, None)));
             }
             let why = format!(
@@ -334,6 +334,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             .filter(|r| {
                 !counted_by_caller
                     && r["status"] != "completed"
+                    && !self.stale_run(r)
                     && text(r, "/event") == DISPATCH_EVENT
                     && text(r, "/path") == path
                     && text(r, "/repository/full_name").eq_ignore_ascii_case(repo)

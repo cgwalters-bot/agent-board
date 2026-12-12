@@ -315,6 +315,7 @@ remain open; this inventory is not an implementation claim for proposed behavior
 | `pr.rebaseRounds` | Separate conflict-only round cap, 0–3; `0` charges normal fixes |
 | `pr.rebaseBehind` | Rebase an eligible clean bot pull request waiting on the operator (a midstream draft to promote, or an explicit approval gate or withheld review in our own space) once it is more than this many commits behind its base; see [the poll](../poll.md#stale-heads-waiting-on-the-operator); default 0 (off) |
 | `pr.fixRounds` | Fix rounds a pull request gets before its budget is exhausted and it goes to `pr.agentRecovery`'s triage, else `needs-human`; 1–5, all within the polling job's approval-free bound; `2`, see [the poll](../poll.md) |
+| `pr.staleRunHours` | Count an active run as ended after this many hours; 31–168, default `48`. This does not cancel the run; see [the poll](../poll.md#configuration) |
 | `pr.waitRunnerTimeouts` | Keep confirmed GitHub Actions runner queue timeouts pending instead of spending fix rounds on them; `false`, see [the poll](../poll.md#failed-checks-before-fix-rounds) |
 | `pr.stalledHeadReports` | [Fix-limit stop annotations](stall-alarms.md#stalled-head-reporting) per pass; 0–3, default 0 (off) |
 | `pr.stalledHeadDiagnoses` | [Diagnosis runs](stall-alarms.md#stalled-head-diagnosis) per pass for those annotations, on the caller's `diagnosis` runner profile; 0 to `pr.stalledHeadReports`, default 0 (off); pass only |

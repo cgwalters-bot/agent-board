@@ -200,12 +200,13 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 "agent triage run identity does not match its reservation",
             ));
         }
-        if run["status"] != "completed" {
+        let stale = self.stale_run(&run);
+        if run["status"] != "completed" && !stale {
             return Ok(wait(
                 "agent triage pending; no operator hold or automatic redispatch",
             ));
         }
-        if run["conclusion"] != "success" {
+        if stale || run["conclusion"] != "success" {
             return Ok(if recovery.attempts < TRIAGE_LIMIT {
                 step(
                     "triage",

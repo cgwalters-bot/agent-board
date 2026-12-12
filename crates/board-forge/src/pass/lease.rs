@@ -341,6 +341,7 @@ fn unleased(
             let id = run["id"].as_u64().context("caller run has no id")?;
             if id != own
                 && !leased.contains(&id)
+                && !poll::stale_run(config.pr.poll.stale_run_hours, now, run)
                 && !jobs_ended(client, &config.dispatch_repo, run, now)
             {
                 active.insert(id);

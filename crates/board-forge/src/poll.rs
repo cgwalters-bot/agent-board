@@ -331,6 +331,9 @@ const REVIEWS_THE_HEAD: &str = " reviews the head";
 /// What a review run that GitHub never started says instead
 /// ([`Pass::queued_review`]).
 const REVIEW_QUEUED_WITHOUT_JOBS: &str = " is still queued without jobs past the run timeout; infrastructure stop, the review stays required and the run is left to start";
+/// What a run past `staleRunHours` says instead, review or fix.
+const REVIEW_RUN_STALE: &str = " is stale; the review stays required and needs a person";
+const STALE_CONCLUSION: &str = "stale";
 /// The skips of a pull request already on its way to a merge.
 const QUEUED: &str = "already queued";
 const AUTO_MERGE: &str = "auto-merge already on";

@@ -1743,6 +1743,9 @@ fn a_failed_review_run_alone_is_re_run_not_fixed() {
     let stopped = format!(
         "{REPO}#470 {short_head} wait: the review job's run https://github.com/{REPO}/actions/runs/{RUN} for {short_head}{REVIEW_QUEUED_WITHOUT_JOBS}"
     );
+    let stale = format!(
+        "{REPO}#470 {short_head} wait: the review job's run https://github.com/{REPO}/actions/runs/{RUN} for {short_head}{REVIEW_RUN_STALE}"
+    );
     // Created a second before the run timeout at `now`.
     let never_started =
         json!({"status": "queued", "conclusion": null, "created_at": "2026-10-11T18:59:59Z"});
@@ -1797,6 +1800,8 @@ fn a_failed_review_run_alone_is_re_run_not_fixed() {
             // infrastructure stop, and branch CI still takes its round.
             ("a newest run never started is an infrastructure stop", true, review_failed.clone(),
                 never_started.clone(), json!({}), stopped, vec![]),
+            ("a stale review goes to a person without rerunning it", true, review_failed.clone(),
+                json!({"status": "queued", "conclusion": null, "created_at": "2026-10-09T02:00:00Z"}), json!({}), stale, vec![]),
             ("a run never started does not mask branch CI that failed too", true,
                 json!({"policy / policy": failed(review_suite(WORKFLOW, REVIEW_EVENT, review_path())), "rust": failed(review_suite(7, "pull_request", None))}),
                 never_started, json!({}), fix.into(), vec![]),

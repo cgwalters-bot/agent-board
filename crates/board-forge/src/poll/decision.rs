@@ -303,15 +303,29 @@ pub(super) fn started(
 ) -> Decision {
     let round = marker.round_name();
     let since = timestamp(marker.at.as_deref()).max(fix_run.and_then(run_wait_since));
-    if let Some(run) = fix_run.filter(|r| r["status"] == "completed") {
-        let conclusion = run["conclusion"].as_str().unwrap_or("null");
+    // Age alone ends the marker's run past `staleRunHours`, with no cancel
+    // attempt: by then it can no longer write, as a job's GITHUB_TOKEN
+    // expires after at most 24 hours and the harness's App tokens after one,
+    // so a replacement round cannot race it. It is charged as a failed run
+    // that pushed nothing, with no outage refund or rerun.
+    let stale = fix_run.is_some_and(|run| {
+        marker.run.is_some()
+            && run["id"].as_u64() == marker.run
+            && stale_run(config.policy.stale_run_hours, now, run)
+    });
+    if let Some(run) = fix_run.filter(|r| stale || r["status"] == "completed") {
+        let conclusion = if stale {
+            STALE_CONCLUSION
+        } else {
+            run["conclusion"].as_str().unwrap_or("null")
+        };
         let url = format!(
             "https://github.com/{}/actions/runs/{}",
             config.dispatch_repo,
             marker.run.unwrap_or_default()
         );
         let mut charged = String::new();
-        if conclusion != "success" {
+        if conclusion != "success" && !stale {
             match outages {
                 Outages::Read(windows) => {
                     let at = timestamp(run["updated_at"].as_str());
@@ -435,7 +449,7 @@ pub(super) fn recoverable_auto_merge(config: &Config, pull: &Value) -> bool {
         && !text(pull, "/headRefOid").is_empty()
 }
 
-/// A fix round the poll started whose run failed or pushed no new head is
+/// A fix round the poll started whose run went stale, failed or pushed no new head is
 /// charged to the fix budget and followed by the next fix round rather than
 /// stopped for the operator (agent-board#1294): the failure is usually
 /// mechanical, such as a hand-back its check refused. Only a spent budget

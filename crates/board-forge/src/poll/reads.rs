@@ -1864,6 +1864,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
     }
 
+    pub(super) fn stale_run(&self, run: &Value) -> bool {
+        stale_run(self.config.policy.stale_run_hours, self.now, run)
+    }
+
     /// Why a fix started for an earlier head may still be running: it can
     /// push before it finishes. A dispatch without a run id waits out the
     /// same window [`started`] gives it, from the marker's time. A stop is
@@ -1889,8 +1893,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let repo = self.config.dispatch_repo.clone();
         let error = match self.get(&format!("repos/{repo}/actions/runs/{run}")) {
             Ok(found) => {
-                return Ok((found["status"] != "completed")
-                    .then_some(("a recorded fix run is still in flight", run_active(&found))));
+                return Ok((found["status"] != "completed"
+                    && !(found["id"].as_u64() == Some(run) && self.stale_run(&found)))
+                .then_some(("a recorded fix run is still in flight", run_active(&found))));
             }
             Err(error) if error.is::<crate::github::NotFound>() => error,
             Err(error) => return Err(error),
