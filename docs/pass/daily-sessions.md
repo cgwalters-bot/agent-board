@@ -12,9 +12,14 @@ under ordinary pool pacing; deferred sessions remain eligible. The first anchor
 comment page also reads bounded activity fields, without extra requests; see
 [sessions](../sessions.md#daily-sessions) for weights and coverage limits. Every
 repository logs its score, last session and start/hold reason, or unread when
-the pass cannot reach it. `sessions.repositories` names work repositories (strings
-or organization entries). The pass finds or creates one open issue labelled
-`agent-board-session` in each; duplicate anchors refuse the session and are
+the observations are unavailable. A confirmed empty repository waits for a
+default-branch commit without using a start slot or daily dispatch claim. The
+pass confirms emptiness only when GitHub reports both `isEmpty: true` and an
+explicitly null default branch. Missing, inconsistent or failed readiness reads
+are reported as unread, not empty. Readiness does not change anchor management
+or processing of batches already submitted. `sessions.repositories` names work
+repositories (strings or organization entries). The pass finds or creates one
+open issue labelled `agent-board-session` in each; duplicate anchors refuse the session and are
 logged. For one release `sessions.issues` still names explicit anchors on
 the board, with a deprecation warning. The anchor is
 left out of the candidates, as the sweep issue is, since its run is the

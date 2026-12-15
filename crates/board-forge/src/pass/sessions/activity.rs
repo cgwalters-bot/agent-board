@@ -10,6 +10,7 @@ const FIELDS: &str = r#"
     sessionPulls: pullRequests(first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) {
       nodes { number updatedAt mergedAt comments(last: 10) { nodes { createdAt author { login } } } }
     }
+    isEmpty
     sessionDefault: defaultBranchRef {
       target { ... on Commit { committedDate statusCheckRollup { state } } }
     }
@@ -40,8 +41,7 @@ pub(super) fn read(
             let repo = &data["repository"];
             ensure!(
                 repo["sessionIssues"]["nodes"].is_array()
-                    && repo["sessionPulls"]["nodes"].is_array()
-                    && repo.get("sessionDefault").is_some(),
+                    && repo["sessionPulls"]["nodes"].is_array(),
                 "session activity observations missing"
             );
             *self.observed.borrow_mut() = Some(repo.clone());
@@ -57,6 +57,30 @@ pub(super) fn read(
         comments,
         reader.observed.into_inner().unwrap_or(Value::Null),
     ))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Readiness {
+    Ready,
+    Empty,
+    Unread,
+}
+
+pub(super) fn readiness(observed: &Value) -> Readiness {
+    match (
+        observed["isEmpty"].as_bool(),
+        observed.get("sessionDefault"),
+    ) {
+        (Some(true), Some(Value::Null)) => Readiness::Empty,
+        (Some(false), Some(branch))
+            if branch["target"]["committedDate"]
+                .as_str()
+                .is_some_and(|date| OffsetDateTime::parse(date, &Rfc3339).is_ok()) =>
+        {
+            Readiness::Ready
+        }
+        _ => Readiness::Unread,
+    }
 }
 
 pub(super) fn score(
@@ -147,6 +171,7 @@ mod tests {
                 if page == 0 && !self.missing {
                     data["repository"]["sessionIssues"] = json!({"nodes": []});
                     data["repository"]["sessionPulls"] = json!({"nodes": []});
+                    data["repository"]["isEmpty"] = true.into();
                     data["repository"]["sessionDefault"] = Value::Null;
                 }
                 Ok(data)
