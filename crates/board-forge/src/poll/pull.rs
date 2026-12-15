@@ -1021,6 +1021,25 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             }
             None => {}
         }
+        let refreshable_followup = !merge_only
+            && !promoted
+            && !missing_data
+            && !stack_step
+            && !queue_repair
+            && reported.is_none()
+            && stale.is_none()
+            && retarget.is_none()
+            && answer.is_empty()
+            // A fix prompted by red CI still includes the stale findings.
+            && review_refresh::conflicts(decision.action)
+            && review_refresh::verdict(self.config, repo, &pull, self.now).is_some();
+        if refreshable_followup
+            && let Some(refresh) =
+                self.refresh_review(repo, &mut pull, &comments, review_run.as_ref())?
+        {
+            decision = refresh;
+        }
+        let head = text(&pull, "/headRefOid");
         // Read only for a diagnostic round that starts, or the stop after
         // one, and only where the step is taken. A read that fails is said
         // in its place, so that it cannot hold the round or the stop.
@@ -1271,6 +1290,19 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 }
                 if let Some(hold) = review_hold(self.config, &p) {
                     return Ok(Some(hold.reason(&p, &marker)));
+                }
+                if refreshable_followup
+                    && p["comments"] != pull["comments"]
+                    && p["headRefOid"] == head
+                    && !review_refresh::requested(&comments, &self.config.bot, head)
+                    && review_refresh::verdict(self.config, repo, &p, self.now).is_some()
+                {
+                    let fresh = self.pull_comments(repo, number, &p)?;
+                    if review_refresh::current_request(self.config, repo, &p, &fresh, self.now)
+                        .is_some()
+                    {
+                        return Ok(Some("a fresh review was requested during this pass".into()));
+                    }
                 }
                 if stale_update
                     && (p["state"] != "OPEN"

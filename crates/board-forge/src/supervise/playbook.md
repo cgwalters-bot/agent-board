@@ -126,6 +126,11 @@ use exactly these fields in addition to `type` and `action`:
   action with `fix`; the executor verifies that PR merged and closes the bug
   before removing only `needs-infra-fix`. Never use human-hold release actions
   for infrastructure. Unknown causes and operatorAsk domains remain human.
+- `refresh_review`: `repository`, `item` (PR number), `head` (full SHA), `run`
+  (the run ID cited by the latest counted changes-requested review). Ask once
+  for a followed own-space bot-fork PR with a review older than a day, no
+  human verdict, and no hold. The executor checks the evidence and records a
+  request for the poll. Don't use `/review` or ask to replace an approval.
 - `replace_state`: `body`; only the configured state issue body is replaced.
 - `status_update`: `status` (`on-track`, `at-risk`, `off-track`), `summary`,
   optional `notes`; only the configured project, at most once per rolling day.

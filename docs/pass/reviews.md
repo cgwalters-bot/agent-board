@@ -307,16 +307,41 @@ its `config` to `.github/agentic-job/hosted.toml` to provision Cargo for the
 decision diff. No live settings change here. The dispatch wrapper pin is
 separate from the event wrapper pin.
 
-Before rollout, verify broker and tailnet admission for the dispatch wrapper.
-In an isolated pilot, check that the poll counts a completed native verdict
-on the requested head and that dispatching a superseded head publishes none.
-Do not set Tracker's shared `pr.reviewPools` just for this pilot: the other
-followed repositories and ordinary review admission still need coordinated
-deployment. Stale-review selection, the supervisor's per-pass cap and the
-poll hold during a refresh are follow-up work under
-[#1258](https://github.com/cgwalters-forge/agent-board/issues/1258).
+Before enabling the supervisor cap, separately review and run an isolated
+caller pilot with only the pilot repository in `follow` and an approved pool
+in `pr.reviewPools`. Verify ordinary admission through the poll, including
+scope, caps, pool pacing, broker and tailnet admission. Check that the poll
+counts the native verdict from the dedicated dispatch on the requested head,
+and that a dispatch naming a superseded head publishes none. Record the
+caller revision and run links on the [deployment issue](https://github.com/cgwalters-forge/agent-board/issues/1258).
+Do not set Tracker's shared `pr.reviewPools` just for the pilot.
 
 [dispatch-wrapper]: https://github.com/cgwalters-forge/actions/pull/198
+
+### Refreshing stale changes-requested reviews
+
+The supervisor can [request one fresh review per head](../supervisor-requests.md#stale-review-requests).
+A receipt coordinates the controllers; it doesn't trigger a workflow. The
+poll uses the existing dedicated `review.yml` dispatch and its usual
+admission, including priority, WIP and pool pacing. A refresh counts against
+the existing dispatch and write limits. It
+doesn't replay the old workflow or use the general `dispatch.yml` route.
+
+Follow-up that would use the stale verdict waits, including a fix that would
+address both CI and the stale findings. A new head, new verdict, explicit hold,
+or completed replacement returns to ordinary decisions. If a dispatch is
+refused or its outcome is lost and no run becomes visible, the ordinary start
+grace gives it ten minutes before follow-up resumes. The poll doesn't start it
+again. If a workflow gate is off before a start can be reserved, ordinary
+follow-up resumes.
+
+A receipt expires after 24 hours even if dispatch history is unreadable or a
+run hasn't finished. Until then the ordinary one-page census covers the
+receipt. Before a deferred start, the poll rereads the bounded dispatch and
+event run listings to avoid starting beside another review. A partial listing
+cannot authorize a start, and the poll never scans older pages for an expired
+receipt. Expiry doesn't remove any reservation or explicit hold.
+The workflow still checks the expected head before reviewing and publishing.
 
 ### Coordinated rollout
 

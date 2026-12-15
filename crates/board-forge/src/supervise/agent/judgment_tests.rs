@@ -768,6 +768,122 @@ fn a_status_body_that_cannot_be_built_refuses_only_itself() {
 }
 
 #[test]
+fn review_refresh_spends_the_cap_only_on_a_new_request() {
+    const HEAD: &str = "488f45ebacd03a8bc88dceb3d703a5322850ce77";
+    const REPO: &str = "example/project";
+    let pass = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        pass.path(),
+        json!({"operator":"owner", "bot":"worker",
+        "dispatchRepo":"example/control", "dispatchWorkflow":"dispatch.yml", "follow":[REPO],
+        "pr":{"reviewWorkflow":"review.yml","reviewPools":["large"]}})
+        .to_string(),
+    )
+    .unwrap();
+    let mut s = configured();
+    let agent = s.agent.as_mut().unwrap();
+    agent.pass_config = Some(pass.path().to_str().unwrap().to_owned());
+    let request = action(
+        "refresh_review",
+        json!({"repository": REPO,"item":3,"head":HEAD,"run":12}),
+    );
+    let mut fake = Fake::new(&block(&[request]));
+    let disabled = run(&fake, &s, RESULT_URL, 1);
+    assert!(!disabled.ok && fake.writes().is_empty());
+    s.agent
+        .as_mut()
+        .unwrap()
+        .daily_caps
+        .insert("refresh_review".into(), 1);
+    let mut pr = json!({"number":3, "state":"OPEN","isDraft":false,"mergeable":"MERGEABLE",
+        "headRefOid": HEAD, "baseRefName":"main", "baseRepository":{"nameWithOwner":REPO,
+        "isPrivate":false,"defaultBranchRef":{"name":"main"}}, "isCrossRepository":true,
+        "author":{"login":"worker"}, "headRepositoryOwner":{"login":"worker"},
+        "labels":{"nodes":[],"pageInfo":{"hasNextPage":false}},
+        "reviewRequests":{"nodes":[],"pageInfo":{"hasNextPage":false}},
+        "mergeQueueEntry":null,"autoMergeRequest":null,
+        "files":{"nodes":[],"pageInfo":{"hasNextPage":false}},
+        "series":{"nodes":[],"pageInfo":{"hasNextPage":false}},
+        "closingIssuesReferences":{"nodes":[],"pageInfo":{"hasNextPage":false}},
+        "commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]},
+        "comments":{"nodes":[],"pageInfo":{"hasPreviousPage":false}},
+        "reviews":{"pageInfo":{"hasPreviousPage":false},"nodes":[{"state":"CHANGES_REQUESTED",
+        "commit":{"oid":HEAD},"submittedAt":"2026-10-14T12:00:00Z",
+        "author":{"__typename":"Bot","databaseId":crate::poll::ACTIONS_BOT_ID},
+        "body":format!("<!-- gh-aw-agentic-workflow: review, id: 12, run: https://github.com/{REPO}/actions/runs/12 -->")} ]}});
+    fake.objects.insert("conflict".into(), pr.clone());
+    fake.objects.insert(format!("/repos/{REPO}/actions/runs/12"), json!({"id":12,"status":"completed",
+        "conclusion":"success","event":"pull_request_target","head_sha":HEAD,"repository":{"full_name":REPO},
+        "path":".github/workflows/review.yml","run_started_at":"2026-10-14T11:59:00Z","updated_at":"2026-10-14T12:01:00Z"}));
+    for gate in crate::poll::review_refresh::GATES {
+        fake.objects.insert(
+            format!("/repos/{REPO}/actions/variables/{gate}"),
+            json!({"value":"true"}),
+        );
+    }
+    fake.calls.borrow_mut().clear();
+    let first = run(&fake, &s, RESULT_URL, 1);
+    assert!(first.ok, "{first:?}");
+    let writes = fake.writes();
+    assert_eq!(writes.len(), 2, "{first:?}");
+    assert_eq!(writes[1].1, format!("/repos/{REPO}/issues/3/comments"));
+    let mut with_receipt = pr.clone();
+    with_receipt["comments"]["nodes"] = json!([{"fullDatabaseId":"24","body":writes[1].2["body"],
+        "author":{"__typename":"User","login":"worker"},"createdAt":NOW}]);
+
+    // Another controller's receipt appears between preflight and the write.
+    // The late check skips without a second charge or a duplicate receipt.
+    fake.calls.borrow_mut().clear();
+    fake.objects
+        .insert("late conflict".into(), with_receipt.clone());
+    let late = run(&fake, &s, RESULT_URL, 1);
+    assert!(
+        late.ok && late.lines[0].starts_with("- skipped `refresh_review`"),
+        "{late:?}"
+    );
+    assert_eq!(fake.writes().len(), 1);
+    fake.objects.insert(
+        "log".into(),
+        json!([{"user": {"login": "worker"}, "created_at": NOW,
+        "body": format!("Supervisor [run](u), requests:\n{}", late.lines[0])}]),
+    );
+    fake.calls.borrow_mut().clear();
+    fake.objects.remove("late conflict");
+    fake.objects.insert("conflict".into(), with_receipt);
+    let repeated = run(&fake, &s, RESULT_URL, 1);
+    assert!(
+        repeated.ok && repeated.log_comment.is_none(),
+        "{repeated:?}"
+    );
+    assert!(
+        repeated.lines[0].contains("already requested"),
+        "{repeated:?}"
+    );
+    assert!(fake.writes().is_empty());
+
+    // A skip is not charged; a real request still consumes the only slot.
+    pr["comments"]["nodes"] = json!([]);
+    fake.objects.insert("conflict".into(), pr);
+    let still_available = run(&fake, &s, RESULT_URL, 1);
+    assert!(
+        still_available.ok && fake.writes().len() == 2,
+        "{still_available:?}"
+    );
+    fake.calls.borrow_mut().clear();
+    fake.objects.insert(
+        "log".into(),
+        json!([{"user": {"login": "worker"}, "created_at": NOW,
+        "body": format!("Supervisor [run](u), requests:\n{}", still_available.lines[0])}]),
+    );
+    let exhausted = run(&fake, &s, RESULT_URL, 1);
+    assert!(
+        exhausted.ok && exhausted.lines[0].contains("daily refresh_review cap"),
+        "{exhausted:?}"
+    );
+    assert_eq!(fake.writes().len(), 1);
+}
+
+#[test]
 fn a_status_update_appends_the_spend_split_or_goes_out_without_it() {
     let name = format!("supervise-pass-{}.json", std::process::id());
     let pass = std::env::temp_dir().join(name);
