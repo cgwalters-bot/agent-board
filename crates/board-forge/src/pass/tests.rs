@@ -3435,7 +3435,12 @@ fn session_observations(replay: &Replay, variables: &Value, data: &mut Value) {
         .take(20).map(|node| json!({"number": node["number"], "updatedAt": node["createdAt"], "comments": {"nodes": []}})).collect();
     data["repository"]["sessionIssues"] = json!({"nodes": issues});
     data["repository"]["sessionPulls"] = json!({"nodes": []});
-    data["repository"]["sessionDefault"] = Value::Null;
+    data["repository"]["isEmpty"] = false.into();
+    data["repository"]["sessionDefault"] = session_default_branch();
+}
+
+fn session_default_branch() -> Value {
+    json!({"target": {"committedDate": "2026-10-01T00:00:00Z", "statusCheckRollup": null}})
 }
 
 /// [`preview`] within a budget of `limit` requests.
@@ -7547,6 +7552,7 @@ impl crate::github::GraphQl for Forge {
 impl Transport for Forge {
     fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
         if query == sessions::activity_query() {
+            self.failing("session activity")?;
             let mut data = self.graphql(plan::COMMENTS_QUERY, variables.clone())?;
             session_observations(&self.replay, &variables, &mut data);
             return Ok(data);
@@ -31735,6 +31741,86 @@ fn sessions_due_but_over_pace_wait_for_a_later_pass() {
 }
 
 #[test]
+fn sessions_wait_for_default_branch_readiness_before_starting() {
+    let mut settings = session_settings();
+    settings["triage"] = false.into();
+    let settings = config(settings);
+    let empty = "repository is empty; it waits for a default-branch commit";
+    let unread = "activity and last session unread";
+    for (readiness, failed, reason) in [
+        (
+            json!({"isEmpty": true, "sessionDefault": null}),
+            false,
+            empty,
+        ),
+        (json!({"sessionDefault": null}), false, unread),
+        (json!({"isEmpty": true}), false, unread),
+        (
+            json!({"isEmpty": false, "sessionDefault": null}),
+            false,
+            unread,
+        ),
+        (
+            json!({"isEmpty": true, "sessionDefault": session_default_branch()}),
+            false,
+            unread,
+        ),
+        (
+            json!({"isEmpty": false, "sessionDefault": {"target": {}}}),
+            false,
+            unread,
+        ),
+        (
+            json!({"isEmpty": true, "sessionDefault": null}),
+            true,
+            unread,
+        ),
+    ] {
+        let mut forge = session_forge(failed.then_some("session activity"));
+        let set_readiness = |replay: &mut Replay, readiness: &Value| {
+            let repo = answer(replay, r#""name":"agent-board","number":40"#)["data"]["repository"]
+                .as_object_mut()
+                .unwrap();
+            repo.insert("sessionIssues".into(), json!({"nodes": []}));
+            repo.insert("sessionPulls".into(), json!({"nodes": []}));
+            for field in ["isEmpty", "sessionDefault"] {
+                repo.remove(field);
+                if let Some(value) = readiness.get(field) {
+                    repo.insert(field.into(), value.clone());
+                }
+            }
+        };
+        set_readiness(&mut forge.replay, &readiness);
+        let held = apply(&forge, &settings);
+        assert_eq!(held.failures, usize::from(failed), "{:?}", held.lines);
+        let lines = held.lines.join("\n");
+        assert!(lines.contains(reason), "{readiness}: {lines}");
+        assert_eq!(lines.contains(empty), reason == empty, "{lines}");
+        assert!(forge.dispatches().is_empty(), "{lines}");
+        assert!(
+            forge
+                .comments_on("cgwalters-forge/agent-board", 40)
+                .is_empty(),
+            "{lines}"
+        );
+
+        set_readiness(
+            &mut forge.replay,
+            &json!({"isEmpty": false, "sessionDefault": session_default_branch()}),
+        );
+        let released = apply(&forge, &settings);
+        assert_eq!(released.failures, 0, "{:?}", released.lines);
+        assert!(
+            released
+                .lines
+                .iter()
+                .any(|line| line.contains("idleDays=1 elapsed"))
+        );
+        assert_eq!(forge.dispatches(), ["cgwalters-forge/agent-board#40"]);
+    }
+}
+
+#[test]
 fn sessions_activity_floor_and_weekly_idle_replay() {
     for (recorded, active, expected, reason) in [
         ("2026-10-23T06:00:00Z", true, false, "minHours=12 floor"),
@@ -31765,7 +31851,8 @@ fn sessions_activity_floor_and_weekly_idle_replay() {
                 "createdAt": "2026-10-23T07:00:00Z", "author": {"login": "cgwalters"}
             }]}})]} else {vec![]}});
         repo["sessionPulls"] = json!({"nodes": []});
-        repo["sessionDefault"] = Value::Null;
+        repo["isEmpty"] = false.into();
+        repo["sessionDefault"] = session_default_branch();
         let mut settings = session_settings();
         settings["sessions"]
             .as_object_mut()
@@ -31824,7 +31911,8 @@ fn sessions_expired_foreign_edits_do_not_erase_the_interval_floor() {
             "createdAt": "2026-10-23T14:30:00Z", "author": {"login": "cgwalters"}
         }]}}]});
         repo["sessionPulls"] = json!({"nodes": []});
-        repo["sessionDefault"] = Value::Null;
+        repo["isEmpty"] = false.into();
+        repo["sessionDefault"] = session_default_branch();
         let mut settings = session_settings();
         // The foreign edit belongs to the prior configured batch day, but
         // the dispatch is only two hours old, not an absent session.
@@ -31847,52 +31935,62 @@ fn sessions_expired_foreign_edits_do_not_erase_the_interval_floor() {
 }
 
 #[test]
-fn sessions_due_but_start_capped_still_apply_the_existing_batch() {
-    let mut forge = session_forge(None);
-    anchor_plan(
-        &mut forge.replay,
-        "session",
-        "cgwalters-bot",
-        Some("2026-10-23T06:00:00Z"),
-    );
-    anchor_batch(&mut forge.replay, "cgwalters-bot", None, json!([]));
-    let repo =
-        &mut answer(&mut forge.replay, r#""name":"agent-board","number":40"#)["data"]["repository"];
-    repo["sessionIssues"] = json!({"nodes": [{"number": 44, "updatedAt": "2026-10-23T07:00:00Z", "comments": {"nodes": []}}]});
-    repo["sessionPulls"] = json!({"nodes": []});
-    repo["sessionDefault"] = Value::Null;
-    let mut settings = session_settings();
-    settings["sessions"]["issues"] = json!([
-        "cgwalters-forge/agent-board#40",
-        "cgwalters-forge/tracker#446"
-    ]);
-    settings["sessions"]["minHours"] = 1.into();
-    settings["sessions"]["activity"] = json!({"threshold": 1});
-    settings["sessions"]["apply"] = true.into();
-    let report = apply(&forge, &config(settings));
-    assert_eq!(report.failures, 0, "{:?}", report.lines);
-    assert!(
-        report
-            .lines
-            .iter()
-            .any(|l| l.contains("sessions.maxStarts=1 reached")),
-        "{:?}",
-        report.lines
-    );
-    assert!(
-        report.lines.iter().any(|l| l.starts_with(&format!(
-            "apply session cgwalters-forge/agent-board batch={BATCH_ID}: no changes receipt="
-        ))),
-        "{:?}",
-        report.lines
-    );
-    assert!(
-        report
-            .lines
-            .iter()
-            .any(|l| l.starts_with("start session cgwalters-forge/tracker#446"))
-    );
-    assert!(!report.lines.iter().any(|l| l.starts_with(SESSION_START)));
+fn sessions_deferred_for_cap_or_readiness_still_apply_the_existing_batch() {
+    for (readiness, reason) in [
+        (
+            json!({"isEmpty": false, "sessionDefault": session_default_branch()}),
+            "sessions.maxStarts=1 reached",
+        ),
+        (
+            json!({"isEmpty": true, "sessionDefault": null}),
+            "repository is empty",
+        ),
+        (json!({"isEmpty": true}), "activity and last session unread"),
+    ] {
+        let mut forge = session_forge(None);
+        anchor_plan(
+            &mut forge.replay,
+            "session",
+            "cgwalters-bot",
+            Some("2026-10-23T06:00:00Z"),
+        );
+        anchor_batch(&mut forge.replay, "cgwalters-bot", None, json!([]));
+        let repo = &mut answer(&mut forge.replay, r#""name":"agent-board","number":40"#)["data"]["repository"];
+        repo["sessionIssues"] = json!({"nodes": [{"number": 44, "updatedAt": "2026-10-23T07:00:00Z", "comments": {"nodes": []}}]});
+        repo["sessionPulls"] = json!({"nodes": []});
+        repo.as_object_mut()
+            .unwrap()
+            .extend(readiness.as_object().unwrap().clone());
+        let mut settings = session_settings();
+        settings["sessions"]["issues"] = json!([
+            "cgwalters-forge/agent-board#40",
+            "cgwalters-forge/tracker#446"
+        ]);
+        settings["sessions"]["minHours"] = 1.into();
+        settings["sessions"]["activity"] = json!({"threshold": 1});
+        settings["sessions"]["apply"] = true.into();
+        let report = apply(&forge, &config(settings));
+        assert_eq!(report.failures, 0, "{:?}", report.lines);
+        assert!(
+            report.lines.iter().any(|l| l.contains(reason)),
+            "{:?}",
+            report.lines
+        );
+        assert!(
+            report.lines.iter().any(|l| l.starts_with(&format!(
+                "apply session cgwalters-forge/agent-board batch={BATCH_ID}: no changes receipt="
+            ))),
+            "{:?}",
+            report.lines
+        );
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|l| l.starts_with("start session cgwalters-forge/tracker#446"))
+        );
+        assert!(!report.lines.iter().any(|l| l.starts_with(SESSION_START)));
+    }
 }
 
 #[test]

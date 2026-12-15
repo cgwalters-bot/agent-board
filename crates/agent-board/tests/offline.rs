@@ -3398,10 +3398,13 @@ fn pass_replay_previews_a_daily_session() {
         })
         .unwrap()
         .clone();
-    activity["request"]["graphql"] = "6d40afa20e813ee9".into();
+    activity["request"]["graphql"] = "b3bab9b11a565b1e".into();
     activity["answer"]["data"]["repository"]["sessionIssues"] = serde_json::json!({"nodes": []});
     activity["answer"]["data"]["repository"]["sessionPulls"] = serde_json::json!({"nodes": []});
-    activity["answer"]["data"]["repository"]["sessionDefault"] = Value::Null;
+    activity["answer"]["data"]["repository"]["isEmpty"] = false.into();
+    activity["answer"]["data"]["repository"]["sessionDefault"] = serde_json::json!({
+        "target": {"committedDate": "2026-10-01T00:00:00Z", "statusCheckRollup": null}
+    });
     recording["requests"].as_array_mut().unwrap().push(activity);
     for (day, kind) in [(21, "triage"), (22, "session")] {
         let url = format!(

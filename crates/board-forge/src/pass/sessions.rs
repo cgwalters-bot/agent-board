@@ -36,6 +36,7 @@ pub(super) fn activity_query() -> String {
 struct Prepared {
     score: u32,
     last: Option<OffsetDateTime>,
+    readiness: activity::Readiness,
     anchor: ItemRef,
     comments: Vec<plan::Comment>,
 }
@@ -498,8 +499,13 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                     self.line(format!("session {repo}: its run is in flight, {run}"));
                     return Ok(None);
                 }
-                let (comments, observed) = activity::read(&self.client, &found)
-                    .with_context(|| format!("reading {}'s comments", found.display()))?;
+                let (comments, observed) =
+                    activity::read(&self.client, &found).with_context(|| {
+                        format!(
+                            "activity and last session unread; reading {}'s comments; it waits",
+                            found.display()
+                        )
+                    })?;
                 let last = last_session(&comments, &self.writers());
                 let score = activity::score(
                     &observed,
@@ -511,6 +517,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                 Ok(Some(Prepared {
                     score,
                     last,
+                    readiness: activity::readiness(&observed),
                     anchor: found,
                     comments,
                 }))
@@ -602,6 +609,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             comments,
             last,
             score,
+            readiness,
         } = prepared;
         let (last, score) = (*last, *score);
         let repo = anchor.repository.as_str();
@@ -635,10 +643,24 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             return Ok(None);
         };
         let (eligible, reason) = sessions.reason(repo, facts.created, last, score, self.now);
-        self.line(format!(
-            "session {repo}: activity score={score}; last session={}; {reason}",
-            last.map(sweep::stamp).unwrap_or_else(|| "never".into())
-        ));
+        // Batch processing keeps its existing timing even when a new start must wait.
+        let start_eligible = eligible && matches!(readiness, activity::Readiness::Ready);
+        match readiness {
+            activity::Readiness::Unread => self.line(format!(
+                "session {repo}: activity and last session unread; default-branch readiness unconfirmed; it waits"
+            )),
+            _ => {
+                let reason = if matches!(readiness, activity::Readiness::Empty) {
+                    "repository is empty; it waits for a default-branch commit"
+                } else {
+                    &reason
+                };
+                self.line(format!(
+                    "session {repo}: activity score={score}; last session={}; {reason}",
+                    last.map(sweep::stamp).unwrap_or_else(|| "never".into())
+                ));
+            }
+        }
         if let Some(run) = slots.busy.get(&key(anchor)) {
             self.line(format!("session {repo}: its run is in flight, {run}"));
             return Ok(None);
@@ -667,7 +689,8 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                     if config.operator_questions_only
                         && plan::repairable(&weighed, &writers, &config.bot, PLAN_FENCE).is_some()
                     {
-                        if !self.session_admitted(sessions, repo, eligible, (free, remaining)) {
+                        if !self.session_admitted(sessions, repo, start_eligible, (free, remaining))
+                        {
                             return Ok(None);
                         }
                         let intro = format!("{}: {error:#}", plan::INVALID_REPLAN);
@@ -689,7 +712,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                     && self.session_repaired(comments, from, due)?)
             {
                 if config.operator_questions_only {
-                    if !self.session_admitted(sessions, repo, eligible, (free, remaining)) {
+                    if !self.session_admitted(sessions, repo, start_eligible, (free, remaining)) {
                         return Ok(None);
                     }
                     let step = if plan.kind == "triage" {
@@ -747,7 +770,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                 }
             }
         }
-        if !self.session_admitted(sessions, repo, eligible, (free, remaining)) {
+        if !self.session_admitted(sessions, repo, start_eligible, (free, remaining)) {
             return Ok(None);
         }
         let pool = match self.pool(snapshot, config.triage_pools(), slots) {
