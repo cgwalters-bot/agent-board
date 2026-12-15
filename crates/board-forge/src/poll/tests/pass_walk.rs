@@ -2150,15 +2150,20 @@ fn red_checks_decide_unlisted_prs_before_the_walk() {
     // in our own space or not, which it must not name.
     const UNFOLLOWED: [&str; 2] = ["elsewhere/not-followed", "cgwalters-forge/private"];
     let mut fake = github();
-    fake.page(
-        &format!("repos/{REPO}/pulls?state=open&per_page=100"),
-        None,
-        None,
-        json!([
-            {"number": 473, "user": {"login": BOT}},
-            {"number": 477, "user": {"login": BOT}},
-        ]),
-    );
+    let open_path = format!("repos/{REPO}/pulls?state=open&per_page=100");
+    let mut open = json!([
+        {"number": 473, "user": {"login": BOT}},
+        {"number": 477, "user": {"login": BOT}},
+    ]);
+    fake.page(&open_path, None, None, open.clone());
+    fake.page(&format!("repos/{REPO}/rules/branches/main"), None, None, {
+        let mut rules = fixture("rules");
+        rules
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "merge_queue"}));
+        rules
+    });
     let mut cfg = config();
     let pending = |started| json!({"status":"IN_PROGRESS", "conclusion":null, "startedAt":started});
     let failed = json!({"status":"COMPLETED", "conclusion":"FAILURE"});
@@ -2242,13 +2247,12 @@ fn red_checks_decide_unlisted_prs_before_the_walk() {
             None,
             json!(comments),
         );
-        fake.pulls.insert(
-            number,
-            pull(
-                "pull-470",
-                json!({"number":number, "author":user(author), "contexts":{"ci":check}}),
-            ),
-        );
+        let mut fields = json!({"number":number, "author":user(author), "contexts":{"ci":check}});
+        if number == 471 {
+            // Require ci through the branch rule, not the check's own flag.
+            fields["contexts"]["ci"]["isRequired"] = false.into();
+        }
+        fake.pulls.insert(number, pull("pull-470", fields));
     }
     fake.page(
         &format!("repos/{}/actions/runs/8", cfg.dispatch_repo),
@@ -2269,13 +2273,50 @@ fn red_checks_decide_unlisted_prs_before_the_walk() {
     );
 
     cfg.policy.red_checks = Some(RedChecks::default());
-    let outcome = configured_pass(&fake, &cfg, State::default(), &[], &list);
-    assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
-    for (number, action) in [
-        (471, "fix:"),
-        (474, "pending for over 6h"),
-        (478, "rounds start again"),
-    ] {
+    let mut paced = config();
+    paced.policy.red_checks = cfg.policy.red_checks;
+    paced.policy.preview_fix_pools = Some(vec!["claude".into(), "openai".into()]);
+    let mut pace =
+        pace::Pace::from_json(Some(&json!({"repository":"o/ops", "issue":1, "bot":BOT})))
+            .unwrap()
+            .unwrap();
+    pace.snapshot = Some(
+        json!({"updated_at": now().format(&Rfc3339).unwrap(), "pools": {
+            "claude": {"used_percent": 40, "allowed_percent": 40, "hold": true},
+            "openai": {"used_percent": 10, "allowed_percent": 40, "hold": false}
+        }}),
+    );
+    paced.policy.pace = Some(pace);
+    let assert_approved_red = |outcome: &Outcome| {
+        assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+        let steps: Vec<_> = outcome.steps.iter().filter(|s| s.number == 471).collect();
+        assert!(
+            matches!(steps.as_slice(), [step] if step.head == HEAD && step.action == "fix" && step.ran),
+            "{:?}",
+            outcome.lines
+        );
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with(&format!("{REPO}#471 "))
+                    && line.ends_with("would start fix round 1 pool=openai")),
+            "{:?}",
+            outcome.lines
+        );
+    };
+    // Only the red-check turn sees the approved head on the first run.
+    let outcome = configured_pass(&fake, &paced, State::default(), &[], &list);
+    assert_approved_red(&outcome);
+    // Listing it in the walk must add neither another fix nor a queue step.
+    open.as_array_mut()
+        .unwrap()
+        .push(json!({"number": 471, "user": {"login": BOT}}));
+    fake.page(&open_path, None, None, open);
+    let listed = configured_pass(&fake, &paced, State::default(), &[], &list);
+    assert_approved_red(&listed);
+
+    for (number, action) in [(474, "pending for over 6h"), (478, "rounds start again")] {
         assert!(
             outcome
                 .lines
