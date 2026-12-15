@@ -76,6 +76,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         repo: &str,
         pull: &Value,
     ) -> Result<Option<(Vec<Value>, bool)>> {
+        self.review_head_page(repo, pull, false)
+    }
+
+    pub(super) fn review_head_page(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        fresh: bool,
+    ) -> Result<Option<(Vec<Value>, bool)>> {
         let Some(workflow) = &self.config.review_workflow else {
             return Ok(None);
         };
@@ -86,8 +95,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let url = format!(
             "{API_ROOT}repos/{repo}/actions/workflows/{workflow}/runs?head_sha={head}&event={REVIEW_EVENT}&per_page={REVIEW_RUN_READS}"
         );
-        let list = match self.get_url(&url, slim_runs, false) {
-            Ok((list, _)) => list,
+        let (list, next) = match self.get_url(&url, slim_runs, fresh) {
+            Ok(page) => page,
             Err(error) if error.is::<crate::github::NotFound>() => {
                 self.no_review_workflow.insert(repo.to_ascii_lowercase());
                 return Ok(None);
@@ -96,7 +105,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         };
         let runs = nodes(&list, "/workflow_runs").to_vec();
         // A full read may leave out an older run that was re-run.
-        let whole = (runs.len() as u64) < REVIEW_RUN_READS;
+        let whole = next.is_none() && (runs.len() as u64) < REVIEW_RUN_READS;
         Ok(Some((runs, whole)))
     }
 
@@ -299,6 +308,21 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }))
     }
 
+    pub(super) fn review_dispatch_page(
+        &mut self,
+        repo: &str,
+        fresh: bool,
+    ) -> Result<(Vec<Value>, bool)> {
+        let workflow =
+            review_workflow(self.config, repo).context("review runs without a review workflow")?;
+        let since = (self.now - time::Duration::days(1)).date();
+        let url = format!(
+            "{API_ROOT}repos/{repo}/actions/workflows/{workflow}/runs?event={DISPATCH_EVENT}&created=%3E%3D{since}&per_page={REVIEW_DISPATCH_READS}"
+        );
+        let (list, next) = self.get_url(&url, slim_runs, fresh)?;
+        Ok((nodes(&list, "/workflow_runs").to_vec(), next.is_none()))
+    }
+
     /// The review job's runs on `workflow_dispatch` in `repo` since the start
     /// of the previous day (UTC), one page read once a pass; none where they
     /// fill more than it. Each listed run of the job that names a pull
@@ -311,12 +335,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         let workflow =
             review_workflow(self.config, repo).context("review runs without a review workflow")?;
-        let since = (self.now - time::Duration::days(1)).date();
-        let url = format!(
-            "{API_ROOT}repos/{repo}/actions/workflows/{workflow}/runs?event={DISPATCH_EVENT}&created=%3E%3D{since}&per_page={REVIEW_DISPATCH_READS}"
-        );
-        let (list, next) = self.get_url(&url, slim_runs, false)?;
-        let page = nodes(&list, "/workflow_runs");
+        let (page, whole) = self.review_dispatch_page(repo, false)?;
         let (path, title) = (
             format!("{WORKFLOWS_DIR}{workflow}"),
             format!("{REVIEW} {repo}#").to_ascii_lowercase(),
@@ -325,7 +344,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && Some(workflow) == self.config.policy.review_caller_workflow.as_deref()
             && self.config.policy.wip.is_some();
         let reserved = match self.reservations_counted() {
-            true => self.review_reservations(repo, page)?,
+            true => self.review_reservations(repo, &page)?,
             false => 0,
         };
         self.reviewing += reserved;
@@ -340,7 +359,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     && (text(r, "/display_title").to_ascii_lowercase()).starts_with(&title)
             })
             .count();
-        let runs = next.is_none().then(|| page.to_vec());
+        let runs = whole.then_some(page);
         if runs.is_none() {
             self.review_unread.get_or_insert(format!(
                 "the review job has more runs in {repo} since yesterday than the {REVIEW_DISPATCH_READS} read"
@@ -554,11 +573,15 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// admitted ([`Self::admits`]) before anything is written: what came of
     /// it, and whether it was taken, or in a preview would be.
     pub(super) fn take_review(&mut self, review: &Deferred) -> Result<(Option<String>, bool)> {
+        let refresh = review.pull["reviewRequest"]["refresh"] == true;
         self.rest.start_kind(review.action);
         if let Some(apply) = &self.apply {
             apply.dispatcher.start_kind(review.action);
         }
         if let Some(held) = self.caps.and_then(|caps| caps.check(Kind::Dispatch)) {
+            return Ok((Some(held), false));
+        }
+        if refresh && let Some(held) = self.caps.and_then(|caps| caps.check(Kind::Write)) {
             return Ok((Some(held), false));
         }
         if let Err(why) = self.admits() {
@@ -571,9 +594,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         }
         let before = self.writes;
         let (repo, pull) = (review.repo.as_str(), &review.pull);
+        let mut fresh_comments = None;
         let stack_guard =
             self.config.policy.stack_recovery && text(pull, "/author/login") == self.config.bot;
-        if stack_guard
+        if refresh
+            || stack_guard
             || ordinary_reviews(self.config, repo)
             || self.config.policy.hold_dependencies
         {
@@ -599,6 +624,33 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             {
                 return Ok((Some(format!("not started: {why}")), false));
             }
+            if refresh {
+                let Some(comments) = self.refresh_current(repo, pull, &current)? else {
+                    return Ok((
+                        Some("not started: fresh-review evidence changed".into()),
+                        false,
+                    ));
+                };
+                let current_marker = find_marker(&comments, &self.config.bot);
+                if current_marker != review.marker
+                    || self.review_unlisted(pull, &comments).action != REVIEW
+                {
+                    return Ok((
+                        Some(
+                            "not started: another pass changed the review or round reservation"
+                                .into(),
+                        ),
+                        false,
+                    ));
+                }
+                if !self.refresh_runs_clear(repo, pull)? {
+                    return Ok((
+                        Some("not started: another review or incomplete run history".into()),
+                        false,
+                    ));
+                }
+                fresh_comments = Some(comments);
+            }
         }
         let done = match &self.apply {
             None => {
@@ -622,13 +674,24 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 done.map(Some)
             }
             Some(_) => self
-                .review_start(repo, pull, (&review.marker, &review.comments))
+                .review_start(
+                    repo,
+                    pull,
+                    (
+                        &review.marker,
+                        fresh_comments.as_ref().unwrap_or(&review.comments),
+                    ),
+                )
                 .map(Some),
         };
         if let Some(caps) = self.caps
             && (self.apply.is_none() || self.writes > before)
         {
             caps.count(Kind::Dispatch);
+            // A refresh adds coordination writes to an already-reviewed PR.
+            if refresh {
+                caps.count(Kind::Write);
+            }
         }
         let done = done?;
         let ran = done.as_ref().is_none_or(|d| !d.starts_with("not "));

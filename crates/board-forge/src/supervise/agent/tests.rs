@@ -384,8 +384,13 @@ impl Api for Fake {
         }
         let n = variables["number"].as_u64().unwrap();
         if query.contains("pullRequest(number:") {
+            let late = self.objects.get("late conflict").filter(|_| {
+                self.calls.borrow().iter().any(|(m, path, _)| {
+                    m == "POST" && path == "/repos/example/operator/issues/7/comments"
+                })
+            });
             return Ok(
-                json!({"repository": {"pullRequest": self.objects.get("conflict").cloned().unwrap_or(Value::Null)}}),
+                json!({"repository": {"pullRequest": late.or_else(|| self.objects.get("conflict"))}}),
             );
         }
         Ok(json!({"repository": {"issue": self.issues.get(&n).cloned().unwrap_or(Value::Null)}}))

@@ -210,8 +210,11 @@ impl Ledger {
         for (entry, line) in self.entries[start..].iter_mut().zip(lines) {
             entry.line = one_line(line.strip_prefix("- ").unwrap_or(line));
         }
-        self.entries
-            .retain(|e| !e.line.ends_with(": not attempted"));
+        self.entries.retain(|e| {
+            !(e.line.ends_with(": not attempted")
+                || e.action == crate::poll::review_refresh::ACTION
+                    && e.line.starts_with("skipped "))
+        });
     }
 }
 
