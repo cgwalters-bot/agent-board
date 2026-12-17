@@ -841,7 +841,18 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                     {
                         eprintln!("warning: pass outcome not written: {error:#}");
                     }
-                    saved?
+                    let report = saved?;
+                    if args.apply
+                        && let (Ok(own), Some(attempt)) = (own_run(), run_attempt())
+                    {
+                        use board_forge::supervise::health::measure::{LOG_PREFIX, pass_log};
+                        let _ = writeln!(
+                            std::io::stderr().lock(),
+                            "{LOG_PREFIX}{}",
+                            pass_log(&report, own.id, attempt)
+                        );
+                    }
+                    report
                 }
             }
         }

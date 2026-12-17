@@ -74,6 +74,10 @@ impl Run {
         (&self.repository, self.id)
     }
 
+    pub(super) fn pool(&self) -> &str {
+        &self.pool
+    }
+
     pub(super) fn json(&self) -> Value {
         let mut out = json!({"item": self.item, "kind": self.kind, "pool": self.pool,
             "run": {"repository": self.repository, "id": self.id}});

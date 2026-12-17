@@ -4912,6 +4912,25 @@ pub struct Report {
 }
 
 impl Report {
+    /// Attribute dispatches only when every confirmed start has a distinct
+    /// receipt. A start without a run ID cannot identify a workflow dispatch.
+    pub(crate) fn confirmed_dispatch_pools(&self) -> Option<BTreeMap<&str, u64>> {
+        // A lost dispatch response may have started work without leaving a
+        // receipt. Do not claim complete attribution after an operation error.
+        if self.failures != 0 || self.degradation.is_some() {
+            return None;
+        }
+        let mut seen = BTreeSet::new();
+        let mut pools = BTreeMap::new();
+        for run in &self.started {
+            if !seen.insert(run.id()) {
+                return None;
+            }
+            *pools.entry(run.pool()).or_default() += 1;
+        }
+        (seen.len() as u64 == self.effects.starts.values().sum::<u64>()).then_some(pools)
+    }
+
     /// Collapse repeated transport diagnostics without losing other decisions
     /// or the receipt indices attached to them.
     fn remove_operation_failures(&mut self, message: &str) {

@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod diagnostics;
+pub mod measure;
 mod signatures;
 
 /// Each check, in report order, with what to do when it fails.
@@ -121,6 +122,7 @@ pub const CHECKS: &[(&str, &str)] = &[
         "scheduled",
         "Read the failing job of the scheduled workflow that keeps failing.",
     ),
+    (measure::OPTION, ""),
     (
         "unset",
         "Set each listed option in the caller's config, or confirm it is meant to stay off.",
@@ -129,6 +131,8 @@ pub const CHECKS: &[(&str, &str)] = &[
 
 /// The checks whose settings may be left out, reported "Not configured.".
 const OPTIONAL_CHECKS: &[&str] = &["release", "idle", "stuck", "capacity", "needs-supervisor"];
+/// The checks that only warn: the agent reads them on the sweep.
+const WARN_ONLY: &[&str] = &["infrastructure", "unset", "capacity"];
 /// A run still listed as unfinished after this long is left out of the runs
 /// check: GitHub has refused both cancel and force-cancel on such runs, so
 /// nothing can clear them and they would keep the check red for ever.
@@ -242,7 +246,15 @@ pub fn evaluate(snapshot: &Snapshot, now: i64, limits: &Limits) -> Vec<Value> {
     let older = |v: &Value, hours: f64| age(v).is_some_and(|a| a > hours);
     CHECKS
         .iter()
+        .filter(|(id, _)| *id != measure::OPTION || snapshot.observations.contains_key(*id))
         .map(|&(id, action)| {
+            if id == measure::OPTION {
+                let measurement = snapshot.observations.get(id).and_then(|v| v.as_ref()).and_then(|items| items.first());
+                let complete = measurement.and_then(|m| m["incomplete"].as_array()).is_some_and(Vec::is_empty);
+                // Only the sweep reads the measurement: missing it starts no run.
+                return json!({"id": id, "status": if complete { "ok" } else { "warn" },
+                    "evidence": [], "measurement": measurement});
+            }
             let Some(Some(items)) = snapshot.observations.get(id) else {
                 return unavailable(id, action, snapshot.previous.as_deref(), now, limits);
             };
@@ -512,7 +524,7 @@ pub fn evaluate(snapshot: &Snapshot, now: i64, limits: &Limits) -> Vec<Value> {
             evidence.truncate(limits.max_evidence);
             let status = if bad.is_empty() {
                 "ok"
-            } else if ["infrastructure", "unset", "capacity"].contains(&id)
+            } else if WARN_ONLY.contains(&id)
                 || bad
                     .iter()
                     .all(|i| truthy(&i["missing"]) || truthy(&i["override"]))
@@ -559,7 +571,7 @@ const OPEN_PULLS: &str = r#"query($owner: String!, $name: String!) { repository(
     mergeQueueEntry { enqueuedAt state headCommit { oid } }
     labels(first: 30) { nodes { name } }
     timelineItems(itemTypes: [LABELED_EVENT], last: 50) { nodes { ... on LabeledEvent { createdAt label { name } } } }
-    comments(last: 10) { nodes { databaseId url body createdAt updatedAt author { login } } }
+    comments(last: 10) { totalCount nodes { databaseId url body createdAt updatedAt author { login } } }
   } }
 } }"#;
 
@@ -946,13 +958,24 @@ impl Collector<'_> {
     /// The bot's open pull requests in the followed repositories, one
     /// query a repository for their queue, merge state, labels and latest
     /// comments, instead of a request per pull request.
+    fn open_pull_page(&self, repo: &str) -> Result<Value> {
+        let read = || {
+            let (owner, name) = repo.split_once('/').context("repository")?;
+            let data = self.query(OPEN_PULLS, json!({"owner": owner, "name": name}))?;
+            Ok(data["repository"]["pullRequests"].clone())
+        };
+        if self.s.effectiveness {
+            self.once(&format!("open pulls {repo}"), read)
+        } else {
+            read()
+        }
+    }
+
     fn open_pulls(&self) -> Result<Vec<Value>> {
         let value = self.once("open pulls", || {
             let mut all = vec![];
             for repo in &self.s.follow {
-                let (owner, name) = repo.split_once('/').context("repository")?;
-                let data = self.query(OPEN_PULLS, json!({"owner": owner, "name": name}))?;
-                let pulls = &data["repository"]["pullRequests"];
+                let pulls = self.open_pull_page(repo)?;
                 ensure!(
                     pulls["pageInfo"]["hasNextPage"] == false,
                     "open PRs truncated"
@@ -970,21 +993,32 @@ impl Collector<'_> {
         Ok(value.as_array().cloned().unwrap_or_default())
     }
 
+    fn recent_pull_page(&self, repo: &str, after: &Value) -> Result<Value> {
+        let read = || {
+            let (owner, name) = repo.split_once('/').context("repository")?;
+            let data = self.query(
+                RECENT_PULLS,
+                json!({"owner": owner, "name": name, "after": after}),
+            )?;
+            Ok(data["repository"]["pullRequests"].clone())
+        };
+        if self.s.effectiveness {
+            self.once(&format!("recent pulls {repo} {after}"), read)
+        } else {
+            read()
+        }
+    }
+
     /// Pull requests updated within the lookback, newest first, read in pages
     /// until one reaches past it. More than maxPages of them is incomplete.
     fn recent_pulls(&self) -> Result<Vec<Value>> {
         let value = self.once("recent pulls", || {
             let mut all = vec![];
             for repo in &self.s.follow {
-                let (owner, name) = repo.split_once('/').context("repository")?;
                 let mut after = Value::Null;
                 for page in 0.. {
                     ensure!(page < self.s.limits.max_pages, "recent PRs truncated");
-                    let data = self.query(
-                        RECENT_PULLS,
-                        json!({"owner": owner, "name": name, "after": after}),
-                    )?;
-                    let pulls = &data["repository"]["pullRequests"];
+                    let pulls = self.recent_pull_page(repo, &after)?;
                     let nodes = pulls["nodes"].as_array().context("recent PRs")?;
                     let recent: Vec<&Value> = nodes
                         .iter()
@@ -1924,6 +1958,11 @@ pub fn collect(
     now: i64,
     previous: Option<Vec<Value>>,
 ) -> Snapshot {
+    let measured = s
+        .effectiveness
+        .then(|| measure::previous(previous.as_deref()))
+        .flatten()
+        .cloned();
     let c = Collector {
         api,
         s,
@@ -2047,6 +2086,11 @@ pub fn collect(
     capture("unset", &|_| {
         Ok(s.unset.iter().map(|o| json!({"option": o})).collect())
     });
+    if s.effectiveness {
+        capture(measure::OPTION, &|_| {
+            Ok(vec![c.effectiveness(measured.as_ref())?])
+        });
+    }
     snapshot
 }
 

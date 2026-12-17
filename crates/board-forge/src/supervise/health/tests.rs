@@ -64,7 +64,16 @@ fn recorded_reduced_snapshots_healthy_and_unavailable_observations() {
             })
             .collect();
         let result = check(&with(id, Some(items.clone())), id, now);
-        let expected = if ["infrastructure", "unset", "capacity"].contains(&id.as_str()) {
+        if id == measure::OPTION {
+            assert_eq!(result["status"], "warn");
+            assert_eq!(result["evidence"], json!([]));
+            assert!(result.get("suggested_action").is_none());
+            assert_eq!(check(&with(id, None), id, now)["status"], "warn");
+            let complete = with(id, Some(vec![json!({"incomplete": []})]));
+            assert_eq!(check(&complete, id, now)["status"], "ok");
+            continue;
+        }
+        let expected = if WARN_ONLY.contains(&id.as_str()) {
             "warn"
         } else {
             "fail"
@@ -1767,6 +1776,7 @@ fn the_overall_deadline_leaves_observations_unavailable_without_further_requests
     let (_, now) = recorded();
     let mut s = settings();
     s.limits.capacity_margin_percent = Some(CAPACITY_MARGIN);
+    s.effectiveness = true;
     let time = Cell::new(now);
     let clock = || time.get();
     let fake = Fake::new(|_: &str, _: &str, _: &Value| -> Result<Value> {
@@ -1788,18 +1798,19 @@ fn the_collector_has_a_bounded_request_budget_and_writes_nothing() {
     let (_, now) = recorded();
     let mut s = settings();
     s.limits.max_requests = 2;
+    s.effectiveness = true;
     s.limits.capacity_margin_percent = Some(CAPACITY_MARGIN);
     let clock = || now;
     let fake = Fake::new(|_: &str, _: &str, _: &Value| -> Result<Value> { bail!("HTTP 403") });
     let bounded = Bounded::new(&fake, &s.limits, &clock);
     let snapshot = collect(&bounded, &s, "main", now, None);
     assert_eq!(fake.calls.borrow().len(), 2);
-    // Only `unset` is read from the settings, not the API.
+    // Only `unset` reads settings; a measurement with no reads is all null.
     assert!(
         snapshot
             .observations
             .iter()
-            .all(|(id, o)| o.is_none() == (id != "unset"))
+            .all(|(id, o)| o.is_none() != ["unset", measure::OPTION].contains(&id.as_str()))
     );
     assert!(
         evaluate(&snapshot, now, &s.limits)
@@ -1812,6 +1823,36 @@ fn the_collector_has_a_bounded_request_budget_and_writes_nothing() {
             .is_err()
     );
     assert!(bounded.graphql("mutation { x }", json!({})).is_err());
+}
+
+#[test]
+fn disabled_effectiveness_does_not_add_health_reads_or_findings() {
+    let (_, now) = recorded();
+    let mut s = settings();
+    assert!(!s.effectiveness);
+    let run = |s: &Settings| {
+        let fake =
+            Fake::new(|_: &str, _: &str, _: &Value| -> Result<Value> { bail!("unavailable") });
+        let report = collect(&fake, s, "main", now, None);
+        (evaluate(&report, now, &s.limits), fake.calls.into_inner())
+    };
+    let (off, reads) = run(&s);
+    assert!(!off.iter().any(|c| c["id"] == measure::OPTION));
+    assert!(!s.unset.iter().any(|name| name == measure::OPTION));
+    assert!(
+        !reads
+            .iter()
+            .any(|c| c.contains("runs?branch=main&created="))
+    );
+    s.effectiveness = true;
+    let (on, extra) = run(&s);
+    assert!(extra.starts_with(&reads) && extra.len() > reads.len());
+    assert_eq!(
+        off,
+        on.into_iter()
+            .filter(|c| c["id"] != measure::OPTION)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

@@ -121,15 +121,26 @@ mod tests {
             ("o/runner", 7),
             None,
         );
-        let mut partial = Report {
-            failures: 1,
-            ..Report::default()
-        };
+        let mut partial = Report::default();
         partial.started.extend(started);
+        partial.effects.starts.insert("implement".into(), 1);
+        assert_eq!(
+            partial.confirmed_dispatch_pools(),
+            Some(std::collections::BTreeMap::from([("claude", 1)]))
+        );
         // The second start's dispatch named no run, as a dedicated review
         // workflow's does: counted, not listed.
-        partial.effects.starts.insert("implement".into(), 1);
         partial.effects.starts.insert("review".into(), 1);
+        assert_eq!(partial.confirmed_dispatch_pools(), None);
+        assert_eq!(
+            Report {
+                failures: 1,
+                ..Report::default()
+            }
+            .confirmed_dispatch_pools(),
+            None
+        );
+        partial.failures = 1;
         partial.not_ready.insert("pr-open".into(), 3);
         let succeeded = Report {
             failures: 0,
