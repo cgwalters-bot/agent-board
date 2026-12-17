@@ -55,7 +55,12 @@ The steps of a train, each a pass:
    pin's version is read from the "`NAME vX.Y.Z`" on its line or, failing
    that, from Dependabot's "`# vX.Y.Z`" right after it, which moves with it
    (the release's pins only: beside a caller's pin of the wrappers it is the
-   wrappers' tag); pins or versions that disagree stall the train.
+   wrappers' tag); pins that disagree or lack a version stall the train.
+   The halt comment points to the pass log and asks a person to pin the
+   wrappers to one released version. Only the pass log shows the pins,
+   with file, line and version information for up to 20 entries and a count
+   of the rest. The train doesn't follow a release cut outside the train
+   in this case, and logs the same details without making extra API requests.
    With `secureHost` configured, also move secure-host action references on
    `uses:` lines of the configured wrapper files (strings in a test file are
    left alone) directly to `cgwalters-forge/actions/secure-host`

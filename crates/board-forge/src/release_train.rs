@@ -44,6 +44,8 @@ const COMMENT_CAPACITY: u64 = COMMENT_PAGES * PAGE_SIZE;
 const HALTED: &str = "Halted: ";
 /// The requests a halt keeps for its label and comment.
 const HALT_REQUESTS: u32 = 2;
+/// Most wrapper pin locations to print when the wrappers lack a single pin.
+const WRAPPER_PIN_LOG_LIMIT: usize = 20;
 /// Bound the number of repositories in a single head query.
 const HEAD_BATCH_SIZE: usize = 25;
 pub const CACHE_SCHEMA: &str = "agent-board.release-train-cache.v1";
@@ -1486,24 +1488,26 @@ fn bare_is_project(target: &str, project: &str) -> bool {
     target.split_once('/').map(|(_, name)| name) == Some(project)
 }
 
-/// The one pin of `target`'s workflows in `files`, a tag or a commit, and
-/// the version it is: the tag's, or the `<project> vX.Y.Z` beside a commit
-/// on its line, or failing that, in a pin of the project's own repository,
-/// a `# vX.Y.Z` right after the commit.
-pub fn pin_of(files: &[(String, String)], target: &str, project: &str) -> Result<Pin> {
+/// Each pin of `target`'s workflows in `text`: where it starts, the tag or
+/// commit, and the version beside it, if any: the tag's, or the
+/// `<project> vX.Y.Z` beside a commit on its line, or failing that, in a pin
+/// of the project's own repository, a `# vX.Y.Z` right after the commit.
+fn pins_in<'t>(
+    text: &'t str,
+    target: &str,
+    project: &str,
+) -> Vec<(usize, &'t str, Option<&'t str>)> {
     let uses = format!("{target}/.github/workflows/");
     let named = format!("{project} ");
     let bare = bare_is_project(target, project);
-    let mut pins = BTreeSet::new();
-    let mut versions = BTreeSet::new();
-    for (_, text) in files {
-        let line_end = |s: &str| s.find(['\n', '\r']).unwrap_or(s.len());
-        let found = matches(text, &uses, |s| {
-            let at = workflow_at(s, uses.len())?;
-            let pin = pin_at(&s[at..])?;
-            Some(at + pin.len() + line_end(&s[at + pin.len()..]))
-        });
-        for (start, len) in found {
+    let line_end = |s: &str| s.find(['\n', '\r']).unwrap_or(s.len());
+    let found = matches(text, &uses, |s| {
+        let at = workflow_at(s, uses.len())?;
+        let pin = pin_at(&s[at..])?;
+        Some(at + pin.len() + line_end(&s[at + pin.len()..]))
+    });
+    found
+        .map(|(start, len)| {
             let s = &text[start..start + len];
             let at = workflow_at(s, uses.len()).unwrap_or_default();
             let pin = pin_at(&s[at..]).unwrap_or_default();
@@ -1514,6 +1518,18 @@ pub fn pin_of(files: &[(String, String)], target: &str, project: &str) -> Result
                     bare.then(|| rest.strip_prefix(BARE_VERSION).and_then(version_at))?
                 }),
             };
+            (start, pin, version)
+        })
+        .collect()
+}
+
+/// The one pin of `target`'s workflows in `files`, a tag or a commit, and
+/// the version it is, as [`pins_in`] reads them.
+pub fn pin_of(files: &[(String, String)], target: &str, project: &str) -> Result<Pin> {
+    let mut pins = BTreeSet::new();
+    let mut versions = BTreeSet::new();
+    for (_, text) in files {
+        for (_, pin, version) in pins_in(text, target, project) {
             pins.insert(pin.to_owned());
             versions.insert(version.map(str::to_owned));
         }
@@ -3196,6 +3212,42 @@ impl Pass<'_> {
         })
     }
 
+    /// Read the wrappers' pin without spending any requests. Details belong
+    /// in the pass log, not in the stall reason shown on the tracking issue.
+    fn wrapper_pin(&mut self, files: &[(String, String)]) -> Result<Pin> {
+        let c = self.config;
+        let (target, project) = (&c.release.repository, c.project());
+        let error = match pin_of(files, target, project) {
+            Err(e) if e.is::<Stall>() => e,
+            pinned => return pinned,
+        };
+        let mut count = 0;
+        for (path, text) in files {
+            for (at, pin, version) in pins_in(text, target, project) {
+                if count < WRAPPER_PIN_LOG_LIMIT {
+                    let line = text[..at].matches('\n').count() + 1;
+                    let version = match version {
+                        Some(_) if pin.starts_with('v') => String::new(),
+                        Some(version) => format!(" (v{version})"),
+                        None => " (version missing)".into(),
+                    };
+                    self.log(&format!("wrapper pin: {path:?}:{line} {pin}{version}"))?;
+                }
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Err(error);
+        }
+        if count > WRAPPER_PIN_LOG_LIMIT {
+            let omitted = count - WRAPPER_PIN_LOG_LIMIT;
+            self.log(&format!("{omitted} more wrapper pins not listed"))?;
+        }
+        stall(format!(
+            "{error}. The wrappers' pins disagree or omit version information; see the pass log and pin them all to one released version"
+        ))
+    }
+
     /// The version the wrappers pin, when it is behind the latest release
     /// `tag` and so to be followed.
     fn behind(&mut self, tag: &str, current: &str) -> Result<Option<String>> {
@@ -3205,7 +3257,7 @@ impl Pass<'_> {
         }
         let wrapped = self.default_branch(&c.wrappers.repository)?;
         let files = self.contents(&c.wrappers.repository, &wrapped, &c.wrappers.files)?;
-        let pinned = pin_of(&files, &c.release.repository, c.project())?.version;
+        let pinned = self.wrapper_pin(&files)?.version;
         if !older(&pinned, current)? {
             return Ok(None);
         }
@@ -3736,6 +3788,8 @@ impl Pass<'_> {
                 let target = &c.release.repository;
                 let url = self.open(&c.wrappers, branch, &text, |pass, sha| {
                     let files = pass.contents(&c.wrappers.repository, sha, &c.wrappers.files)?;
+                    // Keep wrapper-specific diagnostics separate from repinning.
+                    pass.wrapper_pin(&files)?;
                     match &host {
                         Some(merge) => {
                             let moved = repin_release(&files, target, project, &to, false)?;

@@ -920,6 +920,74 @@ fn applied_passes_write_what_train_cjs_wrote() {
     }
 }
 
+#[test]
+fn mixed_wrapper_pins_halt_with_details_only_in_pass_log() {
+    let job = ".github/workflows/cgwalters-agentic-job.yml";
+    let review = ".github/workflows/cgwalters-review.yml";
+    let wrapper = format!(
+        "/repos/cgwalters-forge/actions/contents/{job}?ref=53194b6ef757138027b8e4a7cca110cdfff08b19"
+    );
+    let recorded = fixture("wrappers-887");
+    let old_pin = "258dc11ca7fe1798836976c0424274d1498e22cb";
+    let unversioned = "e".repeat(40);
+    let original = decode(&recorded["responses"][&wrapper]["content"]).unwrap();
+    let conflicting_version = "v0.6.0";
+    for (pin, note, extra, listed) in [
+        (unversioned.as_str(), "from main", 0, 6),
+        (&unversioned, "from main", 20, 20),
+        (old_pin, conflicting_version, 0, 6),
+    ] {
+        let text = original.replacen(
+            &format!("{old_pin} # v0.6.2"),
+            &format!("{pin} # {note}"),
+            1,
+        );
+        let text = format!(
+            "{text}\n{}",
+            "uses: cgwalters-forge/agentic-job/.github/workflows/review.yml@v0.6.1\n".repeat(extra)
+        );
+        let f = edited(
+            "wrappers-887",
+            &[(
+                &wrapper,
+                json!({"encoding": "base64", "content": base64(&text)}),
+            )],
+        );
+        let out = replay(&f, true).unwrap();
+        let halt = out
+            .lines()
+            .find(|l| l.starts_with("comment on ") && l.contains(HALTED))
+            .unwrap_or_else(|| panic!("{out}"));
+        for detail in [job, review, old_pin, pin, conflicting_version, "v0.6.1"] {
+            assert!(!halt.contains(detail), "{halt}");
+        }
+        assert_eq!(
+            out.lines()
+                .filter(|l| l.starts_with("POST "))
+                .collect::<Vec<_>>(),
+            [
+                "POST /repos/cgwalters-forge/tracker/issues/880/labels",
+                "POST /repos/cgwalters-forge/tracker/issues/880/comments",
+            ],
+            "{out}"
+        );
+        let details: Vec<_> = out
+            .lines()
+            .filter(|l| l.contains(job) || l.contains(review))
+            .collect();
+        assert_eq!(details.len(), listed, "{out}");
+        assert!(
+            details.iter().any(|l| {
+                l.contains(job)
+                    && l.contains(":364")
+                    && l.contains(pin)
+                    && (pin != old_pin || l.contains(conflicting_version))
+            }),
+            "{out}"
+        );
+    }
+}
+
 /// The recorded state with one response replaced.
 fn edited(name: &str, edits: &[(&str, Value)]) -> Value {
     let mut fixture = fixture(name);
