@@ -281,6 +281,12 @@ enum RerunJobs {
     Failed,
 }
 
+struct CheckRerun {
+    jobs: RerunJobs,
+    recovery: bool,
+    checks: BTreeMap<String, String>,
+}
+
 impl RerunJobs {
     /// The Actions API endpoint under `runs/ID/` that asks for these jobs.
     fn endpoint(self) -> &'static str {

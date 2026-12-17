@@ -68,6 +68,9 @@ pub struct Marker {
     /// a request is refused: an ambiguous POST must never be repeated.
     pub checks_runs: Vec<u64>,
 
+    /// Reserved runs whose pre-agent failure is being retried on attempt 3.
+    pub checks_recovery: Vec<u64>,
+
     pub checks_at: Option<String>,
 
     /// Check identities (workflow, event, name) reserved by this receipt.
@@ -251,6 +254,9 @@ impl Marker {
         if let Some(head) = &self.checks_rerun {
             state["checks_rerun"] = plain(head).into();
             state["checks_runs"] = json!(self.checks_runs);
+            if !self.checks_recovery.is_empty() {
+                state["checks_recovery"] = json!(self.checks_recovery);
+            }
             state["checks_at"] = json!(self.checks_at);
             state["checks_keys"] = json!(self.checks_keys);
             state["checks_from"] = json!(self.checks_from);
@@ -441,6 +447,10 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
                 .as_array()
                 .map(|runs| runs.iter().filter_map(Value::as_u64).collect())
                 .unwrap_or_default(),
+            checks_recovery: nodes(&state, "/checks_recovery")
+                .iter()
+                .filter_map(Value::as_u64)
+                .collect(),
             checks_at: state["checks_at"].as_str().map(str::to_owned),
             comments: nodes(&state, "/comments")
                 .iter()

@@ -1115,6 +1115,19 @@ fn check_rerun_receipts_follow_the_check_across_runs_not_the_whole_head() {
         data["event"] = event.into();
         fake.pulls.get_mut(&470).unwrap()["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
             ["nodes"][0]["name"] = check.into();
+        if !expected {
+            // A spent check goes to a fix before reading later failed
+            // checks, so an unreadable job there cannot fail the walk.
+            let nodes = fake.pulls.get_mut(&470).unwrap()["commits"]["nodes"][0]["commit"]
+                ["statusCheckRollup"]["contexts"]["nodes"]
+                .as_array_mut()
+                .unwrap();
+            let mut unreadable = nodes[0].clone();
+            unreadable["name"] = "zz-unreadable".into();
+            unreadable["detailsUrl"] =
+                format!("https://github.com/{REPO}/actions/runs/79/job/89").into();
+            nodes.push(unreadable);
+        }
         let mut cfg = config();
         cfg.policy.reruns = legacy;
         cfg.policy.check_reruns = !legacy;
@@ -1246,8 +1259,8 @@ fn check_rerun_receipts_follow_the_check_across_runs_not_the_whole_head() {
 
 #[test]
 fn check_reruns_share_run_reads_and_posts_for_failed_matrix_jobs() {
-    // Only the review rerun path reruns all of a review run's jobs; a
-    // check retry must not replay its successful review or publication.
+    // A check retry must not replay a successful review or publication
+    // when the failure is in a job other than the review agent's.
     for review in [false, true] {
         let mut fake = failed_check_github();
         let contexts = &mut fake.pulls.get_mut(&470).unwrap()["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
@@ -1313,6 +1326,319 @@ fn check_reruns_share_run_reads_and_posts_for_failed_matrix_jobs() {
             50
         );
         assert!(dispatcher.writes.borrow().is_empty());
+    }
+}
+
+#[test]
+fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
+    let name = "review / agent / agent";
+    let run_path = format!("repos/{REPO}/actions/runs/77");
+    let job_path = format!("repos/{REPO}/actions/jobs/88");
+    let comments_path = format!("repos/{REPO}/issues/470/comments?per_page=100");
+    let receipt = |id, state: &Value| json!({"id": id, "user": {"login": BOT}, "body": marker_body(state, "Retry.")});
+    let first = json!({"checks_rerun": HEAD, "checks_runs": [77],
+        "checks_keys": [json!([42, REVIEW_EVENT, name]).to_string()],
+        "checks_at": "2026-10-12T01:55:00Z"});
+    let mut recovery = first.clone();
+    recovery["checks_recovery"] = json!([77]);
+    for (case, attempt, agent, prior, expected) in [
+        (
+            "first failure after prose published",
+            1,
+            "failure",
+            false,
+            "rerun-failed-jobs",
+        ),
+        (
+            "first failure at run read limit",
+            1,
+            "failure",
+            false,
+            "rerun-failed-jobs",
+        ),
+        (
+            "first failure with incomplete jobs",
+            1,
+            "failure",
+            false,
+            "rerun-failed-jobs",
+        ),
+        (
+            "first failure after result writer ran",
+            1,
+            "failure",
+            false,
+            "rerun-failed-jobs",
+        ),
+        (
+            "first failure with unreadable history",
+            1,
+            "failure",
+            false,
+            "rerun-failed-jobs",
+        ),
+        ("recovery at run read limit", 2, "skipped", true, "fix"),
+        (
+            "recovery with unreadable history",
+            2,
+            "skipped",
+            true,
+            "fix",
+        ),
+        ("first failure", 1, "failure", false, "rerun"),
+        ("before the agent", 2, "skipped", true, "rerun"),
+        ("registration failed", 2, "skipped", true, "rerun"),
+        ("agent reports not started", 2, "failure", true, "rerun"),
+        ("after the agent started", 2, "failure", true, "fix"),
+        ("spent before deleted job", 2, "failure", true, "fix"),
+        ("prose already published", 2, "skipped", true, "fix"),
+        ("prose published in attempt 1", 2, "skipped", true, "fix"),
+        (
+            "earlier dedicated review retry",
+            2,
+            "skipped",
+            false,
+            "rerun",
+        ),
+        ("third request not yet visible", 2, "skipped", true, "wait"),
+        ("third attempt also fails early", 3, "skipped", true, "fix"),
+        ("incomplete jobs read", 2, "skipped", true, "fix"),
+        ("lookalike CI job", 1, "skipped", false, "rerun-failed-jobs"),
+        ("held by write cap", 2, "skipped", true, "capped"),
+        (
+            "older run already retried",
+            1,
+            "failure",
+            false,
+            "rerun-failed-jobs",
+        ),
+    ] {
+        let mut fake = failed_check_github();
+        let check_name = if case == "registration failed" {
+            "review / register"
+        } else {
+            name
+        };
+        fake.pulls.get_mut(&470).unwrap()["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
+            ["nodes"][0]["name"] = check_name.into();
+        if case == "spent before deleted job" {
+            let nodes = fake.pulls.get_mut(&470).unwrap()["commits"]["nodes"][0]["commit"]
+                ["statusCheckRollup"]["contexts"]["nodes"]
+                .as_array_mut()
+                .unwrap();
+            let mut deleted = nodes[0].clone();
+            deleted["name"] = "zz-deleted".into();
+            deleted["detailsUrl"] =
+                format!("https://github.com/{REPO}/actions/runs/79/job/89").into();
+            nodes.push(deleted);
+            fake.missing
+                .push(format!("{API_ROOT}repos/{REPO}/actions/jobs/89"));
+        }
+        let data = &mut fake
+            .rest
+            .get_mut(&format!("{API_ROOT}{run_path}"))
+            .unwrap()
+            .3;
+        data["run_attempt"] = attempt.into();
+        if case != "lookalike CI job" {
+            data["path"] = ".github/workflows/review.yml".into();
+            data["event"] = REVIEW_EVENT.into();
+            let mut current = data.clone();
+            current["id"] = 77.into();
+            let mut history = vec![current.clone()];
+            if case == "older run already retried" {
+                current["id"] = 76.into();
+                current["run_attempt"] = 2.into();
+                history.push(current);
+            } else if case.ends_with("at run read limit") {
+                history.extend((1..REVIEW_RUN_READS).map(|offset| {
+                    let mut older = current.clone();
+                    older["id"] = (77 - offset).into();
+                    older["run_attempt"] = 1.into();
+                    older
+                }));
+            }
+            let path = format!(
+                "repos/{REPO}/actions/workflows/review.yml/runs?head_sha={HEAD}&event={REVIEW_EVENT}&per_page={REVIEW_RUN_READS}"
+            );
+            if case.ends_with("with unreadable history") {
+                fake.failing.push(format!("{API_ROOT}{path}"));
+            }
+            fake.page(&path, None, None, json!({"workflow_runs": history}));
+        }
+        // The check can still link attempt 1 even after attempt 2 has failed.
+        fake.page(
+            &job_path,
+            None,
+            None,
+            json!({"id": 88, "run_id": 77,
+            "name": check_name, "conclusion": "failure", "run_attempt": 1}),
+        );
+        if prior {
+            let mut comments = vec![receipt(4, &first)];
+            if attempt == 3 || expected == "wait" {
+                comments.push(receipt(5, &recovery));
+            }
+            fake.page(&comments_path, None, None, json!(comments));
+        }
+        let mut jobs = json!([
+            {"name": "review / policy / policy", "conclusion": "success"},
+            {"name": "review / register", "conclusion": "success"},
+            {"name": name, "conclusion": "failure", "run_id": 77, "run_attempt": attempt,
+             "steps": [{"name": "The caller's network step", "conclusion": "failure"},
+                       {"name": crate::pass::starts::AGENT_STEP, "conclusion": agent}]}
+        ]);
+        if case == "agent reports not started" {
+            jobs[2]["check_run_url"] = format!("{API_ROOT}repos/{REPO}/check-runs/123").into();
+            fake.page(&format!("repos/{REPO}/check-runs/123/annotations?per_page=100"), None, None,
+                json!([{"annotation_level": "failure", "message": "agentic-job run ended with exit state 4"}]));
+        }
+        if case == "registration failed" {
+            jobs[1]["conclusion"] = "failure".into();
+            jobs[2]["conclusion"] = "skipped".into();
+            jobs[2]["steps"] = json!([]);
+        }
+        let publisher = json!({"name": "review / prose-apply / apply", "conclusion": "success"});
+        if case == "prose already published" {
+            jobs.as_array_mut().unwrap().push(publisher.clone());
+        }
+        let count = jobs.as_array().unwrap().len() + usize::from(case == "incomplete jobs read");
+        fake.page(
+            &format!(
+                "{run_path}/attempts/2/jobs?per_page={}",
+                drafts::MAX_REVIEW_JOBS
+            ),
+            None,
+            None,
+            json!({"total_count": count, "jobs": jobs}),
+        );
+        let earlier = match case {
+            "prose published in attempt 1" | "first failure after prose published" => publisher,
+            "first failure after result writer ran" => json!({
+                "name": format!("review / wrapper / {}", drafts::RESULT_JOB), "conclusion": "success"
+            }),
+            _ => json!({"name": "review / prose-apply", "conclusion": "skipped"}),
+        };
+        let earlier_jobs = if attempt == 1 {
+            vec![jobs[2].clone(), earlier]
+        } else {
+            vec![earlier]
+        };
+        let earlier_count =
+            earlier_jobs.len() + usize::from(case == "first failure with incomplete jobs");
+        fake.page(
+            &format!(
+                "{run_path}/attempts/1/jobs?per_page={}",
+                drafts::MAX_REVIEW_JOBS
+            ),
+            None,
+            None,
+            json!({"total_count": earlier_count, "jobs": earlier_jobs}),
+        );
+        let mut cfg = config();
+        cfg.policy.check_reruns = true;
+        let dispatcher = Fake::default();
+        let caps = caps::Caps::new(caps::Limits {
+            dispatch: None,
+            writes: (expected == "capped").then_some(0),
+            status_changes: None,
+        });
+        let out = run_capped(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            (&[], &[REPO.to_owned()]),
+            applying(&dispatcher),
+            Some(&caps),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(out.errors, 0, "{case}: {:?}", out.lines);
+        if case == "spent before deleted job" {
+            assert!(
+                !fake
+                    .sent
+                    .borrow()
+                    .iter()
+                    .any(|(url, _)| url.ends_with("/actions/jobs/89"))
+            );
+        }
+        let writes = written(&fake.writes);
+        let posts: Vec<_> = writes
+            .iter()
+            .filter(|url| url.contains("/actions/runs/"))
+            .collect();
+        if expected.starts_with("rerun") {
+            let url = format!("POST {run_path}/{expected}");
+            assert_eq!(posts, [&url], "{case}: {:?}", out.lines);
+            let writes = fake.writes.borrow();
+            let body = writes
+                .iter()
+                .find(|(method, _)| method.starts_with("PATCH"))
+                .unwrap()
+                .1["body"]
+                .as_str()
+                .unwrap();
+            let state = parse_marker(MARKER, body).unwrap();
+            assert_eq!(
+                state["checks_recovery"],
+                if attempt == 2 {
+                    json!([77])
+                } else {
+                    Value::Null
+                }
+            );
+            drop(writes);
+            if attempt == 2 {
+                fake.page(
+                    &comments_path,
+                    None,
+                    None,
+                    json!([receipt(4, &first), receipt(99, &state)]),
+                );
+                fake.writes.borrow_mut().clear();
+                let again = run(
+                    &fake,
+                    &fake,
+                    &cfg,
+                    State::default(),
+                    &[],
+                    &[REPO.to_owned()],
+                    applying(&dispatcher),
+                    now(),
+                )
+                .unwrap();
+                assert_eq!(again.errors, 0, "{case}: {:?}", again.lines);
+                assert!(
+                    again
+                        .lines
+                        .iter()
+                        .any(|line| line.contains(RERUN_UNFINISHED)),
+                    "{case}: {:?}",
+                    again.lines
+                );
+                assert!(fake.writes.borrow().is_empty(), "{case}");
+            }
+        } else {
+            assert!(posts.is_empty(), "{case}: {writes:?}");
+            if expected == "capped" {
+                assert!(writes.is_empty(), "{case}: {writes:?}");
+                assert!(
+                    out.lines.iter().any(|line| line.starts_with(CHECK_RERUN)),
+                    "{case}: {:?}",
+                    out.lines
+                );
+            } else {
+                assert!(
+                    out.lines
+                        .iter()
+                        .any(|line| line.contains(&format!(" {expected}:"))),
+                    "{case}: {:?}",
+                    out.lines
+                );
+            }
+        }
     }
 }
 
@@ -1552,6 +1878,7 @@ fn failed_runs_are_re_run_once() {
             ("a failed review run is re-run", true, json!({}), json!({}), ended("failure", RE_RUN), vec![rerun.clone()]),
             ("a cancelled one too", true, json!({"conclusion": "cancelled"}), json!({}), ended("cancelled", RE_RUN), vec![rerun.clone()]),
             ("a refused rerun is said", true, json!({"refused": true}), json!({}), ended("failure", refused), vec![rerun.clone()]),
+            ("a review rerun that never started its agent is recovered", true, json!({"run_attempt": 2, "agent_skipped": true}), json!({}), ended("failure", RE_RUN), vec![rerun.clone()]),
             ("one that failed again goes to a person", true, json!({"run_attempt": 2}), json!({}), again.clone(), labelled.clone()),
             // Once a head: a newer run after one re-run is not re-run.
             ("so does one after a run re-run at the head", true, json!([{}, {"id": 76, "run_attempt": 2}]), json!({}), again.clone(), labelled.clone()),
@@ -1601,6 +1928,21 @@ fn failed_runs_are_re_run_once() {
         };
         let mut listed = Vec::new();
         for mut fields in changes {
+            if fields
+                .as_object_mut()
+                .unwrap()
+                .remove("agent_skipped")
+                .is_some()
+            {
+                fake.page(&format!("repos/{REPO}/actions/runs/77/attempts/2/jobs?per_page={}", drafts::MAX_REVIEW_JOBS), None, None,
+                    json!({"total_count": 2, "jobs": [
+                        {"name": "review / register", "conclusion": "success"},
+                        {"name": "review / agent / agent", "conclusion": "failure", "run_id": 77,
+                         "run_attempt": 2, "steps": [{"name": crate::pass::starts::AGENT_STEP, "conclusion": "skipped"}]}
+                     ]}));
+                fake.page(&format!("repos/{REPO}/actions/runs/77/attempts/1/jobs?per_page={}", drafts::MAX_REVIEW_JOBS), None, None,
+                    json!({"total_count": 1, "jobs": [{"name": "review / prose-apply", "conclusion": "skipped"}]}));
+            }
             if fields.as_object_mut().unwrap().remove("refused").is_some() {
                 let message = json!({"message": "Unable to retry this workflow run"});
                 fake.answers.borrow_mut().insert(

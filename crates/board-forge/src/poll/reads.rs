@@ -4,7 +4,7 @@ use super::*;
 
 /// An optional evidence read may fail without deciding the PR, but must
 /// still honor transport and budget stops for the rest of the walk.
-fn optional_run_evidence(error: &anyhow::Error) -> bool {
+pub(super) fn optional_run_evidence(error: &anyhow::Error) -> bool {
     !crate::pass::budget_spent(error)
         && !error.is::<crate::github::RateLimited>()
         && !error.is::<crate::github::RestExhausted>()

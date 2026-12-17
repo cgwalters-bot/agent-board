@@ -703,7 +703,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let review_step = if unreviewed && !self.config.policy.review_pools.is_empty() {
             self.review_dispatch(repo, &pull, &comments)?
         } else if unreviewed && (self.config.policy.reruns || self.config.policy.unstall) {
-            self.review_rerun(repo, &pull)?
+            self.review_rerun(repo, &pull, &comments)?
                 .map(|(step, run)| (step, Some((run, None))))
         } else {
             None
@@ -754,7 +754,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             );
             if otherwise.action == "wait"
                 && otherwise.reason == NO_REVIEW
-                && let Some((step, run)) = self.review_failure(repo, &pull, &checks)?
+                && let Some((step, run)) = self.review_failure(repo, &pull, &checks, &comments)?
             {
                 review_rerun = run.map(|run| (run, None));
                 decision = Decision {
@@ -805,14 +805,23 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 ..step(
                     CHECK_RERUN,
                     format!(
-                        "failed jobs {} at head {head}, so their failed jobs run once more before a fix round or stop",
+                        "failed jobs {} at head {head}, so {} before a fix round or stop",
                         check_reruns
                             .iter()
-                            .flat_map(|(run, checks)| checks
+                            .flat_map(|(run, retry)| retry
+                                .checks
                                 .values()
                                 .map(move |job| format!("{job} (run {run})")))
                             .collect::<Vec<_>>()
-                            .join(", ")
+                            .join(", "),
+                        if check_reruns
+                            .values()
+                            .any(|retry| matches!(retry.jobs, RerunJobs::All))
+                        {
+                            "review runs with failed agents restart all jobs, and other runs retry only failed jobs"
+                        } else {
+                            "their failed jobs run once more"
+                        }
                     ),
                 )
             };
@@ -1539,6 +1548,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 if let Err(why) = self.admits() {
                     Ok(Some(format!("not re-run: {why}")))
                 } else {
+                    // Only failed jobs: a full rerun evaluates policy again
+                    // and could pin a newer head than this run's instructions
+                    // were written for. Full reruns wait for the run to carry
+                    // its head (cgwalters-forge/tracker#2191).
                     let done =
                         self.rerun(dispatcher, (&caller, run), pool, &fix, RerunJobs::Failed)?;
                     if done == RE_RUN {
