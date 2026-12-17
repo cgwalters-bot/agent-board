@@ -160,7 +160,7 @@ impl Api for Fake {
             }
             let mut writes = self.writes.borrow_mut();
             writes.push(format!("{method} {path}"));
-            let id = writes.len();
+            let mut id = writes.len() as u64;
             if method == "POST" && path.ends_with("/pulls") {
                 let fork = writes
                     .iter()
@@ -182,8 +182,19 @@ impl Api for Fake {
                     self.responses.borrow_mut().insert(key, json!([pr]));
                 }
             }
-            let listing = format!("{path}?per_page=100");
-            if let Some(Value::Array(comments)) = self.responses.borrow_mut().get_mut(&listing) {
+            if method == "POST" && path.ends_with("/comments") {
+                let mut responses = self.responses.borrow_mut();
+                let comments = responses
+                    .entry(path)
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .unwrap();
+                id = comments
+                    .iter()
+                    .filter_map(|c| c["id"].as_u64())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
                 comments.push(json!({"id": id, "user": {"login": self.bot},
                     "body": body["body"], "created_at": self.now}));
             }
@@ -213,6 +224,22 @@ impl Api for Fake {
                     _ => Some(sequence.remove(0)),
                 }
             }
+            // Explicit page responses above let tests simulate a changing or
+            // failed read. Otherwise, slice the issue's stored comment list.
+            None => key.split_once("/comments?per_page=").map(|(path, query)| {
+                let (size, page) = query.split_once("&page=").unwrap();
+                let (size, page): (usize, usize) = (size.parse().unwrap(), page.parse().unwrap());
+                let stored = responses.get(&format!("{path}/comments"));
+                json!(
+                    stored
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .skip((page - 1) * size)
+                        .take(size)
+                        .collect::<Vec<_>>()
+                )
+            }),
             body => body.cloned(),
         };
         let status = match &body {
@@ -782,17 +809,26 @@ fn checks_are_read_after_the_other_facts() {
         1775,
     );
 
-    // A stall the facts decide needs no probe, so it fits the old budget.
-    let mut limited = f.clone();
-    limited["config"]["requestLimit"] = json!(6);
-    let out = replay(&limited, true).unwrap();
-    assert!(
-        out.contains("the version was released while its version bump is still open"),
-        "{out}"
-    );
-    for write in ["labels", "comments"] {
-        let post = format!("POST /repos/cgwalters-forge/tracker/issues/880/{write}");
-        assert!(out.contains(&post), "{out}");
+    // The halt keeps both writes even if it cannot finish a comment read.
+    let comments = "/repos/cgwalters-forge/tracker/issues/880/comments?per_page=100&page=1";
+    for (limit, first_page) in [
+        (6, json!([])),
+        (7, json!(vec![json!({}); 100])),
+        (7, json!({STATUS: 500})),
+    ] {
+        let mut limited = f.clone();
+        limited["config"]["requestLimit"] = json!(limit);
+        limited["responses"][comments] = first_page;
+        let (out, result) = replay_all(&limited, true);
+        assert!(result.is_ok(), "limit {limit}: {result:?}\n{out}");
+        assert!(
+            out.contains("the version was released while its version bump is still open"),
+            "{out}"
+        );
+        for write in ["labels", "comments"] {
+            let post = format!("POST /repos/cgwalters-forge/tracker/issues/880/{write}");
+            assert!(out.contains(&post), "{out}");
+        }
     }
 
     // A check starts on the listed SHA while the train is reading the release.
@@ -1217,14 +1253,14 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
     let issue = "https://github.com/cgwalters-forge/tracker/issues/880";
     let head = "d32f1ecea1a1fcc925f71a19d6eab7ab85e096c1";
     let bump = "/repos/cgwalters-forge/agentic-job/pulls?state=all&head=cgwalters-bot:release-train/v0.6.4&per_page=100";
-    let comments = "/repos/cgwalters-forge/tracker/issues/880/comments?per_page=100";
+    let comments = "/repos/cgwalters-forge/tracker/issues/880/comments";
     let runs = |since: &str| {
         format!(
             "/repos/cgwalters-forge/agentic-job/actions/workflows/release.yml/runs?event=workflow_dispatch&actor=cgwalters-bot&head_sha={head}&created=>={since}&per_page=100"
         )
     };
     let marker = format!("<!-- release-train dispatched v0.6.4 at {head} -->");
-    let record = |login: &str, at: &str| json!([{"id": 1, "user": {"login": login}, "body": format!("Running {marker}"), "created_at": at}]);
+    let record = |login: &str, at: &str| json!([{"id": 201, "user": {"login": login}, "body": format!("Running {marker}"), "created_at": at}]);
     let unreleased = |workspace: &str, edits: &[(&str, Value)]| {
         let recorded = fixture("duplicate-882");
         let mut f = fixture("wrappers-887");
@@ -1259,16 +1295,42 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
         }
         f
     };
-    let halted = |why: &str| {
+    let halt = |why: &str| format!("Halted: {why}. Fix it, then remove the `needs-human` label.");
+    let halted = |why: &str| format!("would: comment on {issue}: {}", halt(why));
+    let page = |n: u64| format!("{comments}?per_page=100&page={n}");
+    let others = |ids: std::ops::Range<u64>| {
+        json!(ids
+            .map(|id| json!({"id": id, "user": {"login": "someone"}, "body": "+1", "created_at": "2026-10-23T09:00:00Z"}))
+            .collect::<Vec<_>>())
+    };
+    let said = |login: &str, body: &str| json!([{"id": 201, "user": {"login": login}, "body": body, "created_at": "2026-10-23T09:00:00Z"}]);
+    let reverted_to = |version: &str| {
         format!(
-            "would: comment on {issue}: Halted: {why}. Fix it, then remove the `needs-human` label."
+            "cgwalters-forge/agentic-job's main is at {version}, not 0.6.4: was its version bump reverted or superseded?"
         )
     };
     let step = |step: &str| format!("{issue} v0.6.4: {step}");
+    let bot_halt = said("cgwalters-bot", &halt(&reverted_to("0.6.3")));
+    // The halt the bot already posted is not posted again; the label is.
+    let repeated = vec![
+        step("release"),
+        format!("label {issue} needs-human"),
+        format!("{issue} already says this halt"),
+        "POST /repos/cgwalters-forge/tracker/issues/880/labels".into(),
+    ];
+    let halts_again = |why: &str| {
+        vec![
+            step("release"),
+            format!("label {issue} needs-human"),
+            format!("comment on {issue}: {}", halt(why)),
+            "POST /repos/cgwalters-forge/tracker/issues/880/labels".into(),
+            "POST /repos/cgwalters-forge/tracker/issues/880/comments".into(),
+        ]
+    };
     let dispatch =
         "POST /repos/cgwalters-forge/agentic-job/actions/workflows/release.yml/dispatches";
-    // The issue has space for the dispatch record, but not an extra notice.
-    let mut crowded = unreleased("0.6.4", &[(comments, json!(vec![json!({}); 98]))]);
+    // The dispatch record can fill page one.
+    let mut crowded = unreleased("0.6.4", &[(comments, others(1..100))]);
     let merged = crowded["responses"][bump].clone();
     unchecked_step(
         &mut crowded,
@@ -1281,8 +1343,65 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
     assert!(out.contains("has had no checks"), "{out}");
     assert!(!out.contains("POST "), "{out}");
     crowded["responses"][bump] = merged;
-    let out = replay(&crowded, true).unwrap();
-    assert!(out.contains(dispatch), "{out}");
+    for (count, required) in [(98, 3), (99, 3), (100, 6)] {
+        crowded["responses"][comments] = others(1..count + 1);
+        // Find the first budget that reaches preflight, with nothing left to write.
+        let reads = (1..100)
+            .find(|limit| {
+                crowded["config"]["requestLimit"] = json!(limit);
+                replay(&crowded, false).is_err_and(|e| e.contains("to record, verify and dispatch"))
+            })
+            .unwrap();
+        crowded["config"]["requestLimit"] = json!(reads + required - 1);
+        for apply in [false, true] {
+            let (out, result) = replay_all(&crowded, apply);
+            assert!(
+                result
+                    .unwrap_err()
+                    .contains("to record, verify and dispatch"),
+                "{out}"
+            );
+            assert!(!out.contains("comment on "), "{out}");
+        }
+        crowded["config"]["requestLimit"] = json!(reads + required);
+        let out = replay(&crowded, true).unwrap();
+        assert!(
+            out.ends_with(&format!("POST {comments}\n{dispatch}\n")),
+            "{out}"
+        );
+        if count == 99 {
+            let mut grew = crowded.clone();
+            grew["responses"][comments] = others(1..101);
+            grew["responses"][page(1)] = json!({SEQUENCE: [others(1..100), others(1..101)]});
+            let (out, result) = replay_all(&grew, true);
+            assert!(out.ends_with(&format!("POST {comments}\n")), "{out}");
+            let error = result.unwrap_err();
+            assert!(error.contains(&format!("{issue}#issuecomment-101, but this pass did not start a run; delete that comment")), "{error}");
+        }
+    }
+
+    for (count, error) in [(999, "no room to read back"), (1000, "1000 comments on")] {
+        let f = unreleased("0.6.4", &[(comments, others(1..count + 1))]);
+        for apply in [false, true] {
+            let (out, result) = replay_all(&f, apply);
+            assert!(result.unwrap_err().contains(error), "{out}");
+            assert!(!out.contains("comment on "), "{out}");
+        }
+    }
+
+    // A comment appended after the new record can fill the last page. It
+    // cannot win the dispatch, so the readback need not look past our record.
+    let mut append_at_bound = unreleased("0.6.4", &[(comments, others(1..999))]);
+    let mut posted_page = others(901..1001);
+    posted_page[98] = record("cgwalters-bot", "2026-10-23T13:50:00Z")[0].clone();
+    posted_page[98]["id"] = json!(999);
+    let before = others(901..999);
+    append_at_bound["responses"][page(10)] = json!({SEQUENCE: [before, before, posted_page]});
+    let out = replay(&append_at_bound, true).unwrap();
+    assert!(
+        out.ends_with(&format!("POST {comments}\n{dispatch}\n")),
+        "{out}"
+    );
 
     let mut side = fixture("wrappers-887")["responses"][bump].clone();
     side[0]["base"]["ref"] = json!("side");
@@ -1445,6 +1564,59 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
             false,
             vec![step("release")],
         ),
+        // tracker#2150: a record past the first page still counts.
+        (
+            unreleased(
+                "0.6.4",
+                &[
+                    (comments, others(1..101)),
+                    (&page(2), record("cgwalters-bot", "2026-10-23T13:50:00Z")),
+                    (&runs("2026-10-23T13:50:00Z"), json!({"workflow_runs": []})),
+                ],
+            ),
+            true,
+            vec![step("wait (release.yml to start)")],
+        ),
+        // tracker#2150: a halt the bot's last halt already says, past the
+        // first page, restores only the label.
+        (
+            unreleased(
+                "0.6.3",
+                &[
+                    (comments, others(1..101)),
+                    (
+                        // Two dispatch preflight scans, then one for the halt.
+                        &page(2),
+                        json!({SEQUENCE: [bot_halt, bot_halt, bot_halt, {STATUS: 500}]}),
+                    ),
+                ],
+            ),
+            true,
+            repeated,
+        ),
+        // A changed halt, or the same said by someone else, is posted.
+        (
+            unreleased(
+                "0.6.3",
+                &[(
+                    comments,
+                    json!([
+                        said("cgwalters-bot", &halt(&reverted_to("0.6.3")))[0],
+                        {"id": 202, "user": {"login": "cgwalters-bot"}, "body": halt(&reverted_to("0.6.5"))},
+                    ]),
+                )],
+            ),
+            true,
+            halts_again(&reverted_to("0.6.3")),
+        ),
+        (
+            unreleased(
+                "0.6.3",
+                &[(comments, said("someone", &halt(&reverted_to("0.6.3"))))],
+            ),
+            true,
+            halts_again(&reverted_to("0.6.3")),
+        ),
         // A bump superseded by another PR's is released once, as that PR merged.
         (
             superseded("0.6.4", &superseding("0.6.4", merge.clone())),
@@ -1533,6 +1705,23 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
             assert_eq!(out, format!("{}\n", expected.join("\n")));
         }
     }
+
+    let f = unreleased(
+        "0.6.4",
+        &[
+            (comments, others(1..101)),
+            (
+                &page(2),
+                json!({SEQUENCE: [record("cgwalters-bot", "2026-10-23T13:50:00Z"), []]}),
+            ),
+        ],
+    );
+    let (out, result) = replay_all(&f, true);
+    assert!(
+        result.unwrap_err().contains("changed while they were read"),
+        "{out}"
+    );
+    assert!(!out.contains("POST "), "{out}");
 }
 
 fn config() -> Config {

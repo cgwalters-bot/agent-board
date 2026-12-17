@@ -121,7 +121,14 @@ into another branch, a failed release run, a reverted or superseded version
 bump, a pin it cannot read, a fork that is not the repository's, a release tag
 off the default branch) labels the tracking issue with the
 stalled label and says why in a comment; the train waits until the label is
-removed. Close the tracking issue to drop a train.
+removed. If a best-effort read finds that the bot's newest halt comment
+already says the same, the pass only restores the label
+([tracker#2150](https://github.com/cgwalters-forge/tracker/issues/2150)).
+Close the tracking issue to drop a train. Preview and apply both check that
+the dispatch record will fit within the bounded comment listing and that the
+observed page count leaves enough requests to verify the record and dispatch.
+The train checks multi-page dispatch listings twice to catch deletions that
+could hide a record; it ignores newer appends in the comparison.
 
 Once a step PR (version bump, secure-host, wrappers, or a caller's bump) has
 been open and unchanged for an hour, the train looks for check runs or commit
