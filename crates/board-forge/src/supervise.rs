@@ -290,6 +290,8 @@ pub struct AgentSettings {
     /// The pool, of the pools file, that the agent's run uses.
     pub pool: String,
     pub cooldown_hours: f64,
+    /// The job exclusive to chat sessions, which do not count once completed.
+    pub session_job: Option<String>,
     /// Where the agent's one comment, its requests, is posted.
     pub requests: IssueRef,
     /// The operator's log, where the executor records every pass.
@@ -357,6 +359,7 @@ pub const AGENT_OPTIONS: &[&str] = &[
     "bugEpic",
     "passFailureRepository",
     "releaseList",
+    "sessionJob",
 ];
 /// The agent object's other keys, without which it stays off or is refused.
 const AGENT_REQUIRED: &[&str] = &["pool", "cooldownHours", "requests", "log"];
@@ -732,6 +735,7 @@ fn agent_settings(value: Option<&Value>) -> Result<Option<AgentSettings>> {
             .as_f64()
             .filter(|h| h.is_finite() && *h > 0.0)
             .context("supervisor agent.cooldownHours: a positive number")?,
+        session_job: optional_string(agent, "sessionJob", "supervisor agent")?,
         requests,
         log,
         kinds,
@@ -1253,6 +1257,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn session_job_is_an_optional_nonempty_name() {
+        for (value, expected) in [
+            (None, Ok(None)),
+            (Some(Value::Null), Ok(None)),
+            (
+                Some(json!("session-endpoint")),
+                Ok(Some("session-endpoint")),
+            ),
+            (Some(json!("")), Err(())),
+            (Some(json!(1)), Err(())),
+        ] {
+            let mut cfg = supervisor();
+            if let Some(value) = &value {
+                cfg["agent"]["sessionJob"] = value.clone();
+            }
+            let loaded = Settings::from_json(&board(), &cfg, None);
+            let actual = loaded.as_ref().map_err(|_| ()).map(|s| {
+                let name = s.agent.as_ref().unwrap().session_job.as_deref();
+                assert_eq!(
+                    s.unset.iter().any(|k| k == "agent.sessionJob"),
+                    name.is_none()
+                );
+                name
+            });
+            assert_eq!(actual, expected, "{value:?}");
+        }
+    }
+
+    #[test]
     fn unset_lists_the_known_options_the_files_leave_out_by_name() {
         let s = settings();
         let mut expected: Vec<String> = POLL_OPTIONS
@@ -1273,6 +1306,7 @@ pub(crate) mod tests {
                 "bugEpic",
                 "passFailureRepository",
                 "releaseList",
+                "sessionJob",
             ]
             .map(|k| format!("agent.{k}")),
         );

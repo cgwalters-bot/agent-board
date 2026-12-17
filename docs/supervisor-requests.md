@@ -432,7 +432,10 @@ delimiter) and keeps its diagnostics on stderr. All but `due` also take
   by the configured `operator` on the locked `agent.requests` issue (not a
   pull request); any other comment is refused. For interactive sessions,
   `--chat` puts a short instruction first: answer the operator first, and
-  sweep only when the operator asks. A chat task that does not fit leaves the
+  sweep only when the operator asks. If the chat ends without any operator
+  request, hand back only `noop`, even if the profile or skill asks for
+  `replace_state`. The caller's chat job must pass `--chat` itself; a
+  release bump alone does not add it. A chat task that does not fit leaves the
   whole health report out, with one line pointing to the saved
   `health-report` artifact; without `--chat` the report is always whole
   and a task that does not fit is refused. Compose does not open a session or
@@ -731,6 +734,7 @@ A complete supervisor file:
   "agent": {
     "pool": "large",
     "cooldownHours": 1,
+    "sessionJob": "session-endpoint",
     "requests": {"repository": "OWNER/tracker", "issue": 5},
     "log": {"repository": "OWNER/operator", "issue": 7},
     "kinds": ["triage", "research"],
@@ -812,7 +816,12 @@ while it is left out, so a dropped or misspelled key is seen:
   requests and log issues are not configured". When it is on, `agent.pool`
   (the pools file's pool the agent's run uses) and `agent.cooldownHours` (how
   long after an agent run a failing check may start another, a positive number) are
-  required. The cooldown applies outside the daily pass. `kinds`, `maxDispatchesPerPass`, `maxDispatchesPerDay`,
+  required. The cooldown applies outside the daily pass. Optional `agent.sessionJob`
+  is the exact name of a job that runs only in chats. A completed run with that
+  job not skipped does not count toward the cooldown. Omit it (or set it to null)
+  to keep counting chats as before. An ongoing chat still blocks other agent runs,
+  including on the daily pass; a queued session job does not mark a chat until
+  it starts. Setting it does not make chats compose with `--chat`. `kinds`, `maxDispatchesPerPass`, `maxDispatchesPerDay`,
   `dailyCaps`, `tracker`, `state`, `project`, `passConfig` and `releaseList` are described below;
   `profile` and `skipUnchangedFailures` under [workflow steps](#workflow-steps).
   The health pass reads `passConfig` too: the `held` check leaves out a draft

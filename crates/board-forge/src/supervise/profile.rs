@@ -169,10 +169,11 @@ pub fn request(event: &Value, prompt: &str, operator: &str, requests: &IssueRef)
 
 /// Chat mode's opening, first so that the sweep guidance does not start a
 /// sweep before the operator can talk to the agent.
-const CHAT: &str = "Chat mode: Answer the operator's request first. If there is no opening request, \
-                    greet the operator briefly and wait for their message.\n\
-                    Treat the sweep instructions below as reference; sweep only when the operator asks.\n\
-                    Keep the same policy and hand-back rules.\n\n";
+/// It stays within its earlier length so that a task that fit then still fits.
+const CHAT: &str = "Chat mode: Answer the operator first, or greet them and wait.\n\
+                    Sweep only when asked; the sweep guidance below is reference.\n\
+                    Keep the policy and rules, but if no request ever comes, hand back only \
+                    `noop`, even if the profile or skill asks for `replace_state`.\n\n";
 /// Stands in for the health report a chat task has no room for.
 const REPORT_OMITTED: &str = "Health report: left out to fit the task; read it in the health workflow's saved `health-report` artifact.\n";
 
@@ -486,8 +487,33 @@ mod tests {
     }
 
     #[test]
+    fn only_chat_opens_with_noop_guidance_for_an_unused_session() {
+        let loaded = LoadedProfile {
+            commit: COMMIT.into(),
+            text: "PROFILE AND SKILL: Always hand back `replace_state`.".into(),
+        };
+        for (chat, request) in [(false, ""), (true, ""), (true, "Look at #9.")] {
+            let text = supervisor_task(&profile(), &loaded, "PLAYBOOK", request, chat).unwrap();
+            let (opening, _) = text.split_once(&loaded.text).unwrap();
+            for guidance in [
+                "if no request ever comes, hand back only `noop`",
+                "even if the profile or skill asks for `replace_state`",
+            ] {
+                assert_eq!(opening.contains(guidance), chat, "{guidance}: {text}");
+            }
+            assert!(text.ends_with(&format!("Operator request (public):\n{request}\n")));
+        }
+    }
+
+    #[test]
     fn a_task_that_fit_before_still_fits_and_only_chat_leaves_the_report_out() {
+        // The chat opening before it asked for `noop`; the opening may not grow.
+        const EARLIER_CHAT: &str = "Chat mode: Answer the operator's request first. If there is no opening request, \
+                                    greet the operator briefly and wait for their message.\n\
+                                    Treat the sweep instructions below as reference; sweep only when the operator asks.\n\
+                                    Keep the same policy and hand-back rules.\n\n";
         use crate::supervise::{agent, health::CHECKS};
+        assert!(CHAT.len() <= EARLIER_CHAT.len());
         let loaded = profile().read(&home()).unwrap();
         let settings = crate::supervise::tests::settings();
         let pools = json!({"large": {"agent": "a", "model": "m", "budget": "1"}, "small": {}});
@@ -504,20 +530,24 @@ mod tests {
             let policy = &task[..task.rfind(REPORT_HEADING).unwrap()];
             for chat in [false, true] {
                 let opening = if chat { CHAT } else { "" };
-                // The task before compose added the commit line; the chat
-                // opening is no longer than it was, so this fit before too.
-                let before = |request: &str| {
+                // The task before compose added the commit line, at the limit
+                // with the earlier opening.
+                let before = |opening: &str, request: &str| {
                     format!(
                         "{opening}{}\n\n{task}\n\nOperator request (public):\n{request}\n",
                         loaded.text
                     )
                 };
-                let request = "x".repeat(MAX_TASK_BYTES - before("").len());
-                assert_eq!(compose(&task, &request, chat).unwrap(), before(&request));
+                let earlier = if chat { EARLIER_CHAT } else { "" };
+                let request = "x".repeat(MAX_TASK_BYTES - before(earlier, "").len());
+                assert_eq!(
+                    compose(&task, &request, chat).unwrap(),
+                    before(opening, &request)
+                );
                 let roomy = compose(&task, "", chat).unwrap();
                 assert!(roomy.starts_with(opening) && roomy.contains(COMMIT));
                 assert!(roomy.contains(&task));
-                let over = format!("{request}x");
+                let over = "x".repeat(MAX_TASK_BYTES - before(opening, "").len() + 1);
                 let text = compose(&task, &over, chat);
                 if !chat {
                     assert!(text.is_err());
