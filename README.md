@@ -11,4 +11,9 @@ Read the same [documentation in this checkout](site/index.md) without the networ
 `agent-board why --store PATH` shows, offline, what blocks each open pull
 request, from a pass's [state store](docs/pass/state-store.md).
 
+On Unix, `agent-board watch` reads unread GitHub notifications until SIGTERM
+without marking them read. With a classic PAT in `GH_TOKEN` (`notifications` or
+`repo` scope), it prints one TSV line per wake: item, reason, and seconds since
+the update. It does not support `--json` or `--jq`.
+
 Apache-2.0 or MIT, at your option.
