@@ -367,7 +367,7 @@ impl Api for Fake {
             .push(("GRAPHQL".into(), String::new(), variables.clone()));
         // A status update's project reads: its history, its items, then a
         // search of each covered repository.
-        if query.contains("viewer{") {
+        if query.contains("viewer{") || query == "query { viewer { login } }" {
             return Ok(json!({"viewer": {"login": "worker"}}));
         }
         // The Priority options, P0 to P3 unless a test sets them.
@@ -399,6 +399,9 @@ impl Api for Fake {
                     json!({"node": {name: {"nodes": nodes, "pageInfo": {"hasNextPage": false}}}}),
                 );
             }
+        }
+        if let Some(id) = variables["id"].as_str() {
+            return Ok(json!({"node": self.objects.get(id)}));
         }
         let n = variables["number"].as_u64().unwrap();
         if query.contains("pullRequest(number:") {

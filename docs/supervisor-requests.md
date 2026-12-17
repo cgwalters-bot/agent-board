@@ -190,8 +190,10 @@ pass reruns a failed run once itself. No job that
 publishes outputs may have started a step. In agentic-job's workflows only
 `run / apply / apply` and `run / submit` hold the write scopes that do; the
 agent job reads only, and the status comment jobs write nothing of the
-agent's. A job of any other name refuses, as it may publish, and every job
-but the agent's must have succeeded or been skipped. The evidence of a loss
+agent's. A job of any other name refuses, as it may publish. Every job
+but the agent's must have succeeded or been skipped, except that a known
+non-publishing job (such as `run / apply / conclude`) may be cancelled
+when the run itself was cancelled. The evidence of a loss
 takes one of two shapes. A run that failed carries only GitHub's failure
 annotation that the runner `… lost communication with the server` or
 `received a shutdown signal` on the agent job; all of its annotations are
@@ -246,8 +248,9 @@ decision to the pull request: it is on the pull request itself, or its text
 names the pull request as a word, `#N` or
 `https://github.com/OWNER/REPO/pull/N`, so `#14` does not name #1460. The
 bot's runs write the description's `Closes` and `Part of` lines, so those tie
-nothing; a decision not tied this way stays with a person. The URL's route,
-`issues` or `pull`, says which of the two GitHub's edit record is read from.
+nothing; a decision not tied this way stays with a person. The executor reads
+the edit record by comment node ID, without paging the source thread, and
+checks that the returned URL names the same issue or pull request and comment.
 The pull request must be open and the bot's, in our space
 (`dispatchRepo`'s owner or the bot's). A quote with a code fence, an HTML
 comment marker, a supervisor note, promotion's receipt name or another
@@ -1090,10 +1093,19 @@ comment markers or the triage-done receipt phrase below: an injected request
 must not forge a bot-authored plan, poll marker or closure receipt. State alone
 allows arbitrary text (including empty memory), bounded by 60,000 characters
 and the batch byte limit. Its action replaces only the configured issue body.
-With `updated_at`, the state issue's `updated_at` as the agent read it, the
+Read the state issue body and its timestamp together, using `agent.state`'s
+repository and issue number:
+
+```sh
+gh api "repos/$repository/issues/$issue" --jq '{body, updated_at}'
+```
+
+Use that response's `body` as the basis for the replacement and pass its
+`updated_at` unchanged. With `updated_at`, the
 executor checks that the issue still has that time in preflight and again
-just before the write. If it doesn't, the executor logs why and skips only
-that replacement; the other requests in the batch still run. The check is
+just before the write. If the time differs or is unreadable, the executor
+logs which happened and skips only that replacement; the other requests in
+the batch still run. The check is
 best effort: GitHub has no conditional issue update, so an edit between the
 final read and the write can still be lost, as can one made in the same
 second the agent read the issue. Omit `updated_at` or send `null` to replace

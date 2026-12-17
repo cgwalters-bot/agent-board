@@ -15,6 +15,11 @@ const MARKER: &str = "agent-board-decision";
 /// A decision, not a transcript.
 const QUOTE_LIMIT: usize = 4_000;
 
+/// Resolve the REST comment's GraphQL node without paging its source thread.
+const EDIT_RECORD: &str = r#"query($id: ID!) {
+  node(id: $id) { ... on IssueComment { id url author { login } lastEditedAt editor { login } } }
+}"#;
+
 /// A comment named by its URL.
 #[derive(Debug, PartialEq)]
 struct Source<'a> {
@@ -81,11 +86,11 @@ pub(super) fn ready(
 ) -> Result<(&'static str, String, Value)> {
     let s = p.settings;
     validate(p, (repo, item, url))?;
-    let Source {
+    let reference @ Source {
         repo: from,
-        pull: on_pull,
         number,
         id,
+        ..
     } = source(url)?;
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let pull = api.get(&format!("/repos/{repo}/pulls/{item}"))?;
@@ -138,23 +143,26 @@ pub(super) fn ready(
     );
     let comment = api.get(&format!("/repos/{from}/issues/comments/{id}"))?;
     // REST times cannot tell an edit in the same second; GitHub's edit
-    // record can, as promotion reads it.
-    let unedited = crate::plan::comment_metadata(
-        &crate::supervise::Graphql(api),
-        &board_core::ItemRef {
-            host: crate::github::DEFAULT_HOST.into(),
-            repository: from.into(),
-            number,
-        },
-        on_pull,
-    )?
-    .iter()
-    .any(|c| {
-        crate::plan::comment_id(&c.url) == Some(id)
-            && crate::plan::written_by(c, &s.operator)
-            && !c.edited
-            && c.editor.is_none()
-    });
+    // record can. Require the exact comment and its thread, not just null
+    // edit fields (which would also be absent if the node didn't resolve).
+    let node_id = comment["node_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .context("The source comment has no node ID")?;
+    let data = api.graphql(EDIT_RECORD, json!({"id": node_id}))?;
+    let node = &data["node"];
+    let unedited = node["id"] == node_id
+        && node["url"]
+            .as_str()
+            .and_then(|url| source(url).ok())
+            .is_some_and(|c| {
+                same(c.repo, from) && c.pull == reference.pull && c.number == number && c.id == id
+            })
+        && node["author"]["login"]
+            .as_str()
+            .is_some_and(|l| same(l, &s.operator))
+        && node.get("lastEditedAt").is_some_and(Value::is_null)
+        && node.get("editor").is_some_and(Value::is_null);
     ensure!(
         unedited
             && comment["id"] == id

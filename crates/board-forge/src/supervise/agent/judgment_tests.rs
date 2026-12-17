@@ -1098,23 +1098,31 @@ fn state_is_not_replaced_over_an_edit_made_since_the_agent_read_it() {
     let state = "/repos/example/control/issues/8";
     let read = "2026-10-16T09:00:00Z";
     let changed = json!("2026-10-16T10:00:00Z");
+    let stale = Some("The state issue changed after the agent read it");
+    let unreadable = Some("The state issue's updated_at could not be read");
     let comment = action(
         "comment",
         json!({"repository": "example/project", "item": 3, "body": "Investigated."}),
     );
-    for (sent, live, late, replace) in [
-        (Some(json!(read)), json!(read), None, true),
+    for (sent, live, late, skip) in [
+        (Some(json!(read)), json!(read), None, None),
         (
             Some(json!(read)),
             json!("2026-10-16T09:00:00.000Z"),
             None,
-            true,
+            None,
         ),
-        (Some(json!(read)), changed.clone(), None, false),
-        (Some(json!(read)), Value::Null, None, false),
-        (Some(json!(read)), json!(read), Some(changed.clone()), false),
-        (None, changed.clone(), None, true),
-        (Some(Value::Null), changed, None, true),
+        (Some(json!(read)), changed.clone(), None, stale),
+        (Some(json!(read)), Value::Null, None, unreadable),
+        (Some(json!(read)), json!(read), Some(changed.clone()), stale),
+        (
+            Some(json!(read)),
+            json!(read),
+            Some(json!("invalid")),
+            unreadable,
+        ),
+        (None, changed.clone(), None, None),
+        (Some(Value::Null), changed, None, None),
     ] {
         let mut r = action("replace_state", json!({"body": "Memory"}));
         if let Some(sent) = &sent {
@@ -1133,7 +1141,10 @@ fn state_is_not_replaced_over_an_edit_made_since_the_agent_read_it() {
         let out = run(&fake, &s, RESULT_URL, 1);
         assert!(out.ok, "{sent:?}, {live}, {late:?}: {out:?}");
         let writes = fake.writes();
-        assert_eq!(writes.iter().any(|(_, path, _)| path == state), replace);
+        assert_eq!(
+            writes.iter().any(|(_, path, _)| path == state),
+            skip.is_none()
+        );
         assert!(
             writes
                 .iter()
@@ -1144,14 +1155,14 @@ fn state_is_not_replaced_over_an_edit_made_since_the_agent_read_it() {
                 .iter()
                 .any(|line| line.contains("`comment`") && line.contains(": done,"))
         );
-        if !replace {
+        if let Some(reason) = skip {
             let skipped = out
                 .lines
                 .iter()
                 .find(|line| {
                     line.contains("`replace_state`")
                         && line.contains("skipped")
-                        && line.contains("The state issue changed after the agent read it")
+                        && line.contains(reason)
                 })
                 .unwrap_or_else(|| panic!("No skip reason: {out:?}"));
             record(&fake, &policy(&s), &ctx(RESULT_URL), &out).unwrap();
@@ -1172,7 +1183,9 @@ fn state_is_not_replaced_over_an_edit_made_since_the_agent_read_it() {
         evidence(&mut fake);
         let out = run(&fake, &s, RESULT_URL, 1);
         assert!(
-            !out.ok && out.lines[0].contains("refused the whole batch"),
+            !out.ok
+                && out.lines[0].contains("refused the whole batch")
+                && out.lines[0].contains("updated_at"),
             "{out:?}"
         );
         assert!(fake.writes().is_empty());
