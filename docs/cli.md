@@ -589,7 +589,7 @@ Options:
 - `--task <TEXT>`: With --kind, the task the run gets
 - `--task-from-body`: With --kind, the issue's body as the task: only a plan writer's own text, edited by no one else
 - `--pool <POOL>`: With --kind, the inference pool: one of --config's pools when using --task or --task-from-body
-- `--config <FILE>`: With --task or --task-from-body, the trusted pass configuration (docs/pass.md): its leases, which must be on, admit the run under the pass's wip and pacing
+- `--config <FILE>`: The trusted pass configuration (docs/pass.md), from a default-branch checkout: before anything is posted or sent, refuse a start the pass would not make now, at wip, held by pacing, replacing a queued run, or beside work under way on the issue (docs/job-plans.md#the-boards-limits); with its leases on, the start takes a slot. Required, with leases on, with --task or --task-from-body
 
 ```text
 Examples:

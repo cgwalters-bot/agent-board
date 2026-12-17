@@ -322,8 +322,9 @@ The command never deletes a comment. Where it can't see the comment, or the
 run waits or is refused, the plan stays and nothing is started: the error
 links it, so start it later with `agent-board dispatch ISSUE` or delete it.
 Where a newer or edited plan has taken its place, nothing is sent and that
-plan is left for the next dispatch. This mode does not use pass leases,
-batching or namespace routing.
+plan is left for the next dispatch. This mode does not use batching or
+namespace routing; with `--config` it weighs [the board's limits](#the-boards-limits)
+before posting the plan.
 
 ### Without a plan comment
 
@@ -359,6 +360,35 @@ moment can each post and start a plan; run them one at a time. `--dry-run`
 checks the arguments, the plan and the issue's comments and prints the
 request, but takes no lease and does not ask whose the token is. Batching and
 routing are not supported.
+
+### The board's limits
+
+Off by default, a dispatch by hand starts a run however full the board is.
+With `--config FILE`, the pass configuration from a trusted default-branch
+checkout, any mode above first weighs the start by the pass's own rules and
+refuses it, before anything is posted or sent, when:
+
+- the caller's active runs and live leases reach `wip`, or pacing, the
+  budget or a pool with no usage reading holds the plan's pool, as
+  [`agent-board admit`](pass/leases.md#leases) decides;
+- a run of the same kind for the same item is `queued` or `pending`, since
+  GitHub would replace it and lose its brief. The item and kind come from the
+  run's title (`KIND OWNER/REPO#N`), past a leading `[NAME] ` that an
+  experiment's run may carry;
+- a run is in flight for the issue, or the operator's or the bot's pull
+  request that closes it is open, as the pass holds an issue. A `fix` plan
+  for that pull request is not held by it, but by a run in flight on it.
+
+The error names the limit and its numbers, or links the run or pull request.
+A plan already on the issue stays, and a brief is not posted. A read the
+answer needs that fails refuses too, naming it: what was not read is never
+taken for room. `--dry-run` and a brief's preview give the same answer and
+write nothing. With [`leases`](pass/leases.md#leases) on, `--apply` also takes
+the run's slot at the send as a planless dispatch does. `--config` must name
+`--caller` and `--workflow` as its `dispatchRepo` and `dispatchWorkflow`, and
+the plan's pool must be one of its pools; it cannot be combined with
+`--dispatch-routing`. The check is advisory where leases are off: two
+dispatches at the same moment can both see room.
 
 ## Collaborator input
 

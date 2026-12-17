@@ -301,19 +301,21 @@ fn slots(
 
 /// Active caller runs also occupy WIP before caller-side admission is
 /// wired, or while a caller is waiting to admit. Read the whole listing or
-/// refuse: a truncated workflow list cannot establish free capacity.
+/// refuse: a truncated workflow list cannot establish free capacity. The
+/// runs listed, and the ids of those that occupy a slot without a lease.
 fn unleased(
     client: &impl Rest,
     config: &Config,
     found: &[Found],
     own: u64,
     now: OffsetDateTime,
-) -> Result<usize> {
+) -> Result<(Vec<Value>, BTreeSet<u64>)> {
     let leased: BTreeSet<u64> = found
         .iter()
         .filter(|f| f.live())
         .filter_map(|f| f.held.as_ref().map(|h| h.lease.run))
         .collect();
+    let mut listed = Vec::new();
     let mut active = BTreeSet::new();
     for status in ACTIVE_RUNS {
         let url = format!(
@@ -353,8 +355,111 @@ fn unleased(
                 active.insert(id);
             }
         }
+        listed.extend(runs.iter().cloned());
     }
-    Ok(active.len())
+    Ok((listed, active))
+}
+
+/// The pool `pool` is sized by, a mix's account where it is one, and that
+/// pool's settings.
+fn sized_by<'c>(config: &'c Config, pool: &'c str) -> Result<(&'c str, &'c PoolSettings)> {
+    let account = if config.mix.contains_key(pool) {
+        mix::account(pool).unwrap_or(pool)
+    } else {
+        pool
+    };
+    let settings = (config.pools.0.iter())
+        .find(|(name, _)| name == account)
+        .map(|(_, settings)| settings)
+        .with_context(|| format!("{pool} is not in pools"))?;
+    Ok((account, settings))
+}
+
+/// What [`capacity`] read: the leases `wip` and pacing leave room for, less
+/// the runs that hold a slot without one; whether only a probe may start;
+/// the slots live leases hold; the caller's runs listed; and the ids of
+/// those that hold a slot without a lease.
+pub(super) struct Room {
+    count: u64,
+    probe: bool,
+    live: BTreeSet<u64>,
+    pub(super) listed: Vec<Value>,
+    pub(super) unleased: BTreeSet<u64>,
+}
+
+impl Room {
+    /// The leases that may still be taken.
+    fn left(&self) -> usize {
+        if self.probe && !self.live.is_empty() {
+            0
+        } else {
+            self.count.saturating_sub(self.live.len() as u64) as usize
+        }
+    }
+
+    /// Why no lease is left for a run on `pool`, or `None` while one is.
+    pub(super) fn full(&self, config: &Config, pool: &str) -> Option<String> {
+        if self.left() > 0 {
+            return None;
+        }
+        let active = self.unleased.len() + self.live.len();
+        Some(match self.probe {
+            true => format!(
+                "pacing: {pool} has no usage reading, and a run that takes one starts only with no other active; {active} are"
+            ),
+            false => format!("wip: {active} of {} runs active", config.wip),
+        })
+    }
+}
+
+/// The room `found`, the leases read at `now`, leaves for `request`, as
+/// [`admit`] weighs it, or why pacing or the budget leave none.
+pub(super) fn capacity(
+    client: &impl Rest,
+    config: &Config,
+    request: &Request,
+    found: &[Found],
+    now: OffsetDateTime,
+) -> Result<std::result::Result<Room, String>> {
+    let pool = request.pool;
+    let (account, settings) = sized_by(config, pool)?;
+    let (mut count, probe) = match request.overridden {
+        true => (LEASE_SLOTS, false),
+        false => {
+            let snapshot = published_usage(client, config)?;
+            if account != pool
+                && !room(snapshot.as_ref(), account, settings, now).is_ok_and(|r| r > 0.0)
+            {
+                return Ok(Err(format!("{pool}'s account {account} is not under pace")));
+            }
+            match slots(config, snapshot.as_ref(), (account, settings), now) {
+                Ok(capacity) => capacity,
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+    };
+    let (mut listed, mut unleased) = (Vec::new(), BTreeSet::new());
+    if !request.overridden {
+        (listed, unleased) = self::unleased(client, config, found, request.run, now)?;
+        let active = unleased.len() as u64;
+        count = if probe && active > 0 {
+            0
+        } else {
+            count.saturating_sub(active)
+        };
+    }
+    // Leases are counted, not their slots: one past `count`, the operator's
+    // or from a higher `wip`, takes a slot too.
+    let live: BTreeSet<u64> = (found.iter().filter(|f| f.live()))
+        .filter_map(|f| f.slot)
+        .collect();
+    Ok(Ok(Room {
+        count,
+        probe,
+        live,
+        listed,
+        unleased,
+    }))
 }
 
 /// Takes a lease for `request` in `dispatchRepo` at `now`: its slot, or why
@@ -370,15 +475,7 @@ pub fn admit(
     lines: &mut Vec<String>,
 ) -> Result<std::result::Result<Held, String>> {
     let pool = request.pool;
-    let account = if config.mix.contains_key(pool) {
-        mix::account(pool).unwrap_or(pool)
-    } else {
-        pool
-    };
-    let settings = (config.pools.0.iter())
-        .find(|(name, _)| name == account)
-        .map(|(_, settings)| settings)
-        .with_context(|| format!("{pool} is not in pools"))?;
+    sized_by(config, pool)?;
     if request.overridden {
         let account = client.get(&format!("{API_ROOT}user"), None)?;
         let login = text(&account.body, "/login");
@@ -409,39 +506,11 @@ pub fn admit(
     {
         return Ok(Err("dispatch reservation pending; retry admission".into()));
     }
-    let (mut count, probe) = match request.overridden {
-        true => (LEASE_SLOTS, false),
-        false => {
-            let snapshot = published_usage(client, config)?;
-            if account != pool
-                && !room(snapshot.as_ref(), account, settings, now).is_ok_and(|r| r > 0.0)
-            {
-                return Ok(Err(format!("{pool}'s account {account} is not under pace")));
-            }
-            match slots(config, snapshot.as_ref(), (account, settings), now) {
-                Ok(capacity) => capacity,
-                Err(why) => return Ok(Err(why)),
-            }
-        }
+    let room = match capacity(client, config, request, &found, now)? {
+        Ok(room) => room,
+        Err(why) => return Ok(Err(why)),
     };
-    if !request.overridden {
-        let unleased = unleased(client, config, &found, request.run, now)? as u64;
-        count = if probe && unleased > 0 {
-            0
-        } else {
-            count.saturating_sub(unleased)
-        };
-    }
-    // Leases are counted, not their slots: one past `count`, the operator's
-    // or from a higher `wip`, takes a slot too.
-    let live: BTreeSet<u64> = (found.iter().filter(|f| f.live()))
-        .filter_map(|f| f.slot)
-        .collect();
-    let left = if probe && !live.is_empty() {
-        0
-    } else {
-        count.saturating_sub(live.len() as u64) as usize
-    };
+    let (count, probe, live, left) = (room.count, room.probe, &room.live, room.left());
     let lease = Lease {
         run: request.run,
         item: request.item.display(),
@@ -573,6 +642,12 @@ pub fn check_outside(config: &Config, target: &Target, pool: &str) -> Result<()>
         config.leases,
         "a start outside the pass needs leases on in the pass configuration, to take a slot under its wip and pacing"
     );
+    check_target(config, target, pool)
+}
+
+/// Refuses to weigh a start to `target` on `pool` by `config` unless its
+/// runs are the ones `config` counts and `pool` is one of its pools.
+pub fn check_target(config: &Config, target: &Target, pool: &str) -> Result<()> {
     ensure!(
         config.dispatch_repo.eq_ignore_ascii_case(&target.caller)
             && config.dispatch_workflow == target.workflow,
@@ -582,14 +657,7 @@ pub fn check_outside(config: &Config, target: &Target, pool: &str) -> Result<()>
         target.caller,
         target.workflow
     );
-    let account = match config.mix.contains_key(pool) {
-        true => mix::account(pool).unwrap_or(pool),
-        false => pool,
-    };
-    ensure!(
-        config.pools.0.iter().any(|(name, _)| name == account),
-        "{pool} is not in pools"
-    );
+    sized_by(config, pool)?;
     Ok(())
 }
 
