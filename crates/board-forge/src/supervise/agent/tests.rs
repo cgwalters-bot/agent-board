@@ -998,33 +998,70 @@ fn the_task_is_the_playbook_the_policy_and_the_report_bounded() {
 }
 
 #[test]
-fn a_full_failure_report_fits_the_aggregate_budget_with_pass_errors_retained() {
+fn disabled_effectiveness_does_not_take_room_in_a_full_sweep_task() {
     let s = settings();
+    assert!(!s.effectiveness);
     let p = policy(&s);
-    let reports: Vec<Value> = crate::supervise::health::CHECKS.iter().map(|(id, _)| json!({
+    let reason = "the daily pass";
+    let mut reports = vec![json!({"id": "release", "status": "ok", "evidence": ["read"]})];
+    let short = compose(&reports, &p, reason, None).unwrap();
+    let reason = format!("{reason}{}", "x".repeat(REPORT_TASK_BYTES - short.len()));
+    let expected = compose(&reports, &p, &reason, None).unwrap();
+    assert_eq!(expected.len(), REPORT_TASK_BYTES);
+
+    // A report supplied to trigger can come from a run with other settings.
+    reports.push(json!({"id": "effectiveness", "status": "warn", "measurement": {}}));
+    assert_eq!(compose(&reports, &p, &reason, None).unwrap(), expected);
+    assert!(!expected.contains("**effectiveness**"));
+}
+
+#[test]
+fn a_full_failure_report_fits_the_aggregate_budget_with_pass_errors_retained() {
+    let mut s = settings();
+    s.effectiveness = true;
+    let p = policy(&s);
+    let mut reports: Vec<Value> = crate::supervise::health::CHECKS.iter().map(|(id, _)| json!({
         "id":id, "status":"fail", "evidence":["https://github.com/example/control/actions/runs/123456789"],
         "signatures":(0..3).map(|n| json!({"signature":format!("{n:064x}"), "kind":"pass/2",
             "text":"request budget exceeded while reading pull requests ".repeat(4), "count":3,
             "first_seen":NOW, "last_seen":NOW, "examples":["https://github.com/example/control/actions/runs/123456789"]})).collect::<Vec<_>>()
     })).collect();
+    // The sweep's measurement is shown as its summary, shed like evidence
+    // when checks fail.
+    let window = json!({"passes": 8, "failed": 1, "dispatches": 30, "pass_attributed": false,
+        "pools": {"large": 10, "small": 12, "default": 8}, "merged": 6});
+    let run = "https://github.com/example/control/actions/runs/123456789";
+    let measurement = json!({
+        "at": NOW, "incomplete": ["stops"], "windows": {"2h": window, "24h": window},
+        "skipped": {"run": run, "counts": {"labelled": 20}, "change": {"labelled": 4}},
+        "holds": {"run": run, "counts": {"needs-human": 12}},
+        "stops": {"count": null, "omitted": 0, "pulls": ["https://github.com/example/project/pull/4"]},
+    });
+    for report in &mut reports {
+        if report["id"] == "effectiveness" {
+            report["measurement"] = measurement.clone();
+        }
+    }
     let task = compose(&reports, &p, "pass-errors failing", None).unwrap();
     assert!(task.len() <= REPORT_TASK_BYTES);
-    let report: Value = serde_json::from_str(
-        task.rsplit_once("```json\n")
-            .unwrap()
-            .1
-            .strip_suffix("\n```\n")
-            .unwrap(),
-    )
-    .unwrap();
+    let shown = |task: &str| -> Value {
+        serde_json::from_str(
+            task.rsplit_once("```json\n")
+                .unwrap()
+                .1
+                .strip_suffix("\n```\n")
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let report = shown(&task);
     assert_eq!(report.as_array().unwrap().len(), reports.len());
-    assert!(
-        report
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|c| c["status"] == "fail")
-    );
+    assert!(report.as_array().unwrap().iter().all(|c| c["status"]
+        == if c["id"] == "effectiveness" {
+            "warn"
+        } else {
+            "fail"
+        }));
     assert!(
         report
             .as_array()
@@ -1034,6 +1071,32 @@ fn a_full_failure_report_fits_the_aggregate_budget_with_pass_errors_retained() {
             .unwrap()["signatures"]
             .is_array()
     );
+    // On a sweep whose other checks pass, the measurement's summary fits
+    // the same bound; checks without one carry no empty measurement.
+    for report in &mut reports {
+        if report["id"] != "effectiveness" {
+            *report = json!({"id": report["id"], "status": "ok", "evidence": []});
+        } else {
+            report["status"] = "warn".into();
+        }
+    }
+    let task = compose(&reports, &p, "the daily pass", None).unwrap();
+    assert!(task.len() <= REPORT_TASK_BYTES);
+    assert!(task.contains("**effectiveness**"));
+    let report = shown(&task);
+    let mut pools = crate::supervise::health::measure::configured_pools(&s);
+    pools.extend(p.pools.iter().map(String::as_str));
+    let summary = crate::supervise::health::measure::summary(&measurement, &pools);
+    assert_eq!(summary["skipped"]["run"], run);
+    assert_eq!(summary["holds"]["run"], run);
+    for check in report.as_array().unwrap() {
+        let want = (check["id"] == "effectiveness").then_some(&summary);
+        assert_eq!(check.get("measurement"), want, "{}", check["id"]);
+        if want.is_some() {
+            assert!(check.get("evidence").is_none());
+            assert!(check.get("signatures").is_none());
+        }
+    }
 }
 
 #[test]

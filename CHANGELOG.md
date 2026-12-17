@@ -11,6 +11,10 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `"effectiveness": true`, `supervise health` reports scheduler passes,
+  dispatches by pool, merges, skips and holds by reason, and stopped pull
+  requests. The measurement only warns (agent-board#1433).
+
 - The poll and scheduler stop waiting for a run still queued past
   `pr.staleRunHours` (default 48) with no job listed. It releases its issue
   and scheduler slot, and its fix round counts toward the fix limit

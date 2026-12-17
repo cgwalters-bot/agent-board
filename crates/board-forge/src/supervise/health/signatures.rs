@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 const DAY: i64 = 24 * HOUR_MS;
 const TEXT_LIMIT: usize = 240;
 const EXAMPLES: usize = 3;
-const REPORT_BYTES: usize = 4 * 1024;
+pub(super) const REPORT_BYTES: usize = 4 * 1024;
 /// Completion-time correlation, inclusive; not a claim of provider causation.
 const STALL_WINDOW_MS: i64 = 2 * 60_000;
 const STALL_MIN_COUNT: usize = 3;
@@ -541,6 +541,7 @@ mod tests {
         let api = Forge {
             snapshot: Value::Null,
             truncated_jobs: false,
+            pull: None,
         };
         let s = crate::supervise::tests::settings();
         let c = Collector {
@@ -684,6 +685,7 @@ mod tests {
     struct Forge {
         snapshot: Value,
         truncated_jobs: bool,
+        pull: Option<Value>,
     }
 
     impl Api for Forge {
@@ -717,8 +719,12 @@ mod tests {
                 );
             }
             if query == OPEN_PULLS {
+                let pull = self
+                    .pull
+                    .clone()
+                    .unwrap_or_else(|| json!({"url":"https://github.com/example/project/pull/3"}));
                 return Ok(
-                    json!({"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"url":"https://github.com/example/project/pull/3"}]}}}),
+                    json!({"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[pull]}}}),
                 );
             }
             bail!("unexpected query")
@@ -759,6 +765,7 @@ mod tests {
         let api = Forge {
             truncated_jobs: false,
             snapshot,
+            pull: None,
         };
         let mut s = crate::supervise::tests::settings();
         s.usage = Some(super::super::super::Usage {
@@ -825,6 +832,7 @@ mod tests {
         let api = Forge {
             truncated_jobs: true,
             snapshot: Value::Null,
+            pull: None,
         };
         let s = crate::supervise::tests::settings();
         let c = Collector {
@@ -864,6 +872,7 @@ mod tests {
             let api = Forge {
                 truncated_jobs: false,
                 snapshot: snapshot.clone(),
+                pull: None,
             };
             let c = Collector {
                 api: &api,
@@ -890,5 +899,41 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[test]
+    fn a_review_requested_stop_does_not_change_the_stranded_trigger() {
+        let mut s = crate::supervise::tests::settings();
+        s.usage = Some(super::super::super::Usage {
+            issue: super::super::super::IssueRef {
+                repository: "example/control".into(),
+                issue: 9,
+            },
+            bot: s.bot.clone(),
+        });
+        assert!(!s.effectiveness);
+        let at = iso(2 * HOUR_MS);
+        let api = Forge {
+            truncated_jobs: false,
+            snapshot: json!({"schema": crate::pass::holds::HOLDS_SCHEMA, "at": at, "holds": [], "truncated": 0}),
+            pull: Some(
+                json!({"url": "https://github.com/example/project/pull/3", "comments": {"nodes": [{
+                    "databaseId": 5, "author": {"login": s.bot}, "createdAt": at, "updatedAt": at,
+                    "body": format!("<!-- {}: {{\"rounds\":1,\"stopped\":true}} -->\nThe poll stopped following this pull request: Architectural decision: choose a design. {}'s review is requested.", crate::poll::MARKER, s.operator)
+                }]}}),
+            ),
+        };
+        let c = Collector {
+            api: &api,
+            s: &s,
+            branch: "main".into(),
+            now: 3 * HOUR_MS,
+            root: "/repos/example/control".into(),
+            cache: RefCell::new(HashMap::new()),
+        };
+        assert_eq!(
+            format!("{:#}", c.hold_signatures(false).unwrap_err()),
+            "poll stop reason"
+        );
     }
 }

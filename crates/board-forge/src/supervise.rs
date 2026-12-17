@@ -340,6 +340,7 @@ pub const SUPERVISOR_OPTIONS: &[&str] = &[
     "releaseRepository",
     CAPACITY_MARGIN,
     restart::OPTION,
+    health::measure::OPTION,
 ];
 
 /// The limit without a default: set, the capacity check runs.
@@ -372,7 +373,12 @@ fn unset(board: &Value, supervisor: &Value) -> Vec<String> {
     let mut names: Vec<String> = POLL_OPTIONS
         .iter()
         .filter(|k| absent(board, k))
-        .chain(SUPERVISOR_OPTIONS.iter().filter(|k| absent(supervisor, k)))
+        // A measurement left off must not add even a row to an existing task.
+        .chain(
+            SUPERVISOR_OPTIONS
+                .iter()
+                .filter(|k| **k != health::measure::OPTION && absent(supervisor, k)),
+        )
         .map(|k| (*k).to_owned())
         .collect();
     if absent(&board["pr"], "draftReviewRepositories") {
@@ -441,6 +447,9 @@ pub struct Settings {
     /// `restartPass`: whether and how `supervise restart` starts a stalled
     /// pass ([`restart`]); absent, it never does.
     pub restart_pass: Option<restart::RestartPass>,
+    /// `effectiveness`: whether the health pass measures the pass's
+    /// effectiveness for the sweep ([`health::measure`]); off by default.
+    pub effectiveness: bool,
     /// The known options the files leave unset ([`unset`]).
     pub unset: Vec<String>,
 }
@@ -608,6 +617,11 @@ impl Settings {
             "{what}: {} needs the agent's log issue, where it records and escalates",
             restart::OPTION
         );
+        let effectiveness = match known(SUPERVISOR_OPTIONS, supervisor, health::measure::OPTION)? {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(on)) => *on,
+            Some(_) => bail!("{what}: {} is true or false", health::measure::OPTION),
+        };
         Ok(Self {
             follow: repositories(board.get("follow"), "config follow")?,
             schedule_repositories: repositories(
@@ -642,6 +656,7 @@ impl Settings {
             usage,
             agent,
             restart_pass,
+            effectiveness,
             unset: unset(board, supervisor),
         })
     }

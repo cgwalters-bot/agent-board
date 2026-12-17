@@ -16,6 +16,7 @@
 //! Judgment writes share that log and fail closed without configured caps.
 //! With the requests handed back as an artifact instead ([`handback`]), a
 //! ledger the executor owns takes the log's place in the count.
+use super::health::measure;
 use super::{AgentSettings, Api, HOUR_MS, IssueRef, Settings, encode, iso, millis, run_title};
 use crate::plan::Target;
 use crate::poll::pace::{Tiers, expand, tiers};
@@ -31,6 +32,7 @@ use handback::{HandBack, Ledger};
 /// The instructions the agent's task opens with, [`OPERATOR`] replaced by
 /// the configured operator.
 pub const PLAYBOOK: &str = include_str!("playbook.md");
+const EFFECTIVENESS_PLAYBOOK: &str = "- **effectiveness** reports scheduler passes, dispatches, merges, skips and holds, and stopped pull requests.\n";
 /// Where the playbook names the one login whose text is instructions: the
 /// caller's `operator`, so another deployment's operator is not data to its
 /// own supervisor (agent-board#226).
@@ -299,12 +301,31 @@ pub fn compose(
     });
     // The operator is a checked login ([`Settings::from_json`]), so it
     // cannot add text of its own to the playbook.
-    let playbook = PLAYBOOK.replace(OPERATOR, &policy.settings.operator);
-    let mut report: Vec<Value> = checks.iter().map(|c| json!({
-        "id":c["id"], "status":c["status"],
-        "evidence":c["evidence"].as_array().map(|a| a.iter().take(3).cloned().collect::<Vec<_>>()),
-        "signatures":c["signatures"].as_array().map(|a| a.iter().take(3).cloned().collect::<Vec<_>>())
-    })).collect();
+    let mut playbook = PLAYBOOK.replace(OPERATOR, &policy.settings.operator);
+    let effectiveness = policy.settings.effectiveness;
+    let pools = effectiveness.then(|| {
+        playbook.push_str(EFFECTIVENESS_PLAYBOOK);
+        let mut pools = measure::configured_pools(policy.settings);
+        pools.extend(policy.pools.iter().map(String::as_str));
+        pools
+    });
+    let mut report: Vec<Value> = checks.iter().filter(|c| effectiveness || c["id"] != measure::OPTION).map(|c| {
+        if c["id"] == measure::OPTION {
+            let status = if c["status"] == "ok" { "ok" } else { "warn" };
+            let mut shown = json!({"id": measure::OPTION, "status": status});
+            if let Some(pools) = &pools
+                && let Some(measurement) = c.get("measurement").filter(|m| m.is_object())
+            {
+                shown["measurement"] = measure::summary(measurement, pools);
+            }
+            return shown;
+        }
+        json!({
+            "id":c["id"], "status":c["status"],
+            "evidence":c["evidence"].as_array().map(|a| a.iter().take(3).cloned().collect::<Vec<_>>()),
+            "signatures":c["signatures"].as_array().map(|a| a.iter().take(3).cloned().collect::<Vec<_>>())
+        })
+    }).collect();
     let header = format!(
         "{playbook}\n## This pass\n\nWhy you run: {reason}.\n\nPolicy:\n\n```json\n{}\n```\n\n{REPORT_HEADING}",
         serde_json::to_string(&shown)?
@@ -319,7 +340,11 @@ pub fn compose(
         let candidate = report
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.get("evidence").is_some() || c.get("signatures").is_some())
+            .filter(|(_, c)| {
+                ["evidence", "signatures", "measurement"]
+                    .iter()
+                    .any(|k| c.get(*k).is_some())
+            })
             .map(|(i, c)| Ok((i, c["id"] != "pass-errors", serde_json::to_vec(c)?.len())))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
@@ -328,6 +353,7 @@ pub fn compose(
         let check = report[i].as_object_mut().context("report check")?;
         check.remove("signatures");
         check.remove("evidence");
+        check.remove("measurement");
         task = render(&report)?;
     }
     ensure!(task.len() <= REPORT_TASK_BYTES, "supervisor task too large");

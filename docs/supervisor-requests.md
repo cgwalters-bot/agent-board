@@ -85,6 +85,36 @@ successful extraction is renamed into place; failures clean staging and leave
 no partially published report. A complete archive need not contain `times.json`:
 as before, a missing times file after successful lookup is no previous sweep.
 
+### Effectiveness measurement
+
+With `"effectiveness": true` in the supervisor's file, `supervise health`
+reports passes, dispatches by pool and merges over the last 2 and 24 hours.
+It classifies poll runs created in each window by their latest scheduler
+job: skipped jobs aren't passes, and workflow startup failures are failed
+passes. A later job does not determine whether the pass succeeded.
+
+When the pass records account for the window, `dispatches` counts confirmed
+dispatches from those passes and `pass_attributed` is true. Otherwise the
+count comes from the dispatch workflow's run listing, with no credit to the
+pass. In the latter case the pool comes from each dispatch title. Unlisted
+pools and pools past the five busiest count as `other`.
+
+The report links to the newest pass for skip and hold counts by reason.
+The `change` compares that pass with the measurement in the previous
+`health.json`, passed to `supervise health --previous`; it includes reasons
+that fell to zero and is null for a missing comparison. Only fixed reason
+names, counts and validated links are reported, not comment or log prose.
+The report counts the bot's stopped open pull requests and links up to five
+without grouping them. If the scan is incomplete, the count is null and the
+confirmed links remain.
+
+The check only warns. Unread or incompletely covered counts are null and
+named in `incomplete`, without suppressing other counts. For example, an
+unread older page can leave the 24-hour merge count unknown without
+affecting the 2-hour count. The measurement reads a day of poll runs, jobs
+and logs within the health collection budget, and reuses other health reads
+within `maxRequests`. Leaving it off adds no requests or task text.
+
 ### Infrastructure holds
 
 `agent.dailyCaps.supervisor_hold` enables one checked lifecycle action (absent or
@@ -835,6 +865,9 @@ while it is left out, so a dropped or misspelled key is seen:
   required before restart can act. Other keys are refused. It needs `agent`, whose log issue holds its
   record. Absent or null, `supervise restart` reads and writes nothing, and
   `unset` names it.
+- `effectiveness`: `true` turns on the [effectiveness
+  measurement](#effectiveness-measurement); absent, null or `false` leaves
+  it off without changing existing checks.
 
 Two checks leave out what nothing can change. The `runs` check leaves out a
 run still listed as unfinished seven days after it started: GitHub has
