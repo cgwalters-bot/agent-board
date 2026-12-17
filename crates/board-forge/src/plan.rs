@@ -1242,6 +1242,10 @@ pub struct Scheduled<'a> {
     pub routing: Option<&'a crate::dispatch::Routing>,
     /// The plan id the pass chose; another newest plan dispatches nothing.
     pub plan: Option<&'a str>,
+    /// The body [`dispatch_brief`] posted as that plan: the claim check
+    /// requires the plan to read exactly so and never edited, since an edit
+    /// in the second it was posted keeps its id.
+    pub posted: Option<&'a str>,
     /// The pool the pass checked: a plan that names none takes it, and one
     /// that names another dispatches nothing.
     pub pool: Option<&'a str>,
@@ -1302,15 +1306,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
     }
     let comments = issue_comments(client, issue)?;
     let (mut plan, from) = newest_plan(&comments, writers)?;
-    ensure!(
-        !comments
-            .iter()
-            .any(|c| c.body.starts_with(crate::pass::LIVING_STATUS_MARKER)
-                && c.author
-                    .as_deref()
-                    .is_some_and(|a| writers.iter().any(|w| w.eq_ignore_ascii_case(a)))),
-        "this issue uses a living status ledger; dispatch through its configured pass"
-    );
+    check_manual_dispatch(&comments, writers)?;
     if let Some((lower, _)) = scheduled.stack.filter(|_| plan.stacks_on.is_none()) {
         plan.stacks_on = Some(lower);
     }
@@ -1351,11 +1347,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
     // Records count only from writers, so every dispatching account must be
     // one: two accounts that each read only their own records would both
     // dispatch, as would a new account after a token is rotated.
-    let login = viewer(client)?;
-    ensure!(
-        writers.iter().any(|w| w.eq_ignore_ascii_case(&login)),
-        "{login} is not a plan writer; dispatch with the operator's or the planner's token"
-    );
+    require_writer(client, writers)?;
     if let Some((_, record)) = held(client, &comments, writers, &id, issue)?.first() {
         bail!(
             "the plan in {} has a dispatch record already, {}; edit or replace the plan to dispatch it again",
@@ -1525,7 +1517,12 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
         let again = issue_comments(client, &record.issue)?;
         // A writer's edit since the first read is a new plan, for the next pass.
         let (_, now) = newest_plan(&again, writers)?;
-        if plan_id(now)? != record.plan {
+        // Only the first record is of the plan dispatched from `issue`.
+        let rewritten = record.plan == id
+            && scheduled
+                .posted
+                .is_some_and(|posted| now.edited || now.body != posted);
+        if plan_id(now)? != record.plan || rewritten {
             return Ok(Some(
                 "the plan changed while it was being dispatched".into(),
             ));
@@ -1785,6 +1782,204 @@ pub(crate) fn post_plan<R: Rest>(
     })
 }
 
+/// Wait for GitHub to show the plan just posted, unchanged, before
+/// [`dispatch_with`] reads it; never repeat the write on a stale read.
+fn wait_for_plan<T: Transport>(client: &T, issue: &ItemRef, id: &str) -> Result<()> {
+    const ATTEMPTS: usize = 6;
+    const DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+    for attempt in 0..ATTEMPTS {
+        if attempt != 0 {
+            std::thread::sleep(DELAY);
+        }
+        if issue_comments(client, issue)?
+            .iter()
+            .any(|c| plan_id(c).is_ok_and(|seen| seen == id))
+        {
+            return Ok(());
+        }
+    }
+    Err(Refused(format!(
+        "posted plan {id} is not visible unchanged on {}; no dispatch was sent",
+        issue.display()
+    ))
+    .into())
+}
+
+/// Refuse a dispatch outside the pass where a writer's living status ledger
+/// is on the issue.
+fn check_manual_dispatch(comments: &[Comment], writers: &[&str]) -> Result<()> {
+    ensure!(
+        !comments
+            .iter()
+            .any(|c| c.body.starts_with(crate::pass::LIVING_STATUS_MARKER)
+                && trusted(writers, &c.author)),
+        "this issue uses a living status ledger; dispatch through its configured pass"
+    );
+    Ok(())
+}
+
+fn require_writer(client: &impl Transport, writers: &[&str]) -> Result<String> {
+    let login = viewer(client)?;
+    ensure!(
+        writers.iter().any(|w| w.eq_ignore_ascii_case(&login)),
+        "{login} is not a plan writer; dispatch with the operator's or the planner's token"
+    );
+    Ok(login)
+}
+
+/// Build a hosted plan using the same parser as a hand-written comment.
+pub fn brief_plan(item: &ItemRef, kind: &str, pool: &str, brief: &str) -> Result<(JobPlan, Value)> {
+    let block = json!({
+        "schema": JOB_PLAN_SCHEMA,
+        "repo": item.repository,
+        "item": item.number,
+        "kind": kind,
+        "runner": "hosted",
+        "pool": pool,
+        "brief": brief,
+    });
+    let job = JobPlan::from_comment(&plan_body("", &block))?.context("missing generated plan")?;
+    Ok((job, block))
+}
+
+/// Where a direct brief's plan and record go: on `item` itself, or for a fix
+/// on pull request `item`, on the same-repository issue `source` the caller
+/// named. Nothing the pull request says chooses it.
+pub fn brief_issue(
+    client: &(impl Rest + Transport),
+    item: &ItemRef,
+    source: Option<u64>,
+) -> Result<ItemRef> {
+    let read = |collection, number| {
+        let reply = client.get(
+            &format!("{API_ROOT}repos/{}/{collection}/{number}", item.repository),
+            None,
+        )?;
+        ensure!(
+            reply.status == 200 && reply.body["number"].as_u64() == Some(number),
+            "cannot read {collection}/{number} in {} (HTTP {})",
+            item.repository,
+            reply.status
+        );
+        Ok(reply.body)
+    };
+    let mut issue = item.clone();
+    if let Some(number) = source {
+        // GitHub answers this only for a pull request.
+        read("pulls", item.number)?;
+        issue.number = number;
+    }
+    ensure!(
+        read("issues", issue.number)?["pull_request"].is_null(),
+        "{} is not an issue",
+        issue.display()
+    );
+    Ok(issue)
+}
+
+/// What [`dispatch_brief`] refuses before it posts anything, so that a
+/// refusal leaves no plan behind; a preview runs the same checks. With a
+/// `bot`, what [`overlap::decide`] decided: a wait posts nothing.
+pub fn check_brief<C: Transport + Rest>(
+    client: &C,
+    (issue, item, job, block): (&ItemRef, &ItemRef, &JobPlan, &Value),
+    writers: &[&str],
+    target: &Target,
+    (bot, collaborators): (Option<&str>, Option<crate::input::Rule>),
+) -> Result<Option<Decision>> {
+    if let Some(bot) = bot {
+        ensure!(is_github_login(bot), "invalid login {bot:?}");
+    }
+    // The whole comment as posted: a marker in it, such as the supervisor
+    // note's, would make readers take the plan for another comment.
+    let opening = format!("```{PLAN_FENCE}\n");
+    ensure!(
+        !plan_body(BRIEF_INTRO, block)
+            .replacen(&opening, "", 1)
+            .contains(MARKER_PREFIX),
+        "the brief holds {MARKER_PREFIX} marker text, which its plan comment may not; nothing was posted"
+    );
+    job.check_start(target, None)?;
+    let login = require_writer(client, writers)?;
+    check_manual_dispatch(&issue_comments(client, issue)?, writers)?;
+    if let Some(rule) = collaborators {
+        // The plan and its record will be this account's comments on `issue`.
+        crate::input::check_posting(client, issue, rule, &login)
+            .context("not dispatched: --collaborators-only")?;
+        if item.number != issue.number {
+            check_inputs(client, item, item, &[], rule)?;
+        }
+    }
+    Ok(bot.map(|bot| overlap::decide(client, issue, item, &job.brief, bot, target)))
+}
+
+/// Post a direct brief, then take the same claim and admission path as a plan
+/// written by hand, but only for the comment this call posted: a newer or
+/// edited plan refuses the dispatch. Where it waits or is refused once the
+/// plan is posted, the plan is left, never deleted, and the error links it.
+pub fn dispatch_brief<C: Transport + Rest, D: Rest>(
+    client: &C,
+    dispatcher: &D,
+    (issue, item, job, block): (&ItemRef, &ItemRef, &JobPlan, &Value),
+    writers: &[&str],
+    target: &Target,
+    (bot, collaborators): (Option<&str>, Option<crate::input::Rule>),
+) -> Result<Dispatched> {
+    let checked = check_brief(
+        client,
+        (issue, item, job, block),
+        writers,
+        target,
+        (bot, collaborators),
+    )?;
+    if let Some(wait @ Decision::Wait(..)) = checked {
+        return Ok(Dispatched {
+            record: None,
+            run: None,
+            batched: vec![],
+            notes: vec![],
+            overlap: Some(wait),
+        });
+    }
+    dispatcher.check_request_admission()?;
+    let id = post_plan(client, issue, BRIEF_INTRO, block)?;
+    let posted = plan_body(BRIEF_INTRO, block);
+    let done = wait_for_plan(client, issue, &id).and_then(|()| {
+        let scheduled = Scheduled {
+            plan: Some(&id),
+            posted: Some(&posted),
+            ..Default::default()
+        };
+        let options = (0, bot, collaborators, scheduled);
+        dispatch_with(client, dispatcher, issue, writers, target, options)
+    });
+    let comment = id
+        .split_once('@')
+        .map_or(id.as_str(), |(comment, _)| comment);
+    let url = format!(
+        "https://{}/{}/issues/{}#issuecomment-{comment}",
+        issue.host, issue.repository, issue.number
+    );
+    let why = match &done {
+        Ok(Dispatched { record: None, .. }) => "it waits".to_owned(),
+        Err(error) if error.is::<Refused>() => format!("{error:#}"),
+        _ => {
+            return done
+                .with_context(|| format!("plan {url} was posted; inspect it before retrying"));
+        }
+    };
+    bail!(
+        "not dispatched ({why}); nothing was started. Its plan stays at {url}: start it later with `agent-board dispatch {}`, or delete the comment",
+        issue.display()
+    )
+}
+
+/// What the plan [`dispatch_brief`] posts says first.
+const BRIEF_INTRO: &str = "Plan submitted by `agent-board dispatch`.";
+
+/// What every fence and hidden marker agent-board reads starts with.
+const MARKER_PREFIX: &str = "agent-board-";
+
 /// Kinds a planless dispatch builds a plan of (agent-board#1083): only
 /// what a fully specified issue asks for.
 pub const PLANLESS_KINDS: &[&str] = &["implement"];
@@ -1802,17 +1997,7 @@ pub fn planless(issue: &ItemRef, kind: &str, pool: &str, brief: &str) -> Result<
         "a planless dispatch's kind is one of {}",
         PLANLESS_KINDS.join(", ")
     );
-    let block = json!({
-        "schema": JOB_PLAN_SCHEMA,
-        "repo": issue.repository,
-        "item": issue.number,
-        "kind": kind,
-        "runner": "hosted",
-        "pool": pool,
-        "brief": brief,
-    });
-    let plan = JobPlan::from_json(&block).context("planless dispatch")?;
-    Ok((plan, block))
+    brief_plan(issue, kind, pool, brief).context("planless dispatch")
 }
 
 /// `issue`'s body as a planless dispatch's brief. Weighed as a plan comment

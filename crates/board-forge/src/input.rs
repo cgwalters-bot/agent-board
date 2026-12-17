@@ -90,13 +90,31 @@ pub struct Rule {
 /// push access to the repository to read its collaborators' permissions, so
 /// an item elsewhere is refused.
 pub fn check<T: Transport + Rest>(client: &T, item: &ItemRef, rule: Rule) -> Result<()> {
-    inspect(client, item, true, rule)
+    inspect(client, item, true, rule, None)
+}
+
+/// The comments [`check_posting`] leaves room for: a plan and its dispatch
+/// record, so that `item` can still be checked whole once both are posted.
+const POSTED_COMMENTS: usize = 2;
+
+/// The page size of each connection [`INPUT_QUERY`] reads.
+const INPUT_PAGE: usize = 100;
+
+/// [`check`] as it will be once user `poster` has posted
+/// [`POSTED_COMMENTS`] comments on `item`.
+pub fn check_posting<T: Transport + Rest>(
+    client: &T,
+    item: &ItemRef,
+    rule: Rule,
+    poster: &str,
+) -> Result<()> {
+    inspect(client, item, true, rule, Some(poster))
 }
 
 /// [`check`] without the lock: whether everyone who wrote in `item` may write
 /// to its repository, so that the poll may lock it ([`crate::poll`]).
 pub fn check_writers<T: Transport + Rest>(client: &T, item: &ItemRef, rule: Rule) -> Result<()> {
-    inspect(client, item, false, rule)
+    inspect(client, item, false, rule, None)
 }
 
 fn inspect<T: Transport + Rest>(
@@ -104,6 +122,7 @@ fn inspect<T: Transport + Rest>(
     item: &ItemRef,
     locked: bool,
     rule: Rule,
+    poster: Option<&str>,
 ) -> Result<()> {
     ensure!(
         item.host == crate::github::DEFAULT_HOST,
@@ -138,7 +157,13 @@ fn inspect<T: Transport + Rest>(
     }
     // Each with its id where an app's bot may have written it: issue
     // comments, with a status app configured.
-    let mut written: Vec<_> = nodes(node, "comments", &at)?
+    let comments = nodes(node, "comments", &at)?;
+    ensure!(
+        poster.is_none() || comments.len() + POSTED_COMMENTS <= INPUT_PAGE,
+        "{at}: {} comments leave no room for the {POSTED_COMMENTS} this posts within one page of {INPUT_PAGE}; it could not be checked whole afterwards",
+        comments.len()
+    );
+    let mut written: Vec<_> = comments
         .into_iter()
         .map(|c| (c, rule.status_app.and(c["databaseId"].as_u64())))
         .collect();
@@ -168,6 +193,10 @@ fn inspect<T: Transport + Rest>(
                 format!("an edit of {url}")
             })?;
         }
+    }
+    if let Some(poster) = poster {
+        let actor = json!({"__typename": "User", "login": poster});
+        authors.add(&actor, None, || format!("the comments it posts on {at}"))?;
     }
     for (login, (place, comment)) in &authors.0 {
         if let Some(comment) = comment {
@@ -693,10 +722,27 @@ mod tests {
         unlocked["locked"] = json!(false);
         let forge = Forge {
             node: unlocked,
-            permissions,
+            permissions: permissions.clone(),
             asked: RefCell::default(),
         };
         check_writers(&forge, &item, Rule::default()).unwrap();
         assert!(check(&forge, &item, Rule::default()).is_err());
+        // Posting leaves room for its comments on the one page that is read.
+        for (count, room) in [(INPUT_PAGE - POSTED_COMMENTS, true), (99, false)] {
+            let mut busy = pull();
+            busy["comments"] = page(
+                (0..count as u64)
+                    .map(|n| comment(n, login("cgwalters-bot"), Value::Null))
+                    .collect(),
+            );
+            let forge = Forge {
+                node: busy,
+                permissions: permissions.clone(),
+                asked: RefCell::default(),
+            };
+            let posting = check_posting(&forge, &item, Rule::default(), "cgwalters");
+            assert_eq!(posting.is_ok(), room, "{count}: {posting:?}");
+            check(&forge, &item, Rule::default()).unwrap();
+        }
     }
 }

@@ -294,6 +294,37 @@ unless [`researchPlans`](pass/configuration.md#one-configuration-file) or
 Even then a `session` plan starts only as the operator's own, written and last
 edited by them: a run over a whole repository is never an agent's to start.
 
+### From a brief
+
+```sh
+agent-board dispatch "$ITEM" --kind implement --pool "$POOL" --brief brief.md \
+  --caller "$CALLER" --workflow "$WORKFLOW" --operator "$OPERATOR"
+```
+
+Use `--brief -` for standard input. The command previews the workflow request
+by default, printing it as JSON; a preview needs only a plan writer's token
+that can read the issue (push access with `--collaborators-only`). With `--apply`, it posts a hosted plan as the token's
+own comment and claims and dispatches that exact comment through the same path
+as a plan posted by hand. The caller still checks the request. For
+`--kind fix`, name the pull request as `$ITEM` and its source issue in the same
+repository with `--issue N`, which gets the plan and record; the command never
+takes the issue from the pull request's text.
+
+Every check that can refuse (agent-board marker text anywhere in the comment
+it would post, the plan writer, a living status ledger,
+`--collaborators-only` counting the comments the command itself posts and
+leaving room for them on the one page of 100 comments it reads, and
+with `--bot` an overlap wait) runs before the plan is posted, so a refusal
+leaves nothing behind. Dispatch then waits briefly for GitHub to show the
+posted comment and starts exactly that plan as a hand-written one is started,
+and only while it still reads exactly as posted and was never edited.
+The command never deletes a comment. Where it can't see the comment, or the
+run waits or is refused, the plan stays and nothing is started: the error
+links it, so start it later with `agent-board dispatch ISSUE` or delete it.
+Where a newer or edited plan has taken its place, nothing is sent and that
+plan is left for the next dispatch. This mode does not use pass leases,
+batching or namespace routing.
+
 ### Without a plan comment
 
 A fully specified issue need not wait for triage and planning

@@ -16,4 +16,13 @@ without marking them read. With a classic PAT in `GH_TOKEN` (`notifications` or
 `repo` scope), it prints one TSV line per wake: item, reason, and seconds since
 the update. It does not support `--json` or `--jq`.
 
+With a plan writer's token, this previews, as JSON, the run a brief would
+start; `--apply` posts the plan and starts it
+([from a brief](docs/job-plans.md#from-a-brief)):
+
+```sh
+agent-board dispatch "$ITEM" --kind implement --pool "$POOL" --brief brief.md \
+  --caller "$CALLER" --workflow "$WORKFLOW" --operator "$OPERATOR"
+```
+
 Apache-2.0 or MIT, at your option.

@@ -43,6 +43,17 @@ pub fn parse_github_issue(input: &str, repository: Option<&str>, host: &str) -> 
     Ok(item)
 }
 
+/// Parse a pull request URL or a shorthand, whose kind the caller confirms
+/// with a pull read ([`crate::plan::brief_issue`]).
+pub fn parse_github_pull(input: &str, repository: Option<&str>, host: &str) -> Result<ItemRef> {
+    let (item, pull_request) = parse_github_identity(input, repository, host)?;
+    ensure!(
+        pull_request || !input.contains("://"),
+        "expected a GitHub pull request URL"
+    );
+    Ok(item)
+}
+
 fn parse_github_identity(
     input: &str,
     repository: Option<&str>,

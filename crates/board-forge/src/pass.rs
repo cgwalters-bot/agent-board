@@ -10164,6 +10164,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let scheduled = Scheduled {
             routing: None,
             plan: Some(&chosen),
+            posted: None,
             pool: Some(&pool),
             strict: true,
             ended: Some(&ended),
@@ -12015,6 +12016,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             routing: None,
             // Do not dispatch the replaced plan if it becomes newest again.
             plan: posted.as_deref().filter(|_| replacing),
+            posted: None,
             pool: Some(pool),
             strict: true,
             ended: None,
