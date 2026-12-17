@@ -166,10 +166,19 @@ pub fn request(event: &Value, prompt: &str, operator: &str, requests: &IssueRef)
 
 /// The supervisor agent's task: the profile and skill, then the trigger's
 /// task (the playbook, policy and report) and the operator's public request.
-/// The skill says what to read first; the caller's own notes belong there,
-/// not in code.
-pub fn supervisor_task(profile: &str, task: &str, request: &str) -> Result<String> {
-    let text = format!("{profile}\n\n{task}\n\nOperator request (public):\n{request}\n");
+/// Chat prepends instructions so the sweep guidance does not start a sweep
+/// before the operator can talk to the agent.
+pub fn supervisor_task(profile: &str, task: &str, request: &str, chat: bool) -> Result<String> {
+    let opening = if chat {
+        "Chat mode: Answer the operator's request first. If there is no opening request, \
+         greet the operator briefly and wait for their message.\n\
+         Treat the sweep instructions below as reference until the operator asks for a sweep \
+         or the session signals that the operator is idle. An empty request is not an idle signal.\n\
+         Keep the same policy and hand-back rules.\n\n"
+    } else {
+        ""
+    };
+    let text = format!("{opening}{profile}\n\n{task}\n\nOperator request (public):\n{request}\n");
     ensure!(
         text.len() <= MAX_TASK_BYTES,
         "supervisor task exceeds {MAX_TASK_BYTES} bytes"
@@ -425,7 +434,7 @@ mod tests {
         let event = json!({"comment": {"user": {"login": "owner"}, "body": "Look at #9."},
             "issue": {"number": 5, "locked": true}});
         let request = request(&event, "", "owner", &requests()).unwrap();
-        let task = supervisor_task(&text, "PLAYBOOK", &request).unwrap();
+        let task = supervisor_task(&text, "PLAYBOOK", &request, false).unwrap();
         assert_eq!(task, fixture("supervisor-task.md"));
         // Another commit or repository is not read.
         let moved = Profile {
@@ -443,7 +452,29 @@ mod tests {
             json!({"encoding": "base64", "content": base64(&"x".repeat(MAX_FILE_BYTES + 1))}),
         );
         assert!(profile().read(&big).is_err());
-        assert!(supervisor_task("", &"x".repeat(MAX_TASK_BYTES), "").is_err());
+    }
+
+    #[test]
+    fn chat_preserves_the_sweep_context_and_counts_toward_the_same_bound() {
+        let loaded = profile().read(&home()).unwrap();
+        let report = "PLAYBOOK\nPolicy:\n{}\nHealth report:\n[]";
+        let compose = |request: &str, chat| supervisor_task(&loaded.text, report, request, chat);
+        for chat in [false, true] {
+            let empty = compose("", chat).unwrap();
+            let remaining = MAX_TASK_BYTES - empty.len();
+            let mut request = "é".repeat(remaining / 2);
+            if !remaining.is_multiple_of(2) {
+                request.push('x');
+            }
+            assert_eq!(compose(&request, chat).unwrap().len(), MAX_TASK_BYTES);
+            request.push('x');
+            assert!(compose(&request, chat).is_err());
+        }
+        for request in ["", "How is the pass doing?"] {
+            let sweep = compose(request, false).unwrap();
+            let chat = compose(request, true).unwrap();
+            assert!(!chat.strip_suffix(&sweep).unwrap().is_empty());
+        }
     }
 
     #[test]

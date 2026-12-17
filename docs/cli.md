@@ -1147,6 +1147,7 @@ Options:
 - `--config <FILE>`: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow
 - `--supervisor-config <FILE>`: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent
 - `--usage-config <FILE>`: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable
+- `--chat`: For an interactive session, answer the operator before doing a sweep
 - `--task <TASK>`: The task `trigger` printed
 - `--prompt <PROMPT>`: The dispatch's prompt; an operator comment's body takes its place
 - `--event <FILE>`: The event payload (`$GITHUB_EVENT_PATH`)
