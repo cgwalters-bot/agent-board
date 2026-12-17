@@ -2625,6 +2625,44 @@ fn runner_profile_plan_is_scheduled_once_without_resolving_it() {
     }
 }
 
+/// tracker#468's dispatches over two passes, its plan's one dispatch record
+/// edited to `record`, as the supervisor's `redispatch_lost` releases it.
+pub(crate) fn released_468_dispatches(record: &str) -> usize {
+    let mut forge = Forge::new(None, false);
+    for comment in comments_468(&mut forge.replay) {
+        if text(comment, "/body").contains(plan::DISPATCH_MARKER) {
+            comment["body"] = record.into();
+        }
+    }
+    for nodes in forge.replay.requests.iter_mut().filter_map(|entry| {
+        entry["answer"]
+            .pointer_mut("/data/repository/pullRequests/nodes")
+            .and_then(Value::as_array_mut)
+    }) {
+        nodes.retain(|node| node["number"] != 889);
+    }
+    text_468(&mut forge.replay, "Work.");
+    let config = config(json!({}));
+    for _ in 0..2 {
+        let report = apply(&forge, &config);
+        assert_eq!(report.failures, 0, "{:?}", report.lines);
+    }
+    (forge.dispatches().iter())
+        .filter(|item| *item == "cgwalters-forge/tracker#468")
+        .count()
+}
+
+/// The supervisor's executor test releases tracker#468's record; one that
+/// stays a record keeps the plan spent.
+#[test]
+fn a_kept_dispatch_record_keeps_its_plan_spent() {
+    let record = format!(
+        "<!-- {}: 6332112108@2026-10-22T03:40:56Z -->\nDispatched.",
+        plan::DISPATCH_MARKER
+    );
+    assert_eq!(released_468_dispatches(&record), 0);
+}
+
 #[test]
 fn active_work_suppresses_replans_and_research_triage() {
     for (kind, author, state, changed, expected) in [
@@ -16837,6 +16875,13 @@ fn apply_reruns_and_releases_runs_that_never_started() {
     let lost_runner = || vec![agent_job(["success", "success", "", ""])];
     // At its timeout the agent's step is cancelled: it had started.
     let timed_out = || vec![agent_job(["success", "success", "success", "cancelled"])];
+    // A runner lost during the agent's step, which GitHub left in progress
+    // with no step failed: as where it did not run, no step failed.
+    let in_progress = || {
+        let mut jobs = vec![agent_job(["success", "success", "success", ""])];
+        jobs[0]["steps"][3]["status"] = "in_progress".into();
+        jobs
+    };
     let policy = || {
         let names = ["Set up job", "Run policy"];
         vec![job("run / policy", &names, &["success", "failure"], true)]
@@ -17008,6 +17053,18 @@ fn apply_reruns_and_releases_runs_that_never_started() {
             held.clone(),
             0,
             0,
+        ),
+        (
+            "nor where GitHub left the agent's step in progress",
+            starts.clone(),
+            2,
+            (
+                in_progress(),
+                "The hosted runner lost communication with the server.",
+            ),
+            released("The hosted runner lost communication with the server."),
+            0,
+            1,
         ),
         (
             "nor one whose later job failed to set up",

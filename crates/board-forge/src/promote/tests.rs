@@ -859,6 +859,26 @@ fn publication_holds_source_metadata_in_code_or_html() {
     }
 }
 
+/// The supervisor's `record_decision` note, as it posts one on a midstream
+/// draft's conversation: not a receipt of promotion's, and held were it in
+/// the description, as its source link is an internal reference.
+#[test]
+fn a_decision_note_stays_out_of_promotion() {
+    const SOURCE: &str = "https://github.com/cgwalters-forge/composefs-rs/issues/4#issuecomment-88";
+    let note = format!(
+        "<!-- agent-board-decision: 88 -->\nQuoted from `owner`'s comment {SOURCE}, as posted:\n\n```text\n> Keep the old syntax working.\n```"
+    );
+    let comment = json!({"user": {"login": "worker"}, "body": note});
+    let found = handoff::receipt("worker", std::slice::from_ref(&comment)).unwrap();
+    assert!(found.is_none());
+    let body =
+        format!("Accept trailing commas in lists.\n\nPart of https://github.com/{REPO}/issues/4");
+    let pull = |body: &str| json!({"title": "parser: Accept trailing commas", "body": body});
+    assert!(publication_text(REPO, "composefs/composefs-rs", &pull(&body)).is_ok());
+    let appended = format!("{body}\n\n{note}");
+    assert!(publication_text(REPO, "composefs/composefs-rs", &pull(&appended)).is_err());
+}
+
 #[test]
 fn publication_holds_source_metadata_after_bare_cr() {
     let body = format!("<!-->\r```md\r-->\n\nPart of https://github.com/{REPO}/issues/31");

@@ -17,7 +17,7 @@ const BREAKER: &str = "breaker";
 const STALL: &str = "stall";
 /// The step of agentic-job's agent job (`run / agent` in the caller's run)
 /// that starts the agent session.
-pub(super) const AGENT_STEP: &str = "Run ./.agentic-job-source/run";
+pub(crate) const AGENT_STEP: &str = "Run ./.agentic-job-source/run";
 /// What agentic-job's `run` says where the agent session did not start, its
 /// exit state 4.
 const NOT_STARTED: &str = "the run did not start";

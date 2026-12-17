@@ -214,6 +214,18 @@ pub(crate) fn links(body: &str, from: &str, repo: &str, number: u64) -> bool {
     closing_targets(body).any(|word| refers(&references, word)) || part_of_any(body, &references)
 }
 
+/// Whether a word of `text` written in `repo` names its pull request
+/// `number`, as `#N` or the pull request's URL, so that `#14` does not name
+/// #1460.
+pub(crate) fn names_pull(text: &str, repo: &str, number: u64) -> bool {
+    let references = [
+        format!("#{number}"),
+        format!("{GITHUB_WEB}{repo}/pull/{number}"),
+    ];
+    text.split_whitespace()
+        .any(|word| refers(&references, word))
+}
+
 /// Where the run of a plan on `dest` that stacks on `lower` (an issue in
 /// `dest`'s repository) starts: the head branch of the one open pull request
 /// of `bot` among the newest [`STACK_PULL_READS`] that closes `lower`; or,
@@ -580,6 +592,30 @@ mod tests {
             ("", false),
         ] {
             assert_eq!(closes(body, "example/widgets", 41), expected, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn names_pull_table() {
+        for (text, expected) in [
+            ("Ship #1460.", true),
+            (
+                "See https://github.com/example/widgets/pull/1460, then merge.",
+                true,
+            ),
+            ("ok for #1460!", true),
+            ("Ship #14.", false),
+            ("Ship #14600", false),
+            ("Ship other/widgets#1460", false),
+            ("https://github.com/other/widgets/pull/1460", false),
+            ("https://github.com/example/widgets/issues/1460", false),
+            ("Ship 1460", false),
+        ] {
+            assert_eq!(
+                names_pull(text, "example/widgets", 1460),
+                expected,
+                "{text:?}"
+            );
         }
     }
 

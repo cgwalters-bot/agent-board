@@ -12703,6 +12703,6 @@ pub(crate) use usage::broker_get;
 pub use usage::{Broker, HttpBroker};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod features;

@@ -9,10 +9,20 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+mod decision;
 mod infrastructure;
+mod redispatch;
 mod review_refresh;
 
 use crate::poll::review_refresh::ACTION as REFRESH_REVIEW;
+use decision::ACTION as RECORD_DECISION;
+use redispatch::ACTION as REDISPATCH_LOST;
+
+/// Whether a [`Skipped`] request of `action` is dropped alone and uncharged:
+/// one whose skip means its record is there already, so nothing was sent.
+pub(super) fn skips_alone(action: &str) -> bool {
+    [REFRESH_REVIEW, RECORD_DECISION].contains(&action)
+}
 
 pub const ACTIONS: &[&str] = &[
     "comment",
@@ -25,6 +35,8 @@ pub const ACTIONS: &[&str] = &[
     "release_listed",
     "supervisor_hold",
     REFRESH_REVIEW,
+    REDISPATCH_LOST,
+    RECORD_DECISION,
     "replace_state",
     "status_update",
 ];
@@ -232,6 +244,20 @@ pub enum Write {
         head: String,
         run: u64,
     },
+    /// Releases the dispatch record of the plan whose `run` lost its
+    /// runner, so the pass dispatches that plan afresh.
+    RedispatchLost {
+        repository: String,
+        item: u64,
+        run: u64,
+    },
+    /// Quotes the operator's comment at `source`, a comment URL, on pull
+    /// request `item`; the agent supplies no text.
+    RecordDecision {
+        repository: String,
+        item: u64,
+        source: String,
+    },
     Comment {
         repository: String,
         item: u64,
@@ -380,6 +406,7 @@ pub fn parse_batch(source: &str, policy: &Policy) -> Result<Vec<Checked>> {
     let mut epics = BTreeSet::new();
     let mut signatures = BTreeSet::new();
     let mut refreshes = BTreeSet::new();
+    let mut recoveries = BTreeSet::new();
     for r in &requests {
         ensure!(cap(policy, r.action()) > 0, "Supervisor action is disabled");
         r.validate(policy)?;
@@ -390,6 +417,20 @@ pub fn parse_batch(source: &str, policy: &Policy) -> Result<Vec<Checked>> {
             ensure!(
                 refreshes.insert((repository.to_ascii_lowercase(), item)),
                 "Duplicate fresh-review request"
+            );
+        }
+        // One recovery per plan, so one per issue in a batch; a dispatch on
+        // the same issue would race the pass for the released plan.
+        if let Checked::Write(Write::RedispatchLost {
+            repository, item, ..
+        }) = r
+        {
+            let key = (repository.to_ascii_lowercase(), *item);
+            ensure!(
+                recoveries.insert(key.clone())
+                    && !requests.iter().any(|d| matches!(d, Checked::Dispatch(d)
+                        if (d.repository.to_ascii_lowercase(), d.item) == key)),
+                "Duplicate recovery or dispatch on one item"
             );
         }
         if let Checked::Write(Write::PlanEpic { epic, .. }) = r {
@@ -509,6 +550,8 @@ impl Checked {
                 Write::ReleaseListed { .. } => "release_listed",
                 Write::SupervisorHold { .. } => "supervisor_hold",
                 Write::RefreshReview { .. } => REFRESH_REVIEW,
+                Write::RedispatchLost { .. } => REDISPATCH_LOST,
+                Write::RecordDecision { .. } => RECORD_DECISION,
                 Write::ReplaceState { .. } => "replace_state",
                 Write::StatusUpdate { .. } => "status_update",
             },
@@ -533,6 +576,12 @@ impl Checked {
                 | Write::RefreshReview {
                     repository, item, ..
                 }
+                | Write::RedispatchLost {
+                    repository, item, ..
+                }
+                | Write::RecordDecision {
+                    repository, item, ..
+                }
                 | Write::ClearNeedsHuman {
                     repository, item, ..
                 },
@@ -542,6 +591,15 @@ impl Checked {
     }
 
     fn validate(&self, p: &Policy) -> Result<()> {
+        if let Self::Write(Write::RecordDecision {
+            repository,
+            item,
+            source,
+        }) = self
+        {
+            // A midstream fork need not be followed; its own check reads it.
+            return decision::validate(p, (repository, *item, source));
+        }
         if let Some((repo, item)) = self.issue() {
             target(p, repo, item)?;
         }
@@ -576,6 +634,10 @@ impl Checked {
                 Write::PlanEpic { epic, .. } => {
                     target(p, &p.settings.epics_repository, *epic)?;
                 }
+                Write::RedispatchLost { run, .. } => {
+                    ensure!(*run > 0, "Recovery needs the lost run's ID")
+                }
+                Write::RecordDecision { .. } => (),
                 Write::Comment { body, .. } => text(body, 4000, true, &p.settings.footer)?,
                 Write::CreateIssue { title, body } | Write::FileBug { title, body, .. } => {
                     let repo = p
@@ -750,6 +812,24 @@ impl Checked {
         }) = self
         {
             review_refresh::prepare(api, p, (repository, *item, head, *run), now)?;
+            return Ok(());
+        }
+        if let Self::Write(Write::RedispatchLost {
+            repository,
+            item,
+            run,
+        }) = self
+        {
+            redispatch::ready(api, p, (repository, *item, *run))?;
+            return Ok(());
+        }
+        if let Self::Write(Write::RecordDecision {
+            repository,
+            item,
+            source,
+        }) = self
+        {
+            decision::ready(api, p, (repository, *item, source))?;
             return Ok(());
         }
         if let Self::Write(Write::SupervisorHold {
@@ -933,6 +1013,27 @@ impl Checked {
                         json!({"body": body}),
                     )
                 }
+                Write::RedispatchLost {
+                    repository,
+                    item,
+                    run,
+                } => {
+                    // Read again: the plan, its record or a hold may have
+                    // changed, or a run started, since the batch was checked.
+                    let (record, body) = redispatch::ready(api, p, (repository, *item, *run))?;
+                    (
+                        "PATCH",
+                        format!("/repos/{repository}/issues/comments/{record}"),
+                        json!({"body": body}),
+                    )
+                }
+                // Read again: the source may be edited, or the decision
+                // recorded, since the batch was checked.
+                Write::RecordDecision {
+                    repository,
+                    item,
+                    source,
+                } => decision::ready(api, p, (repository, *item, source))?,
                 Write::SupervisorHold {
                     repository,
                     item,
@@ -1804,18 +1905,29 @@ const LAST_EDITED: &str = r#"query($owner:String!,$name:String!,$number:Int!){
 }"#;
 
 pub(super) fn paged(api: &dyn Api, repo: &str, item: u64, resource: &str) -> Result<Vec<Value>> {
+    all_pages(
+        api,
+        &format!("/repos/{repo}/issues/{item}/{resource}"),
+        "Issue evidence",
+    )
+}
+
+/// Every entry of the REST list at `path`, `what`, in at most
+/// [`COMMENT_PAGES`] pages of 100; refused where it is longer, as an entry
+/// past them could change the answer.
+pub(super) fn all_pages(api: &dyn Api, path: &str, what: &str) -> Result<Vec<Value>> {
     let mut all = vec![];
     for page in 1..=COMMENT_PAGES {
-        let values = api.get(&format!(
-            "/repos/{repo}/issues/{item}/{resource}?per_page=100&page={page}"
-        ))?;
-        let values = values.as_array().context("Incomplete issue evidence")?;
+        let values = api.get(&format!("{path}?per_page=100&page={page}"))?;
+        let values = values
+            .as_array()
+            .with_context(|| format!("{what}: not a list"))?;
         all.extend(values.iter().cloned());
         if values.len() < 100 {
             return Ok(all);
         }
     }
-    bail!("Issue evidence is too long to check")
+    bail!("{what}: more than {} to check", COMMENT_PAGES * 100)
 }
 
 const CONFLICT_QUERY: &str = r#"query($owner:String!,$name:String!,$number:Int!){

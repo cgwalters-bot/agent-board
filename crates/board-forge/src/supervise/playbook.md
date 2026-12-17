@@ -131,6 +131,17 @@ use exactly these fields in addition to `type` and `action`:
   for a followed own-space bot-fork PR with a review older than a day, no
   human verdict, and no hold. The executor checks the evidence and records a
   request for the poll. Don't use `/review` or ask to replace an approval.
+- `redispatch_lost`: `repository`, `item`, `run` (the dispatch run's ID). Ask
+  once for an implement run of the newest plan on the issue whose runner
+  GitHub lost after the agent started and before anything was published. The executor
+  checks the run and gives the plan back to the pass, which dispatches it as
+  any new plan; it never reruns jobs. Not for a bug you filed.
+- `record_decision`: `repository`, `item` (a bot pull request in our space),
+  `source` (the URL of {{operator}}'s comment on that pull request, or of one
+  in the same repository whose text names it by `#N` or its URL). The
+  executor quotes the comment itself and links it, in one comment on the pull
+  request; you write no text. Use it only where {{operator}} decided
+  something about that pull request.
 - `replace_state`: `body`; only the configured state issue body is replaced.
 - `status_update`: `status` (`on-track`, `at-risk`, `off-track`), `summary`,
   optional `notes`; only the configured project, at most once per rolling day.

@@ -321,11 +321,16 @@ fn section(issue: &ItemRef, plan: &JobPlan) -> String {
     format!("\n\n## {}\n\n{}", issue.display(), plan.brief)
 }
 
+/// The line that opens what a batched run must do, in every batched task:
+/// the supervisor's `redispatch_lost` reads a run's task for it.
+pub(crate) const BATCHED_RUN: &str =
+    "Batched run: this run also does the issues below, each from its own plan.";
+
 /// A batched run's task before the extras' sections: the primary plan's
 /// brief and what a batched run must do.
 fn batched(plan: &JobPlan) -> String {
     format!(
-        "{}\n\n---\n\nBatched run: this run also does the issues below, each from its own plan.\n\
+        "{}\n\n---\n\n{BATCHED_RUN}\n\
          - Make one commit per issue, so review and a revert stay per issue.\n\
          - Open one pull request. Its body has a `Closes #N` line for each issue you finished, #{} included.\n\
          - Name in the body each listed issue you did not do, and why; it is left for a later run.",

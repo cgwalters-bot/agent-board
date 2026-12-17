@@ -980,10 +980,7 @@ fn prepare(
     for mut r in std::mem::take(&mut requests) {
         match r.preflight(api, policy, ctx.now) {
             Ok(()) => requests.push(r),
-            Err(error)
-                if error.is::<judgment::Skipped>()
-                    && r.action() == crate::poll::review_refresh::ACTION =>
-            {
+            Err(error) if error.is::<judgment::Skipped>() && judgment::skips_alone(r.action()) => {
                 dropped.push(format!("- skipped {}: {error}", r.describe()));
             }
             Err(error) => return Err(error),
@@ -1069,10 +1066,7 @@ pub fn execute(api: &dyn Api, policy: &Policy, ctx: &Run) -> Outcome {
         let link = r.link(policy, sent.as_ref().ok());
         match sent {
             Ok(_) => lines.push(format!("- {}: done, {link}", r.describe())),
-            Err(error)
-                if error.is::<judgment::Skipped>()
-                    && r.action() == crate::poll::review_refresh::ACTION =>
-            {
+            Err(error) if error.is::<judgment::Skipped>() && judgment::skips_alone(r.action()) => {
                 // No receipt was attempted, so this doesn't consume the daily cap.
                 lines.push(format!("- skipped {}: {error}", r.describe()));
             }
