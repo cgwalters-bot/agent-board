@@ -11,7 +11,7 @@ use board_forge::{
 };
 use clap::Args;
 use serde_json::{Value, json};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 #[derive(Args)]
 pub struct Dispatch {
@@ -31,7 +31,7 @@ pub struct Dispatch {
 
 #[derive(Args, Default)]
 pub struct FromPlan {
-    /// Issue whose newest accepted plan comment to dispatch: URL, OWNER/REPO#N, or N with --repo. A runner profile name is forwarded unchanged; only the caller resolves it. Hosted keeps the existing default request.
+    /// Issue whose newest accepted plan to dispatch: URL, OWNER/REPO#N, or N with --repo. With --brief, the work item (a pull request for fix). A runner profile name is forwarded unchanged; only the caller resolves it. Hosted keeps the existing default request.
     issue: String,
     /// Print the workflow_dispatch request instead of sending it.
     #[arg(long, conflicts_with = "apply")]
@@ -69,9 +69,15 @@ pub struct FromPlan {
     /// With --collaborators-only, also admit issue comments that the GitHub App with this id posted as its bot: the status app (docs/apps.md). From the caller's configuration.
     #[arg(long, value_name = "ID", requires = "collaborators_only")]
     status_app_id: Option<u64>,
-    /// Start the issue without a plan comment, as a run of this kind: dispatch builds a hosted plan of --task or --task-from-body on --pool, held to a plan's bounds, posts it as the token's own and dispatches it as any plan, admitted by --config's leases with GH_TOKEN; where nothing is sent, the plan is removed. Refused where a writer's plan or dispatch record is on the issue (docs/job-plans.md#without-a-plan-comment).
-    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(plan::PLANLESS_KINDS), requires_all = ["pool", "config"], conflicts_with = "dispatch_routing")]
+    /// Build a hosted plan of this kind on --pool. With --task or --task-from-body, only implement is supported and --config's leases admit the run (docs/job-plans.md#without-a-plan-comment).
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(plan::PLAN_KINDS), requires = "pool", conflicts_with = "dispatch_routing")]
     kind: Option<String>,
+    /// Read the brief from FILE, or from stdin with '-'. Preview by default; --apply posts the plan as the token's own and dispatches it like a hand-written plan.
+    #[arg(long, value_name = "FILE", requires_all = ["kind", "pool"], conflicts_with_all = ["task", "task_from_body", "config"])]
+    brief: Option<std::path::PathBuf>,
+    /// With --brief and --kind fix, required: the number of the issue in the pull request's repository that gets the plan and its record.
+    #[arg(long = "issue", value_name = "N", requires = "brief")]
+    source: Option<u64>,
     /// With --kind, the task the run gets.
     #[arg(
         long,
@@ -83,10 +89,10 @@ pub struct FromPlan {
     /// With --kind, the issue's body as the task: only a plan writer's own text, edited by no one else.
     #[arg(long, requires = "kind")]
     task_from_body: bool,
-    /// With --kind, the inference pool: one of --config's pools.
+    /// With --kind, the inference pool: one of --config's pools when using --task or --task-from-body.
     #[arg(long, value_name = "POOL", requires = "kind")]
     pool: Option<String>,
-    /// With --kind, the pass configuration (docs/pass.md) from a trusted default-branch checkout: its leases, which must be on, admit the run under the pass's wip and pacing.
+    /// With --task or --task-from-body, the trusted pass configuration (docs/pass.md): its leases, which must be on, admit the run under the pass's wip and pacing.
     #[arg(long, value_name = "FILE", requires = "kind")]
     config: Option<std::path::PathBuf>,
 }
@@ -102,6 +108,13 @@ impl FromPlan {
         let Some(kind) = &self.kind else {
             return Ok(None);
         };
+        if self.brief.is_some() {
+            return Ok(None);
+        }
+        ensure!(
+            plan::PLANLESS_KINDS.contains(&kind.as_str()),
+            "{kind} requires --brief"
+        );
         ensure!(
             self.task.is_some() != self.task_from_body,
             "--kind needs --task or --task-from-body"
@@ -122,6 +135,29 @@ impl FromPlan {
         board_forge::pass::lease::check_outside(&config, &target, pool)?;
         Ok(Some((kind, pool, config, self.task.as_deref())))
     }
+}
+
+fn read_brief(path: &std::path::Path) -> Result<String> {
+    // Four bytes per UTF-8 character, plus one to detect oversize input.
+    const MAX_BYTES: usize = 4 * plan::PLAN_BRIEF_LIMIT;
+    let input: Box<dyn Read> = if path == std::path::Path::new("-") {
+        Box::new(io::stdin().lock())
+    } else {
+        Box::new(
+            std::fs::File::open(path).with_context(|| format!("open brief {}", path.display()))?,
+        )
+    };
+    let mut bytes = Vec::new();
+    input
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .context("read brief")?;
+    ensure!(
+        bytes.len() <= MAX_BYTES,
+        "plan brief exceeds {} characters",
+        plan::PLAN_BRIEF_LIMIT
+    );
+    String::from_utf8(bytes).context("brief is not UTF-8")
 }
 
 #[derive(Args, Default, Clone)]
@@ -461,14 +497,18 @@ pub fn from_plan<T: Transport + Rest>(
     out: &mut impl Write,
 ) -> Result<()> {
     ensure!(
-        args.dry_run || args.apply,
+        args.dry_run || args.apply || args.brief.is_some(),
         "dispatch sends its request only when asked; pass --dry-run or --apply"
     );
     ensure!(
         host == board_forge::github::DEFAULT_HOST,
         "plans are read only from github.com"
     );
-    let issue = board_forge::github::parse_github_issue(&args.issue, repo, host)?;
+    let item = if args.brief.is_some() && args.kind.as_deref() == Some("fix") {
+        board_forge::github::parse_github_pull(&args.issue, repo, host)?
+    } else {
+        board_forge::github::parse_github_issue(&args.issue, repo, host)?
+    };
     let writers: Vec<&str> = std::iter::once(args.operator.as_str())
         .chain(args.planner.as_deref())
         .collect();
@@ -494,7 +534,29 @@ pub fn from_plan<T: Transport + Rest>(
         })
         .transpose()?;
     let planless = args.planless()?;
+    let direct = args
+        .brief
+        .as_deref()
+        .map(|path| {
+            ensure!(
+                args.batch == 0,
+                "a brief dispatch runs one item; --batch is unsupported"
+            );
+            let kind = args.kind.as_deref().context("--brief needs --kind")?;
+            let pool = args.pool.as_deref().context("--brief needs --pool")?;
+            // Only the caller names where a fix's plan goes, never the PR.
+            ensure!(
+                (kind == "fix") == args.source.is_some(),
+                "--kind fix needs --issue, the source issue in the pull request's repository that gets the plan; other kinds take none"
+            );
+            plan::brief_plan(&item, kind, pool, &read_brief(path)?)
+        })
+        .transpose()?;
     let client = transport()?;
+    let issue = match &direct {
+        Some(_) => plan::brief_issue(&client, &item, args.source)?,
+        None => item.clone(),
+    };
     let collaborators = args.collaborators_only.then_some(input::Rule {
         status_app: args.status_app_id,
     });
@@ -506,8 +568,16 @@ pub fn from_plan<T: Transport + Rest>(
     if args.apply {
         let dispatcher = dispatcher();
         let dispatcher = dispatcher.as_ref().unwrap_or(&client);
-        let done = match &planless {
-            Some((kind, pool, config, task)) => {
+        let done = match (&direct, &planless) {
+            (Some((job, block)), _) => plan::dispatch_brief(
+                &client,
+                dispatcher,
+                (&issue, &item, job, block),
+                &writers,
+                &target,
+                (args.bot.as_deref(), collaborators),
+            )?,
+            (None, Some((kind, pool, config, task))) => {
                 let brief = brief(*task)?;
                 let now = time::OffsetDateTime::now_utc();
                 let admitted =
@@ -521,7 +591,7 @@ pub fn from_plan<T: Transport + Rest>(
                     (args.bot.as_deref(), collaborators),
                 )?
             }
-            None => plan::dispatch_with(
+            (None, None) => plan::dispatch_with(
                 &client,
                 dispatcher,
                 &issue,
@@ -560,6 +630,30 @@ pub fn from_plan<T: Transport + Rest>(
         if !done.batched.is_empty() {
             writeln!(out, "batched={}", done.batched.join(" "))?;
         }
+        return Ok(());
+    }
+    if let Some((job, block)) = &direct {
+        let decision = plan::check_brief(
+            &client,
+            (&issue, &item, job, block),
+            &writers,
+            &target,
+            (args.bot.as_deref(), collaborators),
+        )?;
+        if let Some(decision) = decision {
+            eprintln!("{}", decision.sentence());
+            if let Decision::Wait(..) = decision {
+                eprintln!("Dry run: the plan would wait; nothing was sent.");
+                return Ok(());
+            }
+        }
+        serde_json::to_writer(&mut *out, &job.dispatch_request(&target, None)?)?;
+        writeln!(out)?;
+        eprintln!(
+            "Dry run: plan for {} would be posted on {}; nothing was sent.",
+            item.display(),
+            issue.display()
+        );
         return Ok(());
     }
     let comments = plan::issue_comments(&client, &issue)?;
@@ -1514,29 +1608,377 @@ mod tests {
         }
     }
 
+    /// One page of comments; counts the reads. Direct brief tests also script
+    /// REST and input requests and mirror comment writes into the list.
+    #[derive(Default)]
+    struct Comments {
+        nodes: std::cell::RefCell<Vec<Value>>,
+        reads: std::cell::Cell<usize>,
+        rest: std::cell::RefCell<std::collections::VecDeque<(&'static str, String, Value)>>,
+        source: u64,
+        never_visible: bool,
+        /// When a writer edits the posted plan, just before the claim check.
+        edit_at_claim: Option<&'static str>,
+        /// A writer posts this plan as ours first becomes visible.
+        newer: Option<Value>,
+        /// The answer to an input check's read ([`input::check`]).
+        input: Option<Value>,
+    }
+
+    impl Transport for &Comments {
+        fn graphql(&self, query: &str, vars: Value) -> Result<Value> {
+            if query.contains("viewer") {
+                return Ok(json!({"viewer": {"login": "cgwalters"}}));
+            }
+            if let Some(input) = self
+                .input
+                .as_ref()
+                .filter(|_| query.contains("issueOrPullRequest"))
+            {
+                return Ok(input.clone());
+            }
+            let read = self.reads.get();
+            self.reads.set(read + 1);
+            if let Some(when) = self.edit_at_claim.filter(|_| read == 4) {
+                let mut nodes = self.nodes.borrow_mut();
+                let body = nodes[1]["body"].as_str().unwrap();
+                nodes[1]["body"] = body.replace("Fix the test.", "Use a revised brief.").into();
+                nodes[1]["lastEditedAt"] = when.into();
+                nodes[1]["editor"] = json!({"login": "cgwalters"});
+            }
+            if let Some(newer) = self.newer.as_ref().filter(|_| read == 2) {
+                self.nodes.borrow_mut().push(newer.clone());
+            }
+            let nodes = self.nodes.borrow();
+            let visible = if self.source != 0 {
+                assert_eq!(vars["number"], self.source);
+                // An older plan is still the newest on the first read.
+                if self.never_visible || read <= 1 {
+                    &nodes[..1]
+                } else {
+                    &nodes[..]
+                }
+            } else {
+                &nodes[..]
+            };
+            Ok(json!({"repository": {"issue": {"comments": {
+                "nodes": visible, "pageInfo": {"hasNextPage": false, "endCursor": null}}}}}))
+        }
+    }
+
+    impl Comments {
+        fn answer(&self, method: &str, url: &str) -> Value {
+            let step = self
+                .rest
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| panic!("unexpected {method} {url}"));
+            assert_eq!((method, url), (step.0, step.1.as_str()));
+            step.2
+        }
+
+        fn with_node(node: Value) -> Self {
+            Self {
+                nodes: vec![node].into(),
+                ..Default::default()
+            }
+        }
+    }
+
+    impl Rest for &Comments {
+        fn get(
+            &self,
+            url: &str,
+            _: Option<(&str, &str)>,
+        ) -> Result<board_forge::poll::RestResponse> {
+            let body = self.answer("GET", url);
+            Ok(board_forge::poll::RestResponse {
+                status: 200,
+                etag: None,
+                last_modified: None,
+                link: None,
+                body,
+            })
+        }
+
+        fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+            let answer = self.answer(method, url);
+            if method == "POST" && url.ends_with("/comments") {
+                self.nodes.borrow_mut().push(json!({
+                    "url": answer["html_url"], "createdAt": answer["created_at"],
+                    "author": {"login": "cgwalters"}, "body": body["body"],
+                }));
+            } else if method == "POST" {
+                assert_brief_inputs(&body["inputs"], &answer["expected_inputs"]);
+            } else if let Some(expected) = answer["expected"].as_str() {
+                assert!(body["body"].as_str().unwrap().contains(expected));
+            } else {
+                assert!(
+                    body["body"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Dispatched the plan")
+                );
+            }
+            Ok((200, answer))
+        }
+    }
+
+    fn assert_brief_inputs(actual: &Value, expected: &Value) {
+        let mut actual = actual.clone();
+        // Implement and fix requests already carry caller publication guidance.
+        let task = expected["task"].as_str().unwrap();
+        assert!(actual["task"].as_str().unwrap().starts_with(task));
+        actual["task"] = task.into();
+        assert_eq!(&actual, expected);
+    }
+
+    #[test]
+    fn dispatch_brief_cli_previews_and_claims_the_plan_it_posts() {
+        use clap::Parser as _;
+
+        const API: &str = "https://api.github.com/repos/example";
+        const WHEN: &str = "2026-10-13T10:00:00Z";
+        const URL: &str = "https://github.com/example/work/issues/7";
+        const BRIEF: &str = "Fix the test.\n```\nKeep this example verbatim.\n```\n";
+        let path =
+            std::env::temp_dir().join(format!("agent-board-dispatch-{}.md", std::process::id()));
+        const APPLY: [&str; 3] = ["--issue", "7", "--apply"];
+        for (kind, item, mode, case) in [
+            ("implement", "example/work#7", &[][..], "preview"),
+            (
+                "fix",
+                "https://github.com/example/work/pull/9",
+                &["--issue", "7", "--dry-run"][..],
+                "preview",
+            ),
+            ("fix", "example/work#9", &["--apply"][..], "no source"),
+            ("implement", "example/work#7", &APPLY[..], "no source"),
+            ("fix", "example/work#9", &APPLY[..], "apply"),
+            ("fix", "example/work#9", &APPLY[..], "ledger"),
+            (
+                "implement",
+                "example/work#7",
+                &["--apply", "--collaborators-only"][..],
+                "collaborators",
+            ),
+            ("fix", "example/work#9", &APPLY[..], "missing readback"),
+            ("fix", "example/work#9", &APPLY[..], "edited"),
+            ("fix", "example/work#9", &APPLY[..], "same second"),
+            ("fix", "example/work#9", &APPLY[..], "newer"),
+            ("fix", "example/work#9", &APPLY[..], "marker"),
+        ] {
+            // A brief may not make its plan comment read as another one.
+            let brief = match case {
+                "marker" => format!("{BRIEF}{}", input::SUPERVISOR_NOTE),
+                _ => BRIEF.into(),
+            };
+            std::fs::write(&path, &brief).unwrap();
+            let cli = crate::Cli::try_parse_from(
+                [
+                    "agent-board",
+                    "dispatch",
+                    item,
+                    "--kind",
+                    kind,
+                    "--pool",
+                    "claude",
+                    "--brief",
+                    path.to_str().unwrap(),
+                    "--caller",
+                    "example/control",
+                    "--workflow",
+                    "dispatch.yml",
+                    "--operator",
+                    "cgwalters",
+                ]
+                .into_iter()
+                .chain(mode.iter().copied()),
+            )
+            .unwrap();
+            let crate::Command::Dispatch(args) = cli.command else {
+                panic!("expected dispatch command");
+            };
+            // Cases that post a plan; the others refuse first or only preview.
+            let posts = matches!(
+                case,
+                "apply" | "missing readback" | "edited" | "same second" | "newer"
+            );
+            let edited = matches!(case, "edited" | "same second");
+            let work = if kind == "fix" { "9" } else { "7" };
+            let plan_node = |id: u64, when: &str, item: &str, kind: &str, brief: &str| {
+                let item = parse_github_item(item, None, "github.com").unwrap();
+                let (_, block) = plan::brief_plan(&item, kind, "claude", brief).unwrap();
+                json!({"url": format!("{URL}#issuecomment-{id}"), "createdAt": when,
+                    "author": {"login": "cgwalters"},
+                    "body": format!("```{}\n{block}\n```", plan::PLAN_FENCE)})
+            };
+            let fake = Comments {
+                source: if posts { 7 } else { 0 },
+                never_visible: case == "missing readback",
+                // An edit in the second the plan was posted keeps its id.
+                edit_at_claim: match case {
+                    "edited" => Some("2026-10-13T10:30:00Z"),
+                    "same second" => Some(WHEN),
+                    _ => None,
+                },
+                newer: (case == "newer").then(|| {
+                    let later = "2026-10-13T11:00:00Z";
+                    plan_node(4, later, "example/work#9", "fix", "A newer brief.")
+                }),
+                input: (case == "collaborators").then(|| {
+                    let connection = json!({"nodes": [], "pageInfo": {"hasNextPage": false}});
+                    json!({"repository": {"issueOrPullRequest": {
+                        "__typename": "Issue", "locked": true, "body": "Do it.",
+                        "author": {"__typename": "User", "login": "alice"},
+                        "userContentEdits": connection, "comments": connection}}})
+                }),
+                ..Default::default()
+            };
+            let expected_inputs = json!({"repo":"example/work", "item": work, "pool":"claude", "kind":kind, "task":BRIEF});
+            {
+                let mut steps = fake.rest.borrow_mut();
+                let mut nodes = fake.nodes.borrow_mut();
+                if case != "no source" {
+                    if kind == "fix" {
+                        steps.push_back((
+                            "GET",
+                            format!("{API}/work/pulls/9"),
+                            json!({"number": 9}),
+                        ));
+                    }
+                    steps.push_back(("GET", format!("{API}/work/issues/7"), json!({"number": 7})));
+                }
+                if case == "ledger" {
+                    nodes.push(json!({"url": format!("{URL}#issuecomment-1"),
+                        "createdAt": WHEN, "author":{"login":"cgwalters"},
+                        "body":"<!-- agent-board-status v1 -->"}));
+                }
+                if case == "collaborators" {
+                    // The token's account would post the plan and record,
+                    // so it counts as a writer before anything is posted.
+                    for (login, permission) in [("alice", "write"), ("cgwalters", "read")] {
+                        steps.push_back((
+                            "GET",
+                            format!("{API}/work/collaborators/{login}/permission"),
+                            json!({"permission": permission}),
+                        ));
+                    }
+                }
+                if posts {
+                    let older = "2026-10-12T10:00:00Z";
+                    nodes.push(plan_node(
+                        1,
+                        older,
+                        "example/work#8",
+                        "implement",
+                        "Older brief.",
+                    ));
+                    let comment = |id: u64| {
+                        let url = format!("{URL}#issuecomment-{id}");
+                        (
+                            "POST",
+                            format!("{API}/work/issues/7/comments"),
+                            json!({"html_url": url, "created_at": WHEN, "id": id}),
+                        )
+                    };
+                    steps.push_back(comment(2));
+                    let sent = case == "apply";
+                    if sent || edited {
+                        steps.push_back(comment(3));
+                    }
+                    if sent {
+                        steps.push_back((
+                            "POST",
+                            format!("{API}/control/actions/workflows/dispatch.yml/dispatches"),
+                            json!({"workflow_run_id": 10, "expected_inputs": expected_inputs}),
+                        ));
+                    }
+                    let record = match edited {
+                        true => "was not dispatched, or not knowingly",
+                        false => "Dispatched the plan",
+                    };
+                    if sent || edited {
+                        steps.push_back((
+                            "PATCH",
+                            format!("{API}/work/issues/comments/3"),
+                            json!({"expected": record}),
+                        ));
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            let result = from_plan(
+                &args,
+                cli.repo.as_deref(),
+                &cli.hostname,
+                || Ok(&fake),
+                || {
+                    assert!(args.apply, "preview must not load dispatcher");
+                    None
+                },
+                &mut out,
+            );
+            assert!(fake.rest.borrow().is_empty(), "{case}");
+            // A posted plan is never deleted, whatever happens next.
+            let ours = fake
+                .nodes
+                .borrow()
+                .iter()
+                .filter(|n| n["body"].as_str().unwrap().contains("Plan submitted"))
+                .count();
+            assert_eq!(ours, usize::from(posts), "{case}");
+            let newer = format!("the newest plan is 4@2026-10-13T11:00:00Z, not 2@{WHEN}");
+            if let Some(expected) = match case {
+                "no source" => Some("--kind fix needs --issue"),
+                "ledger" => Some("living status ledger"),
+                "collaborators" => Some("cgwalters wrote the comments it posts"),
+                "missing readback" => Some("not visible unchanged"),
+                "edited" | "same second" => Some("the plan changed"),
+                "newer" => Some(newer.as_str()),
+                "marker" => Some("marker"),
+                _ => None,
+            } {
+                let error = format!("{:#}", result.unwrap_err());
+                assert!(error.contains(expected), "{case}: {error}");
+                // The error names the plan it leaves.
+                let named = error.contains(&format!("{URL}#issuecomment-2"));
+                assert_eq!(named, posts, "{case}: {error}");
+                assert!(out.is_empty());
+            } else if posts {
+                result.unwrap();
+                // Checks, readback (seen the second time), dispatch, claim.
+                assert_eq!(fake.reads.get(), 5);
+                let nodes = fake.nodes.borrow();
+                let posted = plan::JobPlan::from_comment(nodes[1]["body"].as_str().unwrap())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(posted.brief, BRIEF);
+                assert_eq!(posted.item, 9);
+                assert!(
+                    nodes[2]["body"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("2@{WHEN}"))
+                );
+                assert_eq!(
+                    String::from_utf8(out).unwrap(),
+                    format!(
+                        "record={URL}#issuecomment-3\nrun=https://github.com/example/control/actions/runs/10\n"
+                    )
+                );
+            } else {
+                result.unwrap();
+                let preview: Value = serde_json::from_slice(&out).unwrap();
+                assert_brief_inputs(&preview["body"]["inputs"], &expected_inputs);
+                assert!(fake.nodes.borrow().is_empty());
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn dispatch_from_plan_reads_only_after_checks() {
-        /// One page of comments; counts the reads.
-        struct Comments(Value, std::cell::Cell<usize>);
-        impl Transport for &Comments {
-            fn graphql(&self, _: &str, _: Value) -> Result<Value> {
-                self.1.set(self.1.get() + 1);
-                Ok(json!({"repository": {"issue": {"comments": {
-                    "nodes": self.0, "pageInfo": {"hasNextPage": false, "endCursor": null}}}}}))
-            }
-        }
-        impl Rest for &Comments {
-            fn get(
-                &self,
-                url: &str,
-                _: Option<(&str, &str)>,
-            ) -> Result<board_forge::poll::RestResponse> {
-                anyhow::bail!("unexpected GET {url}")
-            }
-            fn send(&self, method: &str, url: &str, _: &Value) -> Result<(u16, Value)> {
-                anyhow::bail!("unexpected {method} {url}")
-            }
-        }
         let plan = json!({"schema": plan::JOB_PLAN_SCHEMA, "repo": "ostreedev/ostree", "item": 3665,
             "kind": "research", "runner": "hosted", "brief": "Find why the test flakes."});
         let node = |login: &str, plan: &Value| {
@@ -1560,6 +2002,8 @@ mod tests {
             collaborators_only: false,
             status_app_id: None,
             kind: None,
+            brief: None,
+            source: None,
             task: None,
             task_from_body: false,
             pool: None,
@@ -1719,7 +2163,7 @@ mod tests {
                 Err("invalid login"),
             ),
         ] {
-            let transport = Comments(json!([node(author, &plan)]), Default::default());
+            let transport = Comments::with_node(node(author, &plan));
             let mut out = Vec::new();
             let result = from_plan(
                 &args,
@@ -1729,7 +2173,7 @@ mod tests {
                 || None,
                 &mut out,
             );
-            assert_eq!(transport.1.get(), reads);
+            assert_eq!(transport.reads.get(), reads);
             match (result, expected) {
                 (Ok(()), Ok((kind, item, pool))) => {
                     let request: Value = serde_json::from_slice(&out).unwrap();
@@ -1768,7 +2212,7 @@ mod tests {
             let crate::Command::Dispatch(args) = cli.command else {
                 panic!("expected dispatch command");
             };
-            let transport = Comments(json!([node("cgwalters", &members)]), Default::default());
+            let transport = Comments::with_node(node("cgwalters", &members));
             let mut out = Vec::new();
             let error = from_plan(
                 &args,
@@ -1783,7 +2227,7 @@ mod tests {
                 format!("{error:#}").contains(plan::MEMBERS_UNSUPPORTED),
                 "{mode}: {error:#}"
             );
-            assert_eq!(transport.1.get(), 1, "{mode}");
+            assert_eq!(transport.reads.get(), 1, "{mode}");
             assert!(out.is_empty(), "{mode}");
         }
     }

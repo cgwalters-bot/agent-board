@@ -2925,6 +2925,46 @@ fn poll_guard_table() {
 }
 
 #[test]
+fn dispatch_reads_and_validates_stdin_before_authentication() {
+    for (brief, code, diagnostic) in [
+        ("Fix it.\n".into(), 4, "authentication"),
+        ("\n ".into(), 1, "plan brief is empty"),
+        (
+            "x".repeat(board_forge::plan::PLAN_BRIEF_LIMIT + 1),
+            1,
+            "plan brief exceeds",
+        ),
+    ] {
+        let result = command()
+            .args([
+                "dispatch",
+                "example/work#7",
+                "--kind",
+                "implement",
+                "--pool",
+                "claude",
+                "--brief",
+                "-",
+                "--caller",
+                "example/control",
+                "--workflow",
+                "dispatch.yml",
+                "--operator",
+                "operator",
+            ])
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env("PATH", "")
+            .write_stdin(brief)
+            .assert()
+            .code(code)
+            .stdout("");
+        let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+}
+
+#[test]
 fn dispatch_plan_guard_table() {
     let base = [
         "dispatch",

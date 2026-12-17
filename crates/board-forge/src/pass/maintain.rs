@@ -1363,6 +1363,7 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
         let id = self.post_plan(issue, intro, plan)?;
         let scheduled = Scheduled {
             plan: Some(&id),
+            posted: None,
             pool: Some(pool),
             strict: true,
             ended: None,
