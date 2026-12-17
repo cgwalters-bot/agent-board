@@ -175,7 +175,8 @@ const CHAT: &str = "Chat mode: Answer the operator first, or greet them and wait
                     Keep the policy and rules, but if no request ever comes, hand back only \
                     `noop`, even if the profile or skill asks for `replace_state`.\n\n";
 /// Stands in for the health report a chat task has no room for.
-const REPORT_OMITTED: &str = "Health report: left out to fit the task; read it in the health workflow's saved `health-report` artifact.\n";
+/// Keep it within the old 106-byte budget so previously fitting tasks still fit.
+const REPORT_OMITTED: &str = "Health report omitted to fit. See the health artifact saved with this supervisor run and linked runs.\n";
 
 /// The supervisor agent's task: the chat opening if any and the profile
 /// commit, the profile and skill, then the trigger's task (the playbook,
@@ -512,6 +513,7 @@ mod tests {
                                     greet the operator briefly and wait for their message.\n\
                                     Treat the sweep instructions below as reference; sweep only when the operator asks.\n\
                                     Keep the same policy and hand-back rules.\n\n";
+        const EARLIER_REPORT_OMITTED_BYTES: usize = 106;
         use crate::supervise::{agent, health::CHECKS};
         assert!(CHAT.len() <= EARLIER_CHAT.len());
         let loaded = profile().read(&home()).unwrap();
@@ -532,22 +534,22 @@ mod tests {
                 let opening = if chat { CHAT } else { "" };
                 // The task before compose added the commit line, at the limit
                 // with the earlier opening.
-                let before = |opening: &str, request: &str| {
+                let before = |opening: &str, task: &str, request: &str| {
                     format!(
                         "{opening}{}\n\n{task}\n\nOperator request (public):\n{request}\n",
                         loaded.text
                     )
                 };
                 let earlier = if chat { EARLIER_CHAT } else { "" };
-                let request = "x".repeat(MAX_TASK_BYTES - before(earlier, "").len());
+                let request = "x".repeat(MAX_TASK_BYTES - before(earlier, &task, "").len());
                 assert_eq!(
                     compose(&task, &request, chat).unwrap(),
-                    before(opening, &request)
+                    before(opening, &task, &request)
                 );
                 let roomy = compose(&task, "", chat).unwrap();
                 assert!(roomy.starts_with(opening) && roomy.contains(COMMIT));
                 assert!(roomy.contains(&task));
-                let over = "x".repeat(MAX_TASK_BYTES - before(opening, "").len() + 1);
+                let over = "x".repeat(MAX_TASK_BYTES - before(opening, &task, "").len() + 1);
                 let text = compose(&task, &over, chat);
                 if !chat {
                     assert!(text.is_err());
@@ -558,6 +560,19 @@ mod tests {
                 assert!(!text.contains(REPORT_HEADING) && !text.contains("\"status\""));
                 let request = format!("\n\nOperator request (public):\n{over}\n");
                 assert!(text.ends_with(&format!("{policy}{REPORT_OMITTED}{request}")));
+                // The caller names the artifact, so the pointer must not.
+                assert!(!text.contains("health-report"));
+                // Fill the task budget when both the report and commit line
+                // are dropped and the old pointer is used.
+                let request = "x".repeat(
+                    MAX_TASK_BYTES
+                        - before(opening, policy, "").len()
+                        - EARLIER_REPORT_OMITTED_BYTES,
+                );
+                assert_eq!(
+                    compose(&task, &request, chat).unwrap(),
+                    before(opening, &format!("{policy}{REPORT_OMITTED}"), &request),
+                );
                 assert!(compose(&task, &"x".repeat(MAX_TASK_BYTES), chat).is_err());
             }
         }
