@@ -59,10 +59,11 @@ is insufficient: another author's mention cannot activate an unrelated operator
 comment, including a natural-language ask or a bare `/bot` command, and a
 mention by anyone but the operator starts nothing. Mentions are
 case-insensitive whole logins, not email addresses or longer login prefixes.
-These asks start a **triage planner**, not
-an implement run; its brief quotes the comment as data and asks it to plan or
-answer. Other search hits, including review requests and replies without an
-operator ask, produce a decision line without authorizing work. The standalone
+These asks start a **triage run**, not an implement run. Its brief quotes the
+comment as data and asks for a direct answer when the thread and repository
+are enough. The answer opens with a link to the operator's comment. Only work
+that needs another run gets a plan. Other search hits, including review requests
+and replies without an operator ask, produce a decision line without authorizing work. The standalone
 poll's optional peer-research behavior is not enabled by this pass setting.
 
 Our issues are planned directly; questions on the bot's own PRs go to
@@ -107,10 +108,10 @@ membership and leases still follow `dispatchRepo`, as does the
 
 A thread with no matching fork waits for one; see below. Private upstream
 threads are never copied into a fork.
-Direction the bot already answered by hand on the thread (a later comment of
-the bot's that carries no marker, so neither the poll's nor a run's) starts
-nothing; within one second, issue comment ids order them, and direction that
-cannot be ordered is kept.
+Direction the bot already answered by hand on the thread starts nothing. A
+later nonempty bot comment counts as a hand reply only if it has no automation
+marker and no top-level job or epic plan fence. Within one second, issue comment
+IDs order them, and direction that cannot be ordered is kept.
 There is no new fork-creation or direct agent mutation path. The triage's plan
 still needs the normal checked plan/scheduling path; its fork must also be in
 `workRepositories` for stage 4 to schedule that plan.
@@ -188,10 +189,9 @@ initial lookback, history limits and budgets preclude a complete inbox guarantee
 A missing extension means unavailable, not zero failures. No new option is added;
 `notifications: true`, persisted `state`, and a `holds` destination supply it.
 
-Reply receipts currently use intake's existing conservative manual-answer rule:
-a later nonempty bot issue comment carrying no HTML marker. Status, claim and
-acknowledgement comments cannot clear a failure. This is evidence of a reply,
-not a semantic judgment that it satisfied the request. Correlating checked-job
+Reply receipts use the same hand-reply rule as intake. Plans, status, claim,
+dispatch and acknowledgement comments cannot clear a failure. A receipt is
+evidence of a reply, not a judgment that it satisfied the request. Correlating checked-job
 answers on tracking issues back to source questions remains unfinished, so those
 can still be reported unanswered. The external control app
 (`cgwalters-forge/review`, `src/github/holds.ts`) must parse this extension and

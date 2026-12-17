@@ -972,18 +972,19 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
     }
 }
 
-/// The time and id of the newest of the bot's comments on a thread that
-/// carries no marker: one written by hand (a person posting as the bot), not
-/// by the poll or a run, which mark all of theirs. The operator's direction
-/// before it was answered there, and starting a run on it would do the work
-/// twice.
+/// The time and id of the newest apparent hand reply: a nonempty bot comment
+/// without an automation marker or a top-level plan fence. Posting a plan is
+/// not answering the operator; neither is a dispatch record, which is marked.
 pub(super) fn answered_by_hand(comments: &[Value], bot: &str) -> Option<(OffsetDateTime, u64)> {
     comments
         .iter()
         .filter(|c| {
+            let body = text(c, "/body");
             text(c, "/user/login") == bot
-                && !text(c, "/body").contains("<!--")
-                && !text(c, "/body").trim().is_empty()
+                && !body.trim().is_empty()
+                && !body.contains("<!--")
+                && !crate::plan::has_fence(body, crate::plan::PLAN_FENCE)
+                && !crate::plan::has_fence(body, crate::epic::EPIC_PLAN_FENCE)
         })
         .filter_map(|c| {
             let at = OffsetDateTime::parse(text(c, "/created_at"), &Rfc3339).ok()?;
@@ -1531,12 +1532,16 @@ mod tests {
 
     /// The operator's direction that the bot answered by hand on the thread
     /// (tracker's bootc-dev/cgwalters-devspace-sandbox#36) starts no run;
-    /// a reply of the poll's or a run's, which carry markers, does not count,
-    /// and direction after the reply is still taken.
+    /// marked comments and plan posts do not count, and direction after a
+    /// reply is still taken.
     #[test]
     fn pass_intake_skips_direction_answered_by_hand() {
         const HAND: &str = "Posted on the gist.";
         const RUN_REPLY: &str = "<!-- agentic-job-status -->\nThe run ended well.";
+        const DISPATCH: &str =
+            "<!-- agent-board-dispatch: 13@2026-10-16T10:30:00Z -->\nDispatched the plan.";
+        let plan = format!("```{}\n{{}}\n```", crate::plan::PLAN_FENCE);
+        let quoted = format!("Posted on the gist.\n\n````markdown\n{plan}\n````");
         // The operator's direction is comment 11, at 10:00:00.
         for (reply, (id, at), again, expected) in [
             (HAND, (12, "2026-10-16T10:30:00Z"), false, 0),
@@ -1544,6 +1549,9 @@ mod tests {
             (HAND, (12, "2026-10-16T10:00:00Z"), false, 0),
             (HAND, (10, "2026-10-16T10:00:00Z"), false, 1),
             (RUN_REPLY, (12, "2026-10-16T10:30:00Z"), false, 1),
+            (DISPATCH, (12, "2026-10-16T10:30:00Z"), false, 1),
+            (&plan, (12, "2026-10-16T10:30:00Z"), false, 1),
+            (&quoted, (12, "2026-10-16T10:30:00Z"), false, 0),
             (HAND, (10, "2026-10-16T09:00:00Z"), false, 1),
             (HAND, (12, "2026-10-16T10:30:00Z"), true, 1),
         ] {

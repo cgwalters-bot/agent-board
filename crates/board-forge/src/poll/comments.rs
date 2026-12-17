@@ -531,15 +531,25 @@ fn triage_brief(
     let routes = config.policy.notification_intake.as_ref();
     let answer = match tracking {
         Some(issue) => format!(
-            "then report your findings or answer on {issue}, the issue that tracks it, which is your item. Post an implement plan on the issue where the work belongs under the project-work routing below, or on {issue} when no fork route applies; link any fork issue from your report. Your report stays on that issue: post nothing to the {what}. This is read-only investigation of the source: do not change its code, branch, labels, holds or fix-round markers"
+            "then report your findings or answer on {issue}, the issue that tracks it, which is your item. If work needs an implement run, post its plan on the issue where the work belongs under the project-work routing below, or on {issue} when no fork route applies; link any fork issue from your report. Your report stays on that issue: post nothing to the {what}. This is read-only investigation of the source: do not change its code, branch, labels, holds or fix-round markers"
         ),
-        None => "then propose a plan as an `agent-board-plan` comment, or answer there".into(),
+        None => {
+            "then answer there, or propose an `agent-board-plan` there if work needs a run".into()
+        }
     };
     let mut lines = vec![
         format!(
             "The operator, {operator}, commented on {what} {repo}#{number} ({url}). {task}, {answer}. {intent}"
         ),
         String::new(),
+    ];
+    if kind == "triage" {
+        lines.extend([
+            "If you can answer the operator's question from the thread and repository, answer it directly in one comment, opening with a link to the comment you are answering. Post a plan only for work that needs another run; do not plan a research run just to answer a question you can answer now.".into(),
+            String::new(),
+        ]);
+    }
+    lines.extend([
         format!(
             "A comment may be direction or feedback on {bot}'s own earlier comments in that thread rather than a request about the {what}; answering it is no reason to triage the {what} again."
         ),
@@ -557,7 +567,7 @@ fn triage_brief(
                     (upstream.as_str(), route.repository(&config.tracking_repo))
                 }),
         ),
-    ];
+    ]);
     if kind == "triage"
         && let Some(advice) = staged_advice(repo, issue, config, tracking.is_some())
     {

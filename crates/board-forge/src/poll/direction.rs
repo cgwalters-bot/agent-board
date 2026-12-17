@@ -283,9 +283,11 @@ mod tests {
         );
         assert_eq!(ledger.snapshot()["requests"][0]["failure"], false);
         ledger.passes += 1;
+        let epic_plan = format!("```{}\n{{}}\n```", crate::epic::EPIC_PLAN_FENCE);
         for (author, body, answered) in [
             ("bot", "<!-- agent-board-claim: {} --> started", false),
             ("bot", "<!-- agentic-job-status --> Running", false),
+            ("bot", epic_plan.as_str(), false),
             ("other", "Here is the answer", false),
             ("bot", " ", false),
             (
