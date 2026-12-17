@@ -1185,6 +1185,7 @@ Options:
 - `--usage-config <FILE>`: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable
 - `--chat`: For an interactive session, answer the operator before doing a sweep
 - `--task <TASK>`: The task `trigger` printed
+- `--health-report-at <TIMESTAMP>`: When the health report was taken (RFC 3339); show its age in the task
 - `--prompt <PROMPT>`: The dispatch's prompt; an operator comment's body takes its place
 - `--event <FILE>`: The event payload (`$GITHUB_EVENT_PATH`)
 

@@ -3237,6 +3237,23 @@ fn supervise_offline_table() {
             "not an operator comment",
         ),
         (
+            vec![
+                "compose",
+                "--supervisor-config",
+                &on,
+                "--task",
+                "t",
+                "--event",
+                &ok,
+                "--health-report-at",
+                "not-a-time",
+            ],
+            false,
+            1,
+            "",
+            "--health-report-at",
+        ),
+        (
             vec!["preview", "--supervisor-config", &on, "--result-url", "u"],
             true,
             1,

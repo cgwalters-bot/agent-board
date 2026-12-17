@@ -200,6 +200,9 @@ struct Compose {
     /// The task `trigger` printed.
     #[arg(long, allow_hyphen_values = true)]
     task: String,
+    /// When the health report was taken (RFC 3339); show its age in the task.
+    #[arg(long, value_name = "TIMESTAMP")]
+    health_report_at: Option<String>,
     /// The dispatch's prompt; an operator comment's body takes its place.
     #[arg(long, allow_hyphen_values = true)]
     prompt: Option<String>,
@@ -537,6 +540,14 @@ pub fn run(args: &Supervise) -> Result<()> {
             Ok(())
         }
         Command::Compose(args) => {
+            let health_report_at = args
+                .health_report_at
+                .as_deref()
+                .map(|at| {
+                    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
+                })
+                .transpose()
+                .context("parse --health-report-at as an RFC 3339 timestamp")?;
             let s = settings(&args.files)?;
             let requests = &agent_settings(&s)?.requests;
             let request = profile::request(
@@ -549,7 +560,10 @@ pub fn run(args: &Supervise) -> Result<()> {
             let profile = configured_profile(&s)?;
             let loaded = profile.read(&client)?;
             eprintln!("{}", profile.provenance(&loaded.commit));
-            let task = profile::supervisor_task(profile, &loaded, &args.task, &request, args.chat)?;
+            let report_age = health_report_at.map(|at| time::OffsetDateTime::now_utc() - at);
+            let task = profile::supervisor_task(
+                profile, &loaded, &args.task, &request, args.chat, report_age,
+            )?;
             let mut out = std::io::stdout().lock();
             out.write_all(output_line("profile_commit", &loaded.commit)?.as_bytes())?;
             out.write_all(output_block("task", &task, &delimiter("task")?)?.as_bytes())?;
