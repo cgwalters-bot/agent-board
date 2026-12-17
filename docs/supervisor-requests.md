@@ -392,7 +392,7 @@ examples per check, not full history. Aggregate compaction preserves every statu
 and drops other checks' details before pass-error evidence. The trigger task is capped at 24 KiB to leave room for the
 profile, skill and operator request inside compose's unchanged 49152-byte bound;
 oversized trusted profiles or operator requests still refuse rather than losing
-instructions. This does not truncate logs on disk or weaken executor validation.
+instructions (a `--chat` task leaves out the health report first). This does not truncate logs on disk or weaken executor validation.
 
 To run on a red pass, the external caller must invoke its supervisor workflow on
 completion of the poll workflow, including failures. `supervise health` then
@@ -424,16 +424,19 @@ delimiter) and keeps its diagnostics on stderr. All but `due` also take
   previous report; without two readable reports it never skips. Off by
   default.
 - `supervise compose --task TASK --event "$GITHUB_EVENT_PATH" [--prompt TEXT] [--chat]`
-  prints `task`: the profile and skill read from `agent.profile`, then the
-  trigger's task, then the operator request, at most 48 KiB. The request is
-  the dispatch's prompt, or a comment's body when the event is a comment by
-  the configured `operator` on the locked `agent.requests` issue (not a pull
-  request); any other comment is refused. For interactive sessions, `--chat`
-  puts a short instruction before the same task: answer the operator first,
-  and sweep only on request or when the session signals idleness. The
-  instruction counts toward the same 48 KiB bound. Compose does not open a
-  session, detect idleness or schedule a sweep. Omit `--chat` for existing
-  behavior.
+  prints `task`: a line naming the resolved profile commit, at which the
+  skill's reference files are to be read, the profile and skill read from
+  `agent.profile`, then the trigger's task, then the operator request, at
+  most 48 KiB. The commit line is left out when it does not fit. The request
+  is the dispatch's prompt, or a comment's body when the event is a comment
+  by the configured `operator` on the locked `agent.requests` issue (not a
+  pull request); any other comment is refused. For interactive sessions,
+  `--chat` puts a short instruction first: answer the operator first, and
+  sweep only when the operator asks. A chat task that does not fit leaves the
+  whole health report out, with one line pointing to the saved
+  `health-report` artifact; without `--chat` the report is always whole
+  and a task that does not fit is refused. Compose does not open a session or
+  schedule a sweep.
 - `supervise preview --result-url URL` prints the agent's comment on the
   requests issue between `::stop-commands::` markers, applying nothing;
   `--requests FILE` prints the comment in the agent's safe outputs instead.

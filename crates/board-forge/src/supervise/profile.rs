@@ -3,7 +3,10 @@
 //! a profile and skill read at one resolved commit, then the trigger's
 //! task and the checked operator request ([`supervisor_task`]), or the
 //! session's rules and opening prompt ([`session`]).
-use super::{Api, IssueRef, agent::MAX_TASK_BYTES};
+use super::{
+    Api, IssueRef,
+    agent::{MAX_TASK_BYTES, REPORT_HEADING},
+};
 use crate::poll::{check_keys, validate_repository};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -164,26 +167,50 @@ pub fn request(event: &Value, prompt: &str, operator: &str, requests: &IssueRef)
         .context("comment has no body")
 }
 
-/// The supervisor agent's task: the profile and skill, then the trigger's
-/// task (the playbook, policy and report) and the operator's public request.
-/// Chat prepends instructions so the sweep guidance does not start a sweep
-/// before the operator can talk to the agent.
-pub fn supervisor_task(profile: &str, task: &str, request: &str, chat: bool) -> Result<String> {
-    let opening = if chat {
-        "Chat mode: Answer the operator's request first. If there is no opening request, \
-         greet the operator briefly and wait for their message.\n\
-         Treat the sweep instructions below as reference until the operator asks for a sweep \
-         or the session signals that the operator is idle. An empty request is not an idle signal.\n\
-         Keep the same policy and hand-back rules.\n\n"
-    } else {
-        ""
-    };
-    let text = format!("{opening}{profile}\n\n{task}\n\nOperator request (public):\n{request}\n");
-    ensure!(
-        text.len() <= MAX_TASK_BYTES,
-        "supervisor task exceeds {MAX_TASK_BYTES} bytes"
+/// Chat mode's opening, first so that the sweep guidance does not start a
+/// sweep before the operator can talk to the agent.
+const CHAT: &str = "Chat mode: Answer the operator's request first. If there is no opening request, \
+                    greet the operator briefly and wait for their message.\n\
+                    Treat the sweep instructions below as reference; sweep only when the operator asks.\n\
+                    Keep the same policy and hand-back rules.\n\n";
+/// Stands in for the health report a chat task has no room for.
+const REPORT_OMITTED: &str = "Health report: left out to fit the task; read it in the health workflow's saved `health-report` artifact.\n";
+
+/// The supervisor agent's task: the chat opening if any and the profile
+/// commit, the profile and skill, then the trigger's task (the playbook,
+/// policy and report) and the operator's public request. The commit line
+/// is added only where it fits, so it never refuses a task. Without chat the
+/// report is always whole; a chat task that does not fit leaves the report
+/// out instead, as the agent can read it for itself.
+pub fn supervisor_task(
+    profile: &Profile,
+    loaded: &LoadedProfile,
+    task: &str,
+    request: &str,
+    chat: bool,
+) -> Result<String> {
+    let opening = if chat { CHAT } else { "" };
+    let commit = format!(
+        "{}. Read the skill's reference files at this commit.\n\n",
+        profile.provenance(&loaded.commit)
     );
-    Ok(text)
+    let compose = |commit: &str, task: &str| {
+        format!(
+            "{opening}{commit}{}\n\n{task}\n\nOperator request (public):\n{request}\n",
+            loaded.text
+        )
+    };
+    // The report is the task's last block.
+    let omitted = task
+        .rfind(REPORT_HEADING)
+        .filter(|_| chat)
+        .map(|i| format!("{}{REPORT_OMITTED}", &task[..i]));
+    [Some(task), omitted.as_deref()]
+        .into_iter()
+        .flatten()
+        .flat_map(|task| [compose(&commit, task), compose("", task)])
+        .find(|text| text.len() <= MAX_TASK_BYTES)
+        .with_context(|| format!("supervisor task exceeds {MAX_TASK_BYTES} bytes"))
 }
 
 /// What a session's `$GITHUB_OUTPUT` carries, in order.
@@ -434,7 +461,11 @@ mod tests {
         let event = json!({"comment": {"user": {"login": "owner"}, "body": "Look at #9."},
             "issue": {"number": 5, "locked": true}});
         let request = request(&event, "", "owner", &requests()).unwrap();
-        let task = supervisor_task(&text, "PLAYBOOK", &request, false).unwrap();
+        let loaded = LoadedProfile {
+            commit: COMMIT.into(),
+            text,
+        };
+        let task = supervisor_task(&profile(), &loaded, "PLAYBOOK", &request, false).unwrap();
         assert_eq!(task, fixture("supervisor-task.md"));
         // Another commit or repository is not read.
         let moved = Profile {
@@ -455,25 +486,50 @@ mod tests {
     }
 
     #[test]
-    fn chat_preserves_the_sweep_context_and_counts_toward_the_same_bound() {
+    fn a_task_that_fit_before_still_fits_and_only_chat_leaves_the_report_out() {
+        use crate::supervise::{agent, health::CHECKS};
         let loaded = profile().read(&home()).unwrap();
-        let report = "PLAYBOOK\nPolicy:\n{}\nHealth report:\n[]";
-        let compose = |request: &str, chat| supervisor_task(&loaded.text, report, request, chat);
-        for chat in [false, true] {
-            let empty = compose("", chat).unwrap();
-            let remaining = MAX_TASK_BYTES - empty.len();
-            let mut request = "é".repeat(remaining / 2);
-            if !remaining.is_multiple_of(2) {
-                request.push('x');
+        let settings = crate::supervise::tests::settings();
+        let pools = json!({"large": {"agent": "a", "model": "m", "budget": "1"}, "small": {}});
+        let policy = agent::Policy::new(&settings, &pools).unwrap().unwrap();
+        let compose = |task: &str, request: &str, chat| {
+            supervisor_task(&profile(), &loaded, task, request, chat)
+        };
+        for checks in [1, CHECKS.len()] {
+            let checks: Vec<Value> = CHECKS[..checks]
+                .iter()
+                .map(|(id, _)| json!({"id": id, "status": "fail", "evidence": ["https://github.com/example/control/actions/runs/1"]}))
+                .collect();
+            let task = agent::compose(&checks, &policy, "r", None).unwrap();
+            let policy = &task[..task.rfind(REPORT_HEADING).unwrap()];
+            for chat in [false, true] {
+                let opening = if chat { CHAT } else { "" };
+                // The task before compose added the commit line; the chat
+                // opening is no longer than it was, so this fit before too.
+                let before = |request: &str| {
+                    format!(
+                        "{opening}{}\n\n{task}\n\nOperator request (public):\n{request}\n",
+                        loaded.text
+                    )
+                };
+                let request = "x".repeat(MAX_TASK_BYTES - before("").len());
+                assert_eq!(compose(&task, &request, chat).unwrap(), before(&request));
+                let roomy = compose(&task, "", chat).unwrap();
+                assert!(roomy.starts_with(opening) && roomy.contains(COMMIT));
+                assert!(roomy.contains(&task));
+                let over = format!("{request}x");
+                let text = compose(&task, &over, chat);
+                if !chat {
+                    assert!(text.is_err());
+                    continue;
+                }
+                let text = text.unwrap();
+                assert!(text.len() <= MAX_TASK_BYTES);
+                assert!(!text.contains(REPORT_HEADING) && !text.contains("\"status\""));
+                let request = format!("\n\nOperator request (public):\n{over}\n");
+                assert!(text.ends_with(&format!("{policy}{REPORT_OMITTED}{request}")));
+                assert!(compose(&task, &"x".repeat(MAX_TASK_BYTES), chat).is_err());
             }
-            assert_eq!(compose(&request, chat).unwrap().len(), MAX_TASK_BYTES);
-            request.push('x');
-            assert!(compose(&request, chat).is_err());
-        }
-        for request in ["", "How is the pass doing?"] {
-            let sweep = compose(request, false).unwrap();
-            let chat = compose(request, true).unwrap();
-            assert!(!chat.strip_suffix(&sweep).unwrap().is_empty());
         }
     }
 

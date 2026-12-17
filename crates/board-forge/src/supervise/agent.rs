@@ -78,6 +78,9 @@ pub(crate) const MAX_TASK_BYTES: usize = 48 * 1024;
 /// Leave room for the caller's profile, skill and operator request. Full logs
 /// and historical records stay behind their evidence links, not in the prompt.
 const REPORT_TASK_BYTES: usize = 24 * 1024;
+/// Opens the report's fenced JSON, the last block of the task; compose finds
+/// it to leave the report out of a chat task that has no room for it.
+pub(crate) const REPORT_HEADING: &str = "Health report (details may be omitted; inspect the health artifact and linked runs):\n\n```json\n";
 /// The workflow's job that calls the wrapper; its jobs are `agent / ...`
 /// when it ran and one skipped `agent` job when it did not.
 const AGENT_JOB: &str = "agent";
@@ -279,7 +282,7 @@ pub fn compose(
         "signatures":c["signatures"].as_array().map(|a| a.iter().take(3).cloned().collect::<Vec<_>>())
     })).collect();
     let header = format!(
-        "{playbook}\n## This pass\n\nWhy you run: {reason}.\n\nPolicy:\n\n```json\n{}\n```\n\nHealth report (details may be omitted; inspect the health artifact and linked runs):\n\n```json\n",
+        "{playbook}\n## This pass\n\nWhy you run: {reason}.\n\nPolicy:\n\n```json\n{}\n```\n\n{REPORT_HEADING}",
         serde_json::to_string(&shown)?
     );
     let render = |report: &[Value]| -> Result<String> {
