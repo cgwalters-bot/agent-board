@@ -233,7 +233,7 @@ fn thread_id(thread: &Value) -> Option<&str> {
 /// A listed thread's repository and number, from its subject's API URL;
 /// none for any other subject than an issue or pull request, or one outside
 /// its own repository's API.
-fn subject(thread: &Value) -> Option<(String, u64)> {
+pub(crate) fn subject(thread: &Value) -> Option<(String, u64)> {
     let repo = text(thread, "/repository/full_name");
     validate_repository(repo).ok()?;
     let path = text(thread, "/subject/url").strip_prefix(&format!("{API_ROOT}repos/{repo}/"))?;

@@ -45,6 +45,7 @@ Commands:
 - [`supervise`](#agent-board-supervise): The controller's supervisor: a read-only health pass, whether its agent runs, and the executor of its dispatch requests
 - [`status`](#agent-board-status): How loaded the --owner organization is: runner jobs, agent runs, pools, merge queues, needs-you and, with --project, the board (read-only; GH_TOKEN reads)
 - [`why`](#agent-board-why): What blocks each of the bot's open pull requests, from the pass's state store with no forge reads: each `open-pr-cap` chain followed to its root, grouped by what holds the root (display only; docs/pass/state-store.md#the-state-store)
+- [`watch`](#agent-board-watch): Read unread GitHub notifications until SIGTERM, printing one TSV line per wake (Unix only; GH_TOKEN reads)
 - [`release-train`](#agent-board-release-train): One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply)
 - [`digest`](#agent-board-digest): Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md)
 - [`broker`](#agent-board-broker): Probe the inference broker and keep one outage issue open while it is unreachable
@@ -1226,6 +1227,14 @@ agent-board why [OPTIONS] --store <FILE>
 Options:
 
 - `--store <FILE>`: The pass's state store (its `store` setting): the steps database beside it, FILE-steps, is read, read only; a missing or unusable one is an error
+
+## agent-board watch
+
+Read unread GitHub notifications until SIGTERM, printing one TSV line per wake (Unix only; GH_TOKEN reads)
+
+```text
+agent-board watch [OPTIONS]
+```
 
 ## agent-board release-train
 

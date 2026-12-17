@@ -739,6 +739,31 @@ impl Client {
         request.header("Authorization", &format!("Bearer {}", self.token))
     }
 
+    /// One REST GET; its caller fixes or validates the URL and decides how to retry.
+    fn rest_get_once(
+        &self,
+        url: &str,
+        validator: Option<(&str, &str)>,
+        follow_redirects: bool,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
+        let mut request = self
+            .authorize(self.agent.get(url))
+            .header("User-Agent", "agent-board")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some((name, value)) = validator {
+            request = request.header(name, value);
+        }
+        if !follow_redirects {
+            request = request.config().max_redirects(0).build();
+        }
+        self.requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let response = request.call().map_err(transport_error)?;
+        self.api.observe_headers(response.headers());
+        Ok(response)
+    }
+
     /// The body of a GET that the API answers with a redirect off itself, as
     /// it does for job logs, at most `limit` bytes. The redirect is followed
     /// by hand, without the token, so the token goes only to the API.
@@ -877,6 +902,16 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
+    /// GitHub expresses `Retry-After` in seconds.
+    fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
+            .as_deref()?
+            .trim()
+            .parse()
+            .ok()
+            .map(Duration::from_secs)
+    }
+
     /// The headers `header` looks up by their lower-case names.
     fn read(header: impl Fn(&str) -> Option<String>) -> Self {
         Self {
@@ -1172,7 +1207,7 @@ fn rate_limited(status: u16, limits: &Limits, body: &Value, now: SystemTime) -> 
         return None;
     }
     let seconds = |value: &Option<String>| value.as_deref()?.trim().parse::<u64>().ok();
-    let after = seconds(&limits.retry_after);
+    let after = limits.retry_after();
     let exhausted = seconds(&limits.remaining) == Some(0);
     let graphql = body["data"].is_null()
         && body["errors"]
@@ -1187,7 +1222,7 @@ fn rate_limited(status: u16, limits: &Limits, body: &Value, now: SystemTime) -> 
         return None;
     }
     if let Some(after) = after {
-        return Some(Wait::Asked(Duration::from_secs(after)));
+        return Some(Wait::Asked(after));
     }
     let reset = seconds(&limits.reset).filter(|_| exhausted);
     let now = now.duration_since(std::time::UNIX_EPOCH).ok();
@@ -1648,18 +1683,7 @@ impl crate::poll::Rest for Client {
         );
         let path = url.trim_start_matches(API_ROOT);
         let send = || {
-            self.requests
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let mut request = self
-                .authorize(self.agent.get(url))
-                .header("User-Agent", "agent-board")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28");
-            if let Some((name, value)) = validator {
-                request = request.header(name, value);
-            }
-            let mut response = request.call().map_err(transport_error)?;
-            self.api.observe_headers(response.headers());
+            let mut response = self.rest_get_once(url, validator, true)?;
             let status = response.status().as_u16();
             // Only a refusal's body says whether it is a rate limit's.
             let wait = matches!(status, 403 | 429).then(|| {
@@ -1728,6 +1752,70 @@ impl crate::poll::Rest for Client {
             link,
             body,
         })
+    }
+}
+
+/// A token whose only use is `agent-board watch`'s GET of the
+/// notifications listing ([`crate::watch`]). It owns its client and has no
+/// other method, so a watch holds no path to a write.
+pub struct NotificationsReader(Client);
+
+impl NotificationsReader {
+    pub fn from_env() -> Result<Self> {
+        Client::from_env().map(Self)
+    }
+
+    // The public reader always uses API_ROOT; inject the origin only in the wire test.
+    fn read_at(&self, root: &str, etag: Option<&str>) -> Result<crate::watch::Reply> {
+        const SCOPE: &str = "use a classic personal access token with notifications or repo scope";
+        let url = format!("{root}{}", crate::watch::NOTIFICATIONS_PATH);
+        let mut response =
+            self.0
+                .rest_get_once(&url, etag.map(|value| ("If-None-Match", value)), false)?;
+        let status = response.status().as_u16();
+        if status == 401 {
+            return Err(authentication_rejected().context(format!("GET notifications: {SCOPE}")));
+        }
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let (etag, poll_interval) = (header("etag"), header("x-poll-interval"));
+        let limits = Limits::of(response.headers());
+        let body = match status {
+            200 => response_json(response.body_mut()).context("decode GET notifications")?,
+            // Only a refusal's body says whether it is a rate limit's.
+            403 | 429 => response.body_mut().read_json().unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        let rate_limit = rate_limited(status, &limits, &body, SystemTime::now());
+        if status == 403 && rate_limit.is_none() {
+            let message = crate::watch::plain(&body["message"]);
+            return Err(authentication_rejected().context(format!(
+                "GET notifications: GitHub HTTP status {status}: {message}; {SCOPE}"
+            )));
+        }
+        let retry_after = match rate_limit {
+            Some(Wait::Asked(wait)) => Some(wait),
+            _ => limits.retry_after(),
+        };
+        Ok(crate::watch::Reply {
+            status,
+            etag,
+            poll_interval: poll_interval.and_then(|v| v.trim().parse().ok()),
+            retry_after,
+            body,
+        })
+    }
+}
+
+impl crate::watch::Notifications for NotificationsReader {
+    /// One attempt: the watch loop does its own backing off.
+    fn read(&self, etag: Option<&str>) -> Result<crate::watch::Reply> {
+        self.read_at(API_ROOT, etag)
     }
 }
 
@@ -3414,6 +3502,106 @@ mod tests {
             assert_eq!(
                 result.is_err_and(|e| e.is::<ReadTransportExhausted>()),
                 exhausted
+            );
+        }
+    }
+
+    #[test]
+    fn watch_notifications_reader_on_the_wire() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let mut client = Client::with_token("test-token".into());
+        client.agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .into();
+        let reader = NotificationsReader(client);
+        let cases = [
+            (
+                200,
+                "ETag: W/\"listing\"\r\nX-Poll-Interval: 7200\r\n",
+                "[]",
+            ),
+            (304, "", ""),
+            (302, "Location: /not-notifications\r\n", ""),
+            (
+                403,
+                "",
+                r#"{"message":"Resource not accessible by integration"}"#,
+            ),
+            (403, "", SECONDARY),
+            (429, "Retry-After: 7200\r\n", "{}"),
+            (503, "Retry-After: 7200\r\n", ""),
+            (401, "", ""),
+        ];
+        let mut etag = None;
+        for (index, (status, headers, body)) in cases.into_iter().enumerate() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let root = format!("http://{}/", listener.local_addr().unwrap());
+            let expected_etag = etag.clone();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = BufReader::new(&mut socket);
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                assert_eq!(line, "GET /notifications?per_page=50 HTTP/1.1\r\n");
+                let headers_received: BTreeMap<_, _> = request
+                    .lines()
+                    .map(|line| line.unwrap())
+                    .take_while(|line| !line.is_empty())
+                    .map(|line| {
+                        let (name, value) = line.split_once(':').unwrap();
+                        (name.to_ascii_lowercase(), value.trim().to_owned())
+                    })
+                    .collect();
+                assert_eq!(headers_received["authorization"], "Bearer test-token");
+                assert_eq!(headers_received["accept"], "application/vnd.github+json");
+                assert_eq!(headers_received["user-agent"], "agent-board");
+                assert_eq!(headers_received["x-github-api-version"], "2022-11-28");
+                assert_eq!(
+                    headers_received.get("if-none-match"),
+                    expected_etag.as_ref()
+                );
+                write!(socket, "HTTP/1.1 {status} Test\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                // In particular there is no server for the redirect target.
+            });
+
+            let reply = reader.read_at(&root, etag.as_deref());
+            if status == 401 || (status == 403 && body != SECONDARY) {
+                let error = reply.err().expect("permission refusal is fatal");
+                assert!(error.is::<AuthenticationRequired>());
+                let diagnostic = format!("{error:#}");
+                assert!(
+                    diagnostic
+                        .contains("classic personal access token with notifications or repo scope")
+                );
+                if status == 403 {
+                    assert!(diagnostic.contains("Resource not accessible by integration"));
+                }
+            } else {
+                let reply = reply.unwrap();
+                assert_eq!(reply.status, status);
+                assert_eq!(
+                    reply.retry_after,
+                    matches!(status, 429 | 503).then_some(Duration::from_secs(7200))
+                );
+                if status == 200 {
+                    assert_eq!(reply.body, serde_json::json!([]));
+                    assert_eq!(reply.poll_interval, Some(7200));
+                    assert_eq!(reply.etag.as_deref(), Some("W/\"listing\""));
+                    etag = reply.etag;
+                }
+            }
+            server.join().unwrap();
+            assert_eq!(
+                reader.0.requests.load(std::sync::atomic::Ordering::Relaxed),
+                index + 1
             );
         }
     }

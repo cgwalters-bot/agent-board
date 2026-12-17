@@ -3345,6 +3345,38 @@ fn supervise_previous_requires_explicit_identity_and_never_claims_failed_reads()
 }
 
 #[test]
+fn watch_rejects_unused_options_before_reading() {
+    for args in [
+        &["--policy", "unused"][..],
+        &["--template", "unused"],
+        &["--board-config", "missing"],
+        &["--json"],
+        &["--json=reason", "--jq", "."],
+        &["--snapshot", "unused"],
+        &["--owner", "unused"],
+        &["--project", "1"],
+        &["-R", "o/r"],
+        &["--hostname", "other.example"],
+    ] {
+        let diagnostic = match args[0] {
+            "--template" => "--template is not implemented",
+            "--hostname" => "unsupported GitHub host",
+            _ => "watch does not accept board or output options; output is TSV",
+        };
+        let output = command()
+            .arg("watch")
+            .args(args)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .assert()
+            .code(1)
+            .stdout("");
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+        assert!(stderr.contains(diagnostic), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
 fn cli_reference_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md");
     let output = command().arg("help-markdown").assert().success();

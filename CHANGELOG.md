@@ -11,6 +11,12 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- On Unix, `agent-board watch` reads the token's unread GitHub notifications until
+  SIGTERM, revalidating one URL by ETag at GitHub's `X-Poll-Interval`, and
+  prints a line for each thread it would wake for: the item, the reason and
+  the seconds since the update. It holds no write path and marks nothing read
+  (agent-board#1434).
+
 - With `pr.rebaseBehind: N`, a clean bot pull request waiting on the operator
   (a midstream draft to promote, or an approve or withheld wait in our own
   space) more than N commits behind its base is rebased onto it first where

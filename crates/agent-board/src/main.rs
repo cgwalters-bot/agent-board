@@ -31,6 +31,8 @@ mod review;
 mod review_setup;
 mod supervise;
 mod triage;
+#[cfg(unix)]
+mod watch;
 mod why;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -192,6 +194,8 @@ enum Command {
     Status(org_status::Status),
     /// What blocks each of the bot's open pull requests, from the pass's state store with no forge reads: each `open-pr-cap` chain followed to its root, grouped by what holds the root (display only; docs/pass/state-store.md#the-state-store).
     Why(why::Why),
+    /// Read unread GitHub notifications until SIGTERM, printing one TSV line per wake (Unix only; GH_TOKEN reads).
+    Watch,
     /// One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply).
     ReleaseTrain(release_train::ReleaseTrain),
     /// Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md).
@@ -574,13 +578,16 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         cli.template.is_none(),
         "unsupported_capability: --template is not implemented"
     );
-    let warning = match board(&cli)? {
-        board_forge::forgejo::Board::Forgejo(config) => config.plain_http_warning(),
-        board_forge::forgejo::Board::Gitlab(config) => config.plain_http_warning(),
-        board_forge::forgejo::Board::Github {} => None,
-    };
-    if let Some(warning) = warning {
-        eprintln!("{warning}");
+    // Watch never loads board configuration, including to print a warning.
+    if !matches!(cli.command, Command::Watch) {
+        let warning = match board(&cli)? {
+            board_forge::forgejo::Board::Forgejo(config) => config.plain_http_warning(),
+            board_forge::forgejo::Board::Gitlab(config) => config.plain_http_warning(),
+            board_forge::forgejo::Board::Github {} => None,
+        };
+        if let Some(warning) = warning {
+            eprintln!("{warning}");
+        }
     }
     match &cli.command {
         Command::Intake(args) => intake::run(args, &cli, &mut io::stdout().lock()),
@@ -1445,6 +1452,29 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 write!(io::stdout().lock(), "{}", why.text())?;
                 Ok(())
             }
+        }
+        Command::Watch => {
+            ensure!(
+                cli.policy.is_none()
+                    && cli.repo.is_none()
+                    && cli.snapshot.is_none()
+                    && cli.json.is_none()
+                    && cli.jq.is_none()
+                    && cli.owner.is_none()
+                    && cli.project.is_none()
+                    && cli.board_config.is_none(),
+                "watch does not accept board or output options; output is TSV"
+            );
+            ensure!(
+                cli.hostname == board_forge::github::DEFAULT_HOST,
+                "unsupported GitHub host"
+            );
+            #[cfg(unix)]
+            {
+                watch::run(runtime)
+            }
+            #[cfg(not(unix))]
+            bail!("watch is only supported on Unix");
         }
         Command::Status(args) => {
             ensure!(
