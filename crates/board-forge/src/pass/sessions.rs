@@ -527,7 +527,8 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                 Ok(Some(prepared_session)) => prepared.push(prepared_session),
                 Ok(None) => {}
                 Err(error) => {
-                    self.report.error(&format!("session {repo}"), &error);
+                    self.report
+                        .error(&format!("{SESSION_ERROR} {repo}"), &error);
                 }
             }
         }
@@ -585,7 +586,8 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.report.error(&format!("session {repo}"), &error);
+                    self.report
+                        .error(&format!("{SESSION_ERROR} {repo}"), &error);
                 }
             }
         }

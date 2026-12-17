@@ -1,5 +1,6 @@
 //! Recurring failures, grouped over a day. Text here is untrusted evidence.
 use super::*;
+use crate::pass::{LEASE_REAP, SESSION_ERROR};
 use sha2::{Digest, Sha256};
 
 const DAY: i64 = 24 * HOUR_MS;
@@ -13,6 +14,7 @@ const STALL_MIN_COUNT: usize = 3;
 const RERUN_DAYS: i64 = 7;
 /// agentic-job's terminal stalled-turn failure message (session/driver.rs).
 const STALLED: &str = "the agent stalled";
+const PASS_FAILURE_SUMMARY: &str = " operation(s) of the pass failed";
 
 /// Strip volatile numbers and abbreviated/full SHAs before grouping. Keep
 /// punctuation and words so distinct failures do not collapse to a job name.
@@ -58,30 +60,126 @@ pub(crate) fn normalize(text: &str) -> String {
     out
 }
 
+/// The CLI prints each failed operation as its own bullet. The first is the
+/// primary error; later bullets are not causes of that error.
+fn pass_summary_error(text: &str) -> Option<(&str, &str)> {
+    let (header, rest) = text.split_once('\n')?;
+    if !header.ends_with(PASS_FAILURE_SUMMARY) {
+        return None;
+    }
+    let bullet = rest.lines().next()?.strip_prefix("- ")?;
+    if let Some(detail) = bullet
+        .strip_prefix("lease ")
+        .and_then(|s| s.strip_prefix(LEASE_REAP))
+    {
+        let (_, error) = detail.split_once(" error: ")?;
+        return Some(("lease reap", error));
+    }
+    let (label, error) = bullet.split_once(": ")?;
+    let stage = if label.starts_with("fail epic ") || label.starts_with("epic ") {
+        "epics"
+    } else if label.starts_with("fail ") {
+        "schedule"
+    } else {
+        let label = label.strip_suffix(" error")?;
+        if label
+            .split_once(' ')
+            .is_some_and(|(stage, _)| stage == SESSION_ERROR)
+        {
+            SESSION_ERROR
+        } else if !label.contains(char::is_whitespace) && label.contains('/') && label.contains('#')
+        {
+            "deferred reviews"
+        } else {
+            label
+        }
+    };
+    Some((stage, error))
+}
+
+/// Recognize a transport diagnostic as an error-chain entry, whether the
+/// chain was printed on one line or across several lines.
+fn pass_transport(text: &str) -> Option<(&str, &str)> {
+    text.lines()
+        .flat_map(|line| line.split(": "))
+        .find_map(|entry| {
+            let entry = entry.trim().trim_start_matches("##[error]").trim_start();
+            let (key, detail) = entry.split_once(" (")?;
+            key.strip_prefix("GitHub ")?
+                .strip_suffix(" transport failed")?;
+            let (category, suffix) = detail.split_once(')')?;
+            let suffix = suffix
+                .strip_suffix("; write outcome unknown")
+                .unwrap_or(suffix);
+            if !suffix.is_empty() {
+                suffix
+                    .strip_prefix("; GitHub HTTP status ")?
+                    .parse::<u16>()
+                    .ok()?;
+            }
+            matches!(
+                category,
+                "connect" | "timeout" | "reset" | "tls" | "body" | "other"
+            )
+            .then_some((key, category))
+        })
+}
+
+fn pass_transport_key<'a>(kind: &str, text: &'a str) -> Option<(String, &'a str, &'a str)> {
+    let stage = kind.strip_prefix("pass/")?;
+    let (stage, diagnostic) = if text.lines().next()?.ends_with(PASS_FAILURE_SUMMARY) {
+        let (label, diagnostic) = pass_summary_error(text)?;
+        (normalize(label), diagnostic)
+    } else if stage != "unknown" {
+        (stage.to_owned(), text)
+    } else {
+        return None;
+    };
+    let (key, category) = pass_transport(diagnostic)?;
+    Some((format!("pass/{stage}"), key, category))
+}
+
 fn grouped(events: Vec<Value>, max: usize) -> Result<Vec<Value>> {
     let mut groups = BTreeMap::<String, Value>::new();
     let mut seen = BTreeSet::new();
     for event in events {
         let kind = event["kind"].as_str().context("signature kind")?;
-        let text = normalize(event["text"].as_str().context("signature text")?);
+        let raw = event["text"].as_str().context("signature text")?;
+        let text = normalize(raw);
         ensure!(!text.is_empty(), "empty signature");
+        let transport = pass_transport_key(kind, raw);
+        let (kind, key) = transport
+            .as_ref()
+            .map_or((kind, text.as_str()), |(kind, key, _)| {
+                (kind.as_str(), *key)
+            });
         // A scheduling observation must never suppress or inflate recurrence
         // of the same reason on a stranded pull request.
         let problem = event["problem"] != false;
-        let signature = format!("{:x}", Sha256::digest(format!("{kind}\n{problem}\n{text}")));
+        let signature = format!("{:x}", Sha256::digest(format!("{kind}\n{problem}\n{key}")));
         let url = event["url"].as_str().context("signature example")?;
         let at = millis(&event["at"]).context("signature time")?;
         let first = millis(&event["first_at"]).unwrap_or(at).min(at);
         // Repeated snapshots/log lines must not inflate one item into a class.
         let identity = event["identity"].as_str().unwrap_or(url);
-        if !seen.insert((signature.clone(), identity.to_owned())) {
-            continue;
-        }
         let group = groups.entry(signature.clone()).or_insert_with(|| json!({
             "signature": signature, "kind": kind, "text": text.chars().take(TEXT_LIMIT).collect::<String>(),
             "count": 0, "first_seen": iso(first), "last_seen": iso(at),
             "examples": [], "problem": problem
         }));
+        if let Some((_, _, category)) = transport {
+            if group["transport_categories"].is_null() {
+                group["transport_categories"] = json!([]);
+            }
+            if let Some(categories) = group["transport_categories"].as_array_mut()
+                && !categories.contains(&json!(category))
+            {
+                categories.push(json!(category));
+            }
+        }
+        if !seen.insert((signature, identity.to_owned())) {
+            continue;
+        }
         group["count"] =
             json!(group["count"].as_u64().unwrap_or(0) + event["count"].as_u64().unwrap_or(1));
         group["first_seen"] = json!(iso(millis(&group["first_seen"])
@@ -96,11 +194,40 @@ fn grouped(events: Vec<Value>, max: usize) -> Result<Vec<Value>> {
         }
     }
     ensure!(groups.len() <= max, "signature report truncated");
-    let groups: Vec<Value> = groups.into_values().collect();
-    ensure!(
-        serde_json::to_vec(&groups)?.len() <= REPORT_BYTES,
-        "signature report exceeds byte bound"
-    );
+    let mut groups: Vec<Value> = groups.into_values().collect();
+    let mut excess = serde_json::to_vec(&groups)?
+        .len()
+        .saturating_sub(REPORT_BYTES);
+    // Category evidence uses excerpt space, measured as escaped JSON bytes.
+    if groups
+        .iter()
+        .any(|g| g.get("transport_categories").is_some())
+    {
+        for group in &mut groups {
+            if excess == 0 {
+                break;
+            }
+            let mut text = group["text"].as_str().unwrap_or_default().to_owned();
+            while excess > 0 {
+                let Some(ch) = text.pop() else { break };
+                excess = excess.saturating_sub(serde_json::to_vec(&ch)?.len() - 2);
+            }
+            group["text"] = json!(text);
+        }
+        // If even empty excerpts leave no room, prefer the recurrence and
+        // its links to the extra category detail.
+        if excess > 0 {
+            for group in &mut groups {
+                if let Some(group) = group.as_object_mut() {
+                    group.remove("transport_categories");
+                }
+            }
+            excess = serde_json::to_vec(&groups)?
+                .len()
+                .saturating_sub(REPORT_BYTES);
+        }
+    }
+    ensure!(excess == 0, "signature report exceeds byte bound");
     Ok(groups)
 }
 
@@ -477,7 +604,7 @@ fn pass_error(log: &str) -> Result<(String, String)> {
         .take(6)
         .copied()
         .collect::<Vec<_>>()
-        .join(" ");
+        .join("\n");
     let stage = excerpt
         .split_once("stage ")
         .and_then(|(_, rest)| {

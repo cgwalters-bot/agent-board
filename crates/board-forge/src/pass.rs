@@ -264,6 +264,10 @@ pub const STALE_DRAFT_HOURS_LIMIT: u64 = 7 * 24;
 /// cannot land while the harness is broken. The supervisor files pass
 /// failures with it.
 pub const HARNESS_REPAIR_LABEL: &str = "harness-repair";
+
+pub(crate) const LEASE_REAP: &str = "lease: reap";
+pub(crate) const SESSION_ERROR: &str = "session";
+
 /// `overlap.staleHours` when the key is left out, a day, and the most it
 /// may be, a week: how long a pull request that holds work by overlap may
 /// stand still before it gets a needs-you card ([`blockers`]).
@@ -8605,7 +8609,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let mut live = Vec::new();
         for found in lease::read(&self.client, repo, self.now)? {
             if let Some(why) = &found.ended {
-                let said = format!("lease: reap {}: {why}", found.name);
+                let said = format!("{LEASE_REAP} {}: {why}", found.name);
                 if let Some(held) = self.caps.check(Kind::Write) {
                     self.line(format!("{held}: {said}"));
                 } else if !self.apply {

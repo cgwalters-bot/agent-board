@@ -16,14 +16,18 @@ struct Recovery {
 impl Api for Recovery {
     fn get(&self, path: &str) -> Result<Value> {
         if path.contains("/workflows/poll.yml/runs?") {
+            // Leave room for the links and categories, but not the full excerpt.
+            let padding = "x".repeat(1200);
             return Ok(json!({"workflow_runs":(1..=3).rev().map(|n| json!({
                 "id":n,"status":"completed","conclusion":"failure",
                 "updated_at":"2026-10-16T11:00:00Z",
-                "html_url":format!("https://github.com/example/control/actions/runs/{n}")
+                "html_url":format!("https://github.com/example/control/actions/runs/{n}?{padding}")
             })).collect::<Vec<_>>()}));
         }
         if path.ends_with("/jobs?per_page=100") {
-            return Ok(json!({"total_count":1,"jobs":[{"id":1,"conclusion":"failure"}]}));
+            let (_, run) = path.split_once("/runs/").unwrap();
+            let id = run.split_once('/').unwrap().0.parse::<u64>()?;
+            return Ok(json!({"total_count":1,"jobs":[{"id":id,"conclusion":"failure"}]}));
         }
         if path.contains("/workflows/dispatch.yml/runs?status=") {
             return Ok(json!({"workflow_runs":[]}));
@@ -53,8 +57,20 @@ impl Api for Recovery {
         )
     }
 
-    fn download(&self, _: &str, _: u64) -> Result<Vec<u8>> {
-        Ok(b"2026-10-16T11:00:00Z Error: stage 2 follow pull requests\n2026-10-16T11:00:01Z Caused by: request budget 500 exhausted".to_vec())
+    fn download(&self, path: &str, _: u64) -> Result<Vec<u8>> {
+        let (_, job) = path.split_once("/jobs/").unwrap();
+        let id = job.split_once('/').unwrap().0;
+        let category = if id == "2" { "connect" } else { "timeout" };
+        let label = if self.fail_dispatch {
+            format!("lease lease: reap leases/{id}: expired")
+        } else {
+            format!("session org/repo-{id}")
+        };
+        Ok(format!(
+            "2026-10-16T11:00:00Z error: 1 operation(s) of the pass failed\n\
+            2026-10-16T11:00:01Z - {label} error: request: GitHub GraphQL query transport failed ({category})"
+        )
+        .into_bytes())
     }
 
     fn send(&self, _: &str, path: &str, body: &Value) -> Result<Value> {
@@ -88,7 +104,7 @@ impl Api for Recovery {
 
 #[test]
 fn three_failed_passes_file_one_owner_bug_and_request_only_one_fix() {
-    for fail_dispatch in [false, true] {
+    for (fail_dispatch, kind) in [(false, "pass/session"), (true, "pass/lease reap")] {
         let api = Recovery {
             fail_dispatch,
             ..Recovery::default()
@@ -103,6 +119,16 @@ fn three_failed_passes_file_one_owner_bug_and_request_only_one_fix() {
         let report = crate::supervise::health::evaluate(&snapshot, now, &s.limits);
         let errors = report.iter().find(|c| c["id"] == "pass-errors").unwrap();
         assert_eq!(errors["status"], "fail");
+        assert_eq!(errors["signatures"].as_array().unwrap().len(), 1);
+        assert_eq!(errors["signatures"][0]["kind"], kind);
+        assert_eq!(
+            errors["signatures"][0]["transport_categories"],
+            json!(["timeout", "connect"])
+        );
+        assert_eq!(
+            serde_json::to_vec(&errors["signatures"]).unwrap().len(),
+            4096
+        );
         let signature = errors["signatures"][0]["signature"].as_str().unwrap();
         assert_eq!(errors["signatures"][0]["count"], 3);
         let p = Policy::new(&s, &json!({"small":{},"large":{}}))
