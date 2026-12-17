@@ -36,6 +36,14 @@ pub const REQUEST_LIMIT: u32 = 200;
 pub const MAX_REQUEST_LIMIT: u32 = 2000;
 /// Maximum page size; inventory listings continue to an empty/short page.
 pub const PAGE_SIZE: u64 = 100;
+/// The most pages of `PAGE_SIZE` comments read from a tracking issue; a
+/// longer issue is refused, as a dispatch record past it would be missed.
+const COMMENT_PAGES: u64 = 10;
+const COMMENT_CAPACITY: u64 = COMMENT_PAGES * PAGE_SIZE;
+/// How a halt comment starts.
+const HALTED: &str = "Halted: ";
+/// The requests a halt keeps for its label and comment.
+const HALT_REQUESTS: u32 = 2;
 /// Bound the number of repositories in a single head query.
 const HEAD_BATCH_SIZE: usize = 25;
 pub const CACHE_SCHEMA: &str = "agent-board.release-train-cache.v1";
@@ -2265,11 +2273,11 @@ impl Pass<'_> {
     fn halt(&mut self, issue: &Issue, error: &anyhow::Error) -> Result<()> {
         let stalled = &self.config.labels.stalled;
         // Render before either write. Optional reads must leave room for both.
-        let error = self.issue_safe(&error.to_string(), NOT_PUBLIC_HALT, 2)?;
+        let error = self.issue_safe(&error.to_string(), NOT_PUBLIC_HALT, HALT_REQUESTS)?;
         let body = self.issue_safe(
-            &format!("Halted: {error}. Fix it, then remove the `{stalled}` label."),
+            &format!("{HALTED}{error}. Fix it, then remove the `{stalled}` label."),
             NOT_PUBLIC_COMMENT,
-            2,
+            HALT_REQUESTS,
         )?;
         // Label first, so a failed comment does not repeat on the next pass.
         if self.announce(&format!("label {} {stalled}", issue.html_url))? {
@@ -2279,7 +2287,103 @@ impl Pass<'_> {
             );
             self.request("POST", &path, &json!({"labels": [stalled]}))?;
         }
+        // Deduplication is best effort and must not spend the comment write.
+        if let Ok(comments) = self.comment_pages(issue, 1, None) {
+            let last = comments
+                .iter()
+                .rev()
+                .filter(|c| c["user"]["login"].as_str() == Some(self.config.bot.as_str()))
+                .filter_map(|c| c["body"].as_str())
+                .find(|body| body.starts_with(HALTED));
+            if last == Some(body.as_str()) {
+                return self.log(&format!("{} already says this halt", issue.html_url));
+            }
+        }
         self.post_issue_comment(issue, &body)
+    }
+
+    /// Comments on `issue`, oldest first, from at most `COMMENT_PAGES`
+    /// pages. For dispatch readback we only need comments through our record:
+    /// a newer comment cannot win. A comment deleted between two page
+    /// reads moves the later ones back a page, so one could be missed: a
+    /// listing of more than one page is read twice and must list the same
+    /// ids through the highest id in the first read. Later appends are normal.
+    fn dispatch_comments(&mut self, issue: &Issue, through: Option<u64>) -> Result<Vec<Value>> {
+        let reserved = u32::from(through.is_some()); // Dispatch after readback.
+        let start = self.requests;
+        let mut comments = self.comment_pages(issue, reserved, through)?;
+        if self.requests - start > 1 {
+            let ids = |comments: &[Value]| -> Result<Vec<u64>> {
+                comments
+                    .iter()
+                    .map(|c| c["id"].as_u64().context("comment id"))
+                    .collect()
+            };
+            let first = ids(&comments)?;
+            let highest = through
+                .or_else(|| first.iter().copied().max())
+                .context("comment id")?;
+            comments = self.comment_pages(issue, reserved, through)?;
+            ensure!(
+                first
+                    .into_iter()
+                    .filter(|&id| id <= highest)
+                    .eq(ids(&comments)?.into_iter().filter(|&id| id <= highest)),
+                "the comments on {} changed while they were read",
+                issue.html_url
+            );
+        }
+        if let Some(through) = through {
+            comments.retain(|c| c["id"].as_u64().is_none_or(|id| id <= through));
+        }
+        Ok(comments)
+    }
+
+    /// One bounded read, optionally stopping on the page containing the
+    /// highest id to verify, without spending requests reserved for writes.
+    fn comment_pages(
+        &mut self,
+        issue: &Issue,
+        reserved: u32,
+        through: Option<u64>,
+    ) -> Result<Vec<Value>> {
+        let c = self.config;
+        let mut comments = vec![];
+        for page in 1..=COMMENT_PAGES {
+            ensure!(
+                c.request_limit - self.requests > reserved,
+                "not enough of the request budget of {} to read comments on {}",
+                c.request_limit,
+                issue.html_url
+            );
+            let path = format!(
+                "/repos/{}/issues/{}/comments?per_page={PAGE_SIZE}&page={page}",
+                c.tracking, issue.number
+            );
+            let batch = self.get(&path)?;
+            let batch = list(&batch)?;
+            ensure!(
+                batch.len() as u64 <= PAGE_SIZE,
+                "oversized comment page on {}",
+                issue.html_url
+            );
+            comments.extend(batch.iter().cloned());
+            if (batch.len() as u64) < PAGE_SIZE
+                || through.is_some_and(|id| {
+                    batch
+                        .last()
+                        .and_then(|c| c["id"].as_u64())
+                        .is_some_and(|last| last >= id)
+                })
+            {
+                return Ok(comments);
+            }
+        }
+        anyhow::bail!(
+            "at least {} comments on {}",
+            COMMENT_CAPACITY,
+            issue.html_url
+        )
     }
 
     fn title(&self, version: &str) -> String {
@@ -2902,24 +3006,11 @@ impl Pass<'_> {
     /// `version`, earliest first: the comment's id, the commit dispatched
     /// and when.
     fn dispatches(
-        &mut self,
-        issue: &Issue,
+        &self,
+        comments: &[Value],
         version: &str,
     ) -> Result<Vec<(u64, String, OffsetDateTime)>> {
         let c = self.config;
-        let path = format!(
-            "/repos/{}/issues/{}/comments?per_page={PAGE_SIZE}",
-            c.tracking, issue.number
-        );
-        let comments = self.get(&path)?;
-        let comments = list(&comments)?;
-        // A record on a later page would be missed and the release
-        // dispatched again.
-        ensure!(
-            (comments.len() as u64) < PAGE_SIZE,
-            "too many comments on {}",
-            issue.html_url
-        );
         let marker = dispatch_marker(version);
         let mut found = vec![];
         for comment in comments {
@@ -3253,10 +3344,15 @@ impl Pass<'_> {
         }
         // Only the train's own dispatch, as recorded on the tracking issue,
         // is this release's run: anyone else's run of the workflow is not.
-        let dispatched =
-            match facts.bump.as_ref().is_some_and(Pull::merged) && facts.release.is_none() {
-                true => self.dispatches(&issue, &version)?.into_iter().next(),
-                false => None,
+        let (comment_count, dispatched) =
+            if facts.bump.as_ref().is_some_and(Pull::merged) && facts.release.is_none() {
+                let comments = self.dispatch_comments(&issue, None)?;
+                (
+                    comments.len() as u64,
+                    self.dispatches(&comments, &version)?.into_iter().next(),
+                )
+            } else {
+                (0, None)
             };
         if let Some((_, sha, at)) = dispatched {
             facts.dispatched = Some(self.now - at);
@@ -3390,7 +3486,7 @@ impl Pass<'_> {
             }
         }
         self.log(&format!("{} v{version}: {step}", issue.html_url))?;
-        match self.take(&step, &issue, &version, &branch, &facts) {
+        match self.take(&step, &issue, &version, &branch, &facts, comment_count) {
             Err(e) if e.is::<Stall>() => self.halt(&issue, &e),
             taken => taken,
         }
@@ -3419,6 +3515,7 @@ impl Pass<'_> {
         version: &str,
         branch: &str,
         facts: &Facts,
+        comment_count: u64,
     ) -> Result<()> {
         let c = self.config;
         let project = c.project();
@@ -3505,12 +3602,38 @@ impl Pass<'_> {
                     "Running {workflow} for {version} at {sha}, as the bump merged: {bump} {}{sha} -->",
                     dispatch_marker(version)
                 );
+                // A full last page cannot prove the listing is complete.
+                let with_record = comment_count + 1;
+                ensure!(
+                    with_record < COMMENT_CAPACITY,
+                    "no room to read back a dispatch record on {}",
+                    issue.html_url
+                );
+                let pages = with_record.div_ceil(PAGE_SIZE) as u32;
+                let reads = if pages == 1 { 1 } else { 2 * pages };
+                ensure!(
+                    c.request_limit - self.requests >= 2 + reads,
+                    "not enough of the request budget of {} to record, verify and dispatch {workflow}",
+                    c.request_limit
+                );
                 if self.announce(&format!("comment on {}: {body}", issue.html_url))? {
                     let path = format!("/repos/{}/issues/{}/comments", c.tracking, issue.number);
                     let posted = self.request("POST", &path, &json!({ "body": body }))?;
-                    let id = posted["id"].as_u64().context("comment id")?;
-                    let first = self.dispatches(issue, version)?.first().map(|d| d.0);
-                    if first != Some(id) {
+                    let id = posted["id"].as_u64();
+                    let won = (|| -> Result<_> {
+                        let id = id.context("posted comment id")?;
+                        let comments = self.dispatch_comments(issue, Some(id))?;
+                        let records = self.dispatches(&comments, version)?;
+                        ensure!(records.iter().any(|r| r.0 == id), "could not read back comment {id}");
+                        Ok(records.first().is_some_and(|r| r.0 == id))
+                    })().with_context(|| {
+                        let mut url = issue.html_url.clone();
+                        if let Some(id) = id {
+                            url.push_str(&format!("#issuecomment-{id}"));
+                        }
+                        format!("posted the dispatch record for v{version} at {url}, but this pass did not start a run; delete that comment, then run the train again")
+                    })?;
+                    if !won {
                         return self.log(&format!(
                             "{workflow} for {version} is another pass's to run: not dispatching"
                         ));
