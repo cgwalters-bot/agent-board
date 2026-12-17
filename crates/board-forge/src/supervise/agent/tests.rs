@@ -315,6 +315,15 @@ impl Fake {
             .cloned()
             .collect()
     }
+
+    /// Whether the executor has logged its writes as starting, which it does
+    /// once the whole batch passed preflight.
+    fn logged(&self) -> bool {
+        self.calls
+            .borrow()
+            .iter()
+            .any(|(m, path, _)| m == "POST" && path == "/repos/example/operator/issues/7/comments")
+    }
 }
 
 impl Api for Fake {
@@ -338,6 +347,12 @@ impl Api for Fake {
         }
         if path.starts_with("/repos/example/operator/issues/7/comments?since=") {
             return Ok(self.objects.get("log").cloned().unwrap_or(json!([])));
+        }
+        // A change made after preflight, where a test sets one.
+        if let Some(late) = self.objects.get(&format!("late {path}"))
+            && self.logged()
+        {
+            return Ok(late.clone());
         }
         self.objects
             .get(path)
@@ -391,11 +406,7 @@ impl Api for Fake {
             if let Some(pull) = self.objects.get(&format!("pull request {n}")) {
                 return Ok(json!({"repository": {"pullRequest": pull}}));
             }
-            let late = self.objects.get("late conflict").filter(|_| {
-                self.calls.borrow().iter().any(|(m, path, _)| {
-                    m == "POST" && path == "/repos/example/operator/issues/7/comments"
-                })
-            });
+            let late = self.objects.get("late conflict").filter(|_| self.logged());
             return Ok(
                 json!({"repository": {"pullRequest": late.or_else(|| self.objects.get("conflict"))}}),
             );

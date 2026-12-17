@@ -1038,7 +1038,7 @@ The examples below show all fields for each action; none accepts extra fields.
 {"type":"supervisor_action","action":"release_listed","repository":"OWNER/repo","item":7}
 {"type":"supervisor_action","action":"redispatch_lost","repository":"OWNER/repo","item":1,"run":456}
 {"type":"supervisor_action","action":"record_decision","repository":"OWNER/repo","item":8,"source":"https://github.com/OWNER/repo/issues/1#issuecomment-901"}
-{"type":"supervisor_action","action":"replace_state","body":"Arbitrary memory, including structured state."}
+{"type":"supervisor_action","action":"replace_state","body":"Arbitrary memory, including structured state.","updated_at":"2026-10-16T09:00:00Z"}
 {"type":"supervisor_action","action":"status_update","status":"on-track","summary":"What it means.","notes":{"OWNER/repo#1":"Why it matters."}}
 ```
 
@@ -1086,6 +1086,14 @@ comment markers or the triage-done receipt phrase below: an injected request
 must not forge a bot-authored plan, poll marker or closure receipt. State alone
 allows arbitrary text (including empty memory), bounded by 60,000 characters
 and the batch byte limit. Its action replaces only the configured issue body.
+With `updated_at`, the state issue's `updated_at` as the agent read it, the
+executor checks that the issue still has that time in preflight and again
+just before the write. If it doesn't, the executor logs why and skips only
+that replacement; the other requests in the batch still run. The check is
+best effort: GitHub has no conditional issue update, so an edit between the
+final read and the write can still be lost, as can one made in the same
+second the agent read the issue. Omit `updated_at` or send `null` to replace
+state without the timestamp check. A malformed value refuses the whole batch.
 Status accepts `on-track`, `at-risk` or `off-track`. The executor writes the
 body itself, as `project status-update` does: the project's changes since its
 last status update (see [operator](operator.md#project-status-updates)), under

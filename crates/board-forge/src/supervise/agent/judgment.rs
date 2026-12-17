@@ -18,10 +18,10 @@ use crate::poll::review_refresh::ACTION as REFRESH_REVIEW;
 use decision::ACTION as RECORD_DECISION;
 use redispatch::ACTION as REDISPATCH_LOST;
 
-/// Whether a [`Skipped`] request of `action` is dropped alone and uncharged:
-/// one whose skip means its record is there already, so nothing was sent.
+/// Whether a [`Skipped`] request of `action` is dropped alone and uncharged
+/// during preflight, rather than refusing the batch.
 pub(super) fn skips_alone(action: &str) -> bool {
-    [REFRESH_REVIEW, RECORD_DECISION].contains(&action)
+    [REFRESH_REVIEW, RECORD_DECISION, "replace_state"].contains(&action)
 }
 
 pub const ACTIONS: &[&str] = &[
@@ -309,6 +309,10 @@ pub enum Write {
     },
     ReplaceState {
         body: String,
+        /// The state issue's `updated_at` as the agent read it: the
+        /// replacement is skipped once anyone has changed the issue since.
+        #[serde(default, deserialize_with = "state_timestamp")]
+        updated_at: Option<i64>,
     },
     /// The executor writes the body: `summary` over the project's changes
     /// since its last status update, each of `notes` (keyed `owner/repo#N`)
@@ -675,7 +679,7 @@ impl Checked {
                         ensure!(signature.is_some(), "Pass bugs require a signature");
                     }
                 }
-                Write::ReplaceState { body } => {
+                Write::ReplaceState { body, .. } => {
                     let state = p
                         .agent
                         .state
@@ -933,18 +937,8 @@ impl Checked {
                 _ => (),
             }
         }
-        if let Self::Write(Write::ReplaceState { .. }) = this {
-            let s = p
-                .agent
-                .state
-                .as_ref()
-                .context("No configured state issue")?;
-            let issue = api.get(&format!("/repos/{}/issues/{}", s.repository, s.issue))?;
-            ensure!(issue["labels"].is_array(), "Missing state labels");
-            ensure!(
-                issue.get("pull_request").is_none_or(Value::is_null) && !has_label(&issue, "epic"),
-                "State must be an ordinary issue"
-            );
+        if let Self::Write(Write::ReplaceState { updated_at, .. }) = this {
+            state_ready(api, p, *updated_at)?;
         }
         Ok(())
     }
@@ -1222,8 +1216,10 @@ impl Checked {
                     }
                     ("DELETE", format!("{path}/labels/{NEEDS_HUMAN}"), json!({}))
                 }
-                Write::ReplaceState { body } => {
+                Write::ReplaceState { body, updated_at } => {
                     let s = p.agent.state.as_ref().context("No state issue")?;
+                    // Another controller may have changed it since the check.
+                    state_ready(api, p, *updated_at)?;
                     let body = ctx.with_profile(p, body);
                     ensure!(
                         body.chars().count() <= 60_000,
@@ -1264,6 +1260,43 @@ impl Checked {
         }
         Ok(receipt)
     }
+}
+
+fn state_timestamp<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<i64>, D::Error> {
+    Option::<Value>::deserialize(deserializer)?
+        .map(|value| {
+            millis(&value).ok_or_else(|| serde::de::Error::custom("Malformed state updated_at"))
+        })
+        .transpose()
+}
+
+/// That the configured state issue is an ordinary issue and, with
+/// `updated_at`, unchanged since the agent read it: an interactive session
+/// and a scheduled pass may both replace it, and the later must not drop the
+/// earlier's edit unread. Best effort: GitHub has no conditional update, so
+/// an edit between this read and the write is still lost, and `updated_at`
+/// has whole seconds, so neither is an edit in the second the agent read.
+fn state_ready(api: &dyn Api, p: &Policy, updated_at: Option<i64>) -> Result<()> {
+    let s = p
+        .agent
+        .state
+        .as_ref()
+        .context("No configured state issue")?;
+    let issue = api.get(&format!("/repos/{}/issues/{}", s.repository, s.issue))?;
+    // A stale request cannot write, even if the issue also became ineligible.
+    if let Some(read) = updated_at
+        && millis(&issue["updated_at"]) != Some(read)
+    {
+        return Err(Skipped("The state issue changed after the agent read it").into());
+    }
+    ensure!(issue["labels"].is_array(), "Missing state labels");
+    ensure!(
+        issue.get("pull_request").is_none_or(Value::is_null) && !has_label(&issue, "epic"),
+        "State must be an ordinary issue"
+    );
+    Ok(())
 }
 
 /// Creates the executor's own `label` in `repo` unless it is there, before
