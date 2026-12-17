@@ -26,6 +26,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use toml_edit::{Document, Item, Table, Value as TomlValue};
 
+mod cargo;
 mod followed_pins;
 
 /// Requests a pass may make, however the API answers, unless `requestLimit`
@@ -44,6 +45,9 @@ const COMMENT_CAPACITY: u64 = COMMENT_PAGES * PAGE_SIZE;
 const HALTED: &str = "Halted: ";
 /// The requests a halt keeps for its label and comment.
 const HALT_REQUESTS: u32 = 2;
+/// The most requests `Pass::open` makes after its edit: the stale PR read,
+/// the tree, commit, branch and its forced update, and the PR.
+const OPEN_REQUESTS: u32 = 6;
 /// Bound the number of repositories in a single head query.
 const HEAD_BATCH_SIZE: usize = 25;
 pub const CACHE_SCHEMA: &str = "agent-board.release-train-cache.v1";
@@ -561,6 +565,10 @@ pub struct Config {
     pub bot: String,
     pub release: Target,
     release_lock_packages: BTreeMap<String, BTreeSet<String>>,
+    /// Off unless configured: find the root workspace's manifests that
+    /// declare the old version themselves (`release.cargo`), and raise them
+    /// too.
+    pub release_cargo: bool,
     /// The release repository's workflow that tags and publishes a version
     /// given as its `version` input.
     pub workflow: String,
@@ -677,8 +685,20 @@ impl Config {
         let release = target(
             &value["release"],
             "release",
-            &["repository", "fork", "workflow", "files", "lockPackages"],
+            &[
+                "repository",
+                "fork",
+                "workflow",
+                "files",
+                "lockPackages",
+                "cargo",
+            ],
         )?;
+        let release_cargo = value["release"]
+            .get("cargo")
+            .map(|v| v.as_bool().context("release.cargo must be a boolean"))
+            .transpose()?
+            .unwrap_or(false);
         for (i, file) in release.files.iter().enumerate() {
             ensure!(
                 !release.files[..i].contains(file),
@@ -783,6 +803,7 @@ impl Config {
             bot,
             release,
             release_lock_packages,
+            release_cargo,
             workflow,
             tracking,
             threshold: usize::try_from(threshold).unwrap_or(usize::MAX),
@@ -3553,7 +3574,18 @@ impl Pass<'_> {
                 let url = self.open(&c.release, branch, &text, |pass, sha| {
                     pass.regular_files(&c.release.repository, sha, &c.release.files)?;
                     let files = pass.contents(&c.release.repository, sha, &paths)?;
-                    bump_cargo(&files, &c.release_lock_packages, &p.current, version)
+                    let mut edited =
+                        bump_cargo(&files, &c.release_lock_packages, &p.current, version)?;
+                    if c.release_cargo {
+                        let repo = &c.release.repository;
+                        let listing =
+                            pass.get(&format!("/repos/{repo}/git/trees/{sha}?recursive=1"))?;
+                        let found = cargo::manifests(&listing, &paths)?;
+                        cargo::afford(pass.config.request_limit - pass.requests, found.len())?;
+                        let found = pass.contents(repo, sha, &found)?;
+                        edited.extend(cargo::raise_members(&files, &found, &p.current, version)?);
+                    }
+                    Ok(edited)
                 })?;
                 let url = url.as_deref().unwrap_or("(dry run)");
                 self.comment(issue, &format!("Opened the version bump: {url}"))
