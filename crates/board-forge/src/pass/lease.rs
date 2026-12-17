@@ -101,7 +101,7 @@ pub struct Request<'a> {
     pub overridden: bool,
 }
 
-fn stamp(at: OffsetDateTime) -> Result<String> {
+pub(super) fn stamp(at: OffsetDateTime) -> Result<String> {
     Ok(at.format(&Rfc3339)?)
 }
 

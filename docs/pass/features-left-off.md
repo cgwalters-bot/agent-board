@@ -42,7 +42,7 @@ opt-ins, not every optional key. The GitHub catalog consists of:
 - Presence activators: `midstream`, `revisit`, `sweep`, `sessions`, `maintain`,
   `overlap`, `holds`, `holds.patExpiry`, `holds.proposals`, `holds.drafts`,
   `decisions`, `starts`, `direction`, `cost`, `requestShare`, `requestWindow`,
-  `epics`, `epics.focus`, `store`, `livingStatus`, `sessions.compareAfter`,
+  `controllerLease`, `epics`, `epics.focus`, `store`, `livingStatus`, `sessions.compareAfter`,
   `pr.mergeQueue`. A valid object, including an accepted empty object such as
   `overlap: {}`, enables the feature with its defaults. Missing is unconfigured.
 - `triage`: missing is unconfigured, false is disabled, true or a valid scope
