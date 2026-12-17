@@ -419,9 +419,7 @@ fn failed_checks_without_a_verdict_print_once() {
                 format!("{REPO}#1\thead new4444\t{PULL}"),
             ],
             vec![
-                format!(
-                    "{REPO}#1\tverdict COMMENTED by reviewer on new5555\t{PULL}#pullrequestreview-5"
-                ),
+                format!("{REPO}#1\tcomment COMMENTED by reviewer\t{PULL}#pullrequestreview-5"),
                 format!("{REPO}#1\thead new5555\t{PULL}"),
                 format!("{REPO}#1\tchecks_failed new5555\t{PULL}"),
             ],
@@ -481,14 +479,14 @@ fn json_lines_carry_the_facts_of_the_text() {
     .unwrap();
     assert_eq!(
         lines[0],
-        json!({"item": "o/r#1", "change": "old_verdict",
+        json!({"schema": EVENT_SCHEMA, "item": "o/r#1", "change": "old_verdict",
             "detail": "APPROVED by reviewer on old1111, head new2222",
             "url": format!("{PULL}#pullrequestreview-1"), "by": "reviewer",
             "state": "APPROVED", "commit": "old1111", "head": "new2222"})
     );
     assert_eq!(
         lines[2],
-        json!({"item": "o/tracker run 7", "change": "run_ended",
+        json!({"schema": EVENT_SCHEMA, "item": "o/tracker run 7", "change": "run_ended",
             "detail": "success: implement o/r#1", "url": RUN, "state": "success"})
     );
 }

@@ -1,8 +1,8 @@
 //! `agent-board watch --config`: read the changes diff ([`diff`]) of the
 //! configuration's repositories and dispatch workflow in a loop, and print
 //! one line for each change a controller follows, the bot's own included,
-//! which never notify it: a pull request opened, a verdict (a review) on its
-//! current head or on an earlier one, a new head, its checks failed with no
+//! which never notify it: a pull request opened, a verdict on its current
+//! head or an earlier one, a review comment, a new head, its checks failed with no
 //! verdict on it, a merge or a close, and a dispatched run that finished,
 //! with its conclusion (agent-board#1472).
 //!
@@ -40,6 +40,8 @@ use time::OffsetDateTime;
 
 pub const STATE_SCHEMA: &str = "agent-board/watch-state/v1";
 
+pub const EVENT_SCHEMA: &str = "agent-board/watch-event/v1";
+
 /// The requests an hour of reads keeps to on average, at most one read
 /// over: each read waits for the hour's share of what it sent.
 pub const HOURLY_BUDGET: u64 = 300;
@@ -72,6 +74,8 @@ pub enum What {
     Verdict,
     /// A review of an earlier head than the current one.
     OldVerdict,
+    /// A review without a verdict.
+    Comment,
     /// The pull request's head moved.
     Head,
     /// The current head's checks settled as failed, with no verdict on it
@@ -89,6 +93,7 @@ impl What {
             Self::Opened => "opened",
             Self::Verdict => "verdict",
             Self::OldVerdict => "old_verdict",
+            Self::Comment => "comment",
             Self::Head => "head",
             Self::ChecksFailed => "checks_failed",
             Self::Merged => "merged",
@@ -99,8 +104,9 @@ impl What {
 }
 
 /// One line of the watch.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Event {
+    schema: &'static str,
     /// `owner/repo#N`, or `owner/repo run ID` for a run.
     pub item: String,
     pub change: What,
@@ -122,6 +128,23 @@ pub struct Event {
     /// What the line is remembered by, its part first.
     #[serde(skip)]
     key: String,
+}
+
+impl Default for Event {
+    fn default() -> Self {
+        Self {
+            schema: EVENT_SCHEMA,
+            item: String::new(),
+            change: What::default(),
+            detail: String::new(),
+            url: String::new(),
+            by: None,
+            state: None,
+            commit: None,
+            head: None,
+            key: String::new(),
+        }
+    }
 }
 
 impl fmt::Display for Event {
@@ -211,6 +234,9 @@ pub fn events(diff: &Diff) -> Vec<Event> {
             for review in &item.reviews {
                 let verdict = format!("{} by {}", review.state, review.by);
                 let (what, detail) = match (review.commit.as_deref(), item.head.as_deref()) {
+                    _ if !VERDICT_STATES.contains(&review.state.as_str()) => {
+                        (What::Comment, verdict)
+                    }
                     (Some(on), Some(head)) if on != head => {
                         (What::OldVerdict, format!("{verdict} on {on}, head {head}"))
                     }
