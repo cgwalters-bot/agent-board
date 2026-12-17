@@ -1832,33 +1832,30 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         self.queued_without_jobs(&repo, id, run)
     }
 
+    /// Whether the recorded fix `run`, run `id`, is stale ([`stale_run_seconds`]):
+    /// None where it is not queued past `staleRunHours`, so its jobs are not
+    /// read, or where they cannot be read, so it stays in flight as before;
+    /// otherwise [`Self::queued_fix_without_jobs`], which the shorter fix
+    /// timeout then reuses. A stale run is kept for [`Pass::start_fix`] to
+    /// read again.
+    pub(super) fn stale_fix_run(&mut self, id: u64, run: &Value) -> Option<bool> {
+        let seconds = stale_run_seconds(self.config.policy.stale_run_hours);
+        let stale = queued_past(self.now, run, seconds)
+            .then(|| self.queued_fix_without_jobs(id, run).ok())
+            .flatten();
+        if stale == Some(true) {
+            self.stale_fix = Some(id);
+        }
+        stale
+    }
+
     /// [`Self::queued_fix_without_jobs`] for run `id` of `repo`.
     pub(super) fn queued_without_jobs(&mut self, repo: &str, id: u64, run: &Value) -> Result<bool> {
-        if run["id"].as_u64() != Some(id)
-            || run["status"] != "queued"
-            || run.get("conclusion") != Some(&Value::Null)
-            || !older_than(
-                self.now,
-                run["created_at"].as_str(),
-                FIX_RUN_TIMEOUT_SECONDS,
-            )
-            || (!run["run_started_at"].is_null()
-                && !older_than(
-                    self.now,
-                    run["run_started_at"].as_str(),
-                    FIX_RUN_TIMEOUT_SECONDS,
-                ))
-        {
+        if run["id"].as_u64() != Some(id) || !queued_past(self.now, run, FIX_RUN_TIMEOUT_SECONDS) {
             return Ok(false);
         }
-        match self.get_url(
-            &format!("{API_ROOT}repos/{repo}/actions/runs/{id}/jobs?filter=all&per_page=1"),
-            Value::clone,
-            true,
-        ) {
-            Ok((body, next)) => Ok(next.is_none()
-                && body["total_count"].as_u64() == Some(0)
-                && body["jobs"].as_array().is_some_and(Vec::is_empty)),
+        match self.get_url(&jobs_probe_url(repo, id), Value::clone, true) {
+            Ok((body, next)) => Ok(next.is_none() && no_jobs(&body)),
             Err(e) if optional_run_evidence(&e) => Ok(false),
             Err(e) => Err(e),
         }
@@ -1871,7 +1868,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// A recorded run that answers 404 is deleted (GitHub deletes only
     /// finished runs) when this token can list the dispatch repository's
     /// runs; otherwise it may be a live run hidden from the token, which
-    /// holds the PR with no time limit.
+    /// holds the PR with no time limit. A stale run has ended.
     pub(super) fn prior_fix_running(
         &mut self,
         marker: &Marker,
@@ -1889,7 +1886,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let repo = self.config.dispatch_repo.clone();
         let error = match self.get(&format!("repos/{repo}/actions/runs/{run}")) {
             Ok(found) => {
-                return Ok((found["status"] != "completed")
+                let ended =
+                    found["status"] == "completed" || self.stale_fix_run(run, &found) == Some(true);
+                return Ok((!ended)
                     .then_some(("a recorded fix run is still in flight", run_active(&found))));
             }
             Err(error) if error.is::<crate::github::NotFound>() => error,

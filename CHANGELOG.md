@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- The poll and scheduler stop waiting for a run still queued past
+  `pr.staleRunHours` (default 48) with no job listed. It releases its issue
+  and scheduler slot, and its fix round counts toward the fix limit
+  (agent-board#1416).
+
 - On Unix, `agent-board watch` reads the token's unread GitHub notifications until
   SIGTERM, revalidating one URL by ETag at GitHub's `X-Poll-Interval`, and
   prints a line for each thread it would wake for: the item, the reason and

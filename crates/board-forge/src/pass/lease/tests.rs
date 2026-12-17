@@ -505,6 +505,34 @@ fn unleased_caller_work_leaves_only_shared_remaining_capacity() {
     assert!(take(&forge, &config, 14, false).0.unwrap().is_err());
 }
 
+/// An unleased caller run still queued past `staleRunHours` with no job
+/// listed stops holding admission; one with any job, or younger, holds it.
+#[test]
+fn a_stale_caller_run_releases_its_admission_slot() {
+    let config = config(json!({"leases": true, "wip": 1}));
+    let queued = json!({"total_count": 1, "jobs": [{"status": "queued", "started_at": null}]});
+    let none = json!({"total_count": 0, "jobs": []});
+    for (hours, status, jobs, admitted) in [
+        (47, "queued", &none, false),
+        (49, "queued", &none, true),
+        (49, "queued", &queued, false),
+        (49, "in_progress", &none, false),
+    ] {
+        let mut forge = forge(BOT, &[]);
+        let (id, mut run) = run(10, status, hours * 3600);
+        run["created_at"] = run["run_started_at"].clone();
+        forge.runs.insert(id, run);
+        forge.caller.push(id);
+        forge.jobs.insert(id, jobs.clone());
+        let taken = take(&forge, &config, 11, false).0.unwrap();
+        assert_eq!(
+            taken.is_ok(),
+            admitted,
+            "{hours}h {status} {jobs}: {taken:?}"
+        );
+    }
+}
+
 #[test]
 fn concurrent_retries_never_take_a_second_slot() {
     let config = Rc::new(config(json!({"wip": 2})));

@@ -12,6 +12,9 @@ pub(super) struct Pass<'a, R, G> {
     /// read before its first write so that [`Pass::stop`] posts it with the
     /// stop: the supervisor alone edits a posted stop, to record its bug.
     pub(super) empty_fix_message: Option<String>,
+    /// The recorded fix run last taken as stale ([`Pass::stale_fix_run`]),
+    /// whose jobs [`Pass::start_fix`] reads again before replacing it.
+    pub(super) stale_fix: Option<u64>,
     pub(super) rest: &'a R,
     pub(super) graphql: &'a G,
     pub(super) config: &'a Config,
@@ -309,6 +312,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         Pass {
             authored: BTreeSet::new(),
             empty_fix_message: None,
+            stale_fix: None,
             rest,
             graphql,
             config,

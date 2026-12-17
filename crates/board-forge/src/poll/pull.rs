@@ -417,9 +417,40 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             Some(run) => run,
             None => self.pull_review_run(repo, &pull)?,
         };
-        let failed = fix_run
-            .as_ref()
-            .is_some_and(|r| r["status"] == "completed" && r["conclusion"] != "success");
+        // A stale fix run ([`stale_run_seconds`]) has ended: it is decided
+        // as a run that pushed nothing, charged with no outage refund. Its
+        // jobs are read only where the step would wait on it, and that read,
+        // if any, also serves `expireQueuedFixes` below.
+        let jobless = match (marker.run, &fix_run) {
+            (Some(id), Some(run))
+                if decide(
+                    self.config,
+                    &pull,
+                    &checks,
+                    &marker,
+                    (Some(run), review_run.as_ref()),
+                    &Outages::Off,
+                    self.now,
+                )
+                .reason
+                    == running_fix_reason(&marker, head) =>
+            {
+                self.stale_fix_run(id, run)
+            }
+            _ => None,
+        };
+        let stale_fix_run = jobless == Some(true);
+        let fix_run = fix_run.map(|mut run| {
+            if stale_fix_run {
+                run["status"] = "completed".into();
+                run["conclusion"] = STALE_CONCLUSION.into();
+            }
+            run
+        });
+        let failed = !stale_fix_run
+            && fix_run
+                .as_ref()
+                .is_some_and(|r| r["status"] == "completed" && r["conclusion"] != "success");
         let outages = if failed { self.outages() } else { Outages::Off };
         let missing_data = self.config.policy.hold_missing_data
             && !merge_only
@@ -846,8 +877,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let fix_exhausted = decision.fix_exhausted;
         // A reported stop is a hold, as a missing-data one: triage would
         // spend another run on what the run already said it could not fix.
+        // A stale round on the operator's answer or comments is theirs too.
+        let operator_stale = stale_fix_run && (marker.answering || !marker.comments.is_empty());
         if self.config.policy.agent_recovery
             && !missing_data
+            && !operator_stale
             && reported.is_none()
             && !queue_stop
             && is_harness(&pull, self.config)
@@ -1052,7 +1086,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && decision.action == "wait"
             && decision.reason == running_fix_reason(&marker, head)
             && let (Some(id), Some(run)) = (marker.run, fix_run.as_ref())
-            && self.queued_fix_without_jobs(id, run)?
+            && match jobless {
+                Some(jobless) => jobless,
+                None => self.queued_fix_without_jobs(id, run)?,
+            }
         {
             // Report the already-charged round without a resettable stop or a
             // stalled-head diagnosis receipt. The original run still owns it.

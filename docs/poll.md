@@ -1415,6 +1415,26 @@ fix round, released review slot or reservation, or merge. The review stays
 required, failing branch CI still takes its own step, and each pass decides
 again, so a run that starts or a review that counts ends the stop.
 
+`staleRunHours` (pass: `pr.staleRunHours`, 31 to 168, default 48,
+agent-board#1416) counts a run as ended, without a cancel attempt, once it
+is still queued more than that many hours after it was created (and after
+its latest attempt started, where GitHub gives that) and GitHub lists no job
+for it at all, queued or started. GitHub can leave such a run queued for
+days and refuse to cancel it. The check reads the same single jobs page as
+`expireQueuedFixes`, and only for such an old queued run that the step would
+otherwise wait on, so an approved, green pull request merges without it; a
+run with any job, or whose jobs page is unreadable, keeps its ordinary
+handling (agent-board#1450 tracks runs stuck with jobs). A stale fix run is
+decided as a round that pushed nothing, charged like any other, so the next
+round starts only within `fixRounds`; on the operator's answer or comments
+it stops for them, never for `agentRecovery`'s triage. `waitPriorFix` and
+`expireQueuedFixes` do not hold a new head's round for the previous head's
+stale run. In the pass, a stale run holds neither its issue nor a WIP slot
+nor lease admission. Just before a replacement starts, the poll and the
+pass's fresh start checks read the stale run's jobs again; one that now
+lists a job, or cannot be read, holds the round, or its issue and a WIP
+slot, again. Review runs are not covered.
+
 `waitPriorFix` (pass: `pr.waitPriorFix`, off by default, agent-board#1169)
 keeps the ordinary walk from starting a fix, continuation or rebase round on a
 new head while the fix recorded for the previous head may still be running. A

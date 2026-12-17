@@ -192,6 +192,19 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 format!("Fix round {round} of {fix_rounds} for `{}`", short(head)),
             )
         };
+        // A stale run may have started since its jobs were read: read them
+        // again, and hold where GitHub no longer confirms there are none.
+        if let Some(id) = self.stale_fix.take().filter(|id| marker.run == Some(*id)) {
+            let url = jobs_probe_url(&self.config.dispatch_repo, id);
+            if !self
+                .get_url(&url, Value::clone, true)
+                .is_ok_and(|(body, next)| next.is_none() && no_jobs(&body))
+            {
+                return Ok(format!(
+                    "not started: stale run {id} may have started since; it holds {name}"
+                ));
+            }
+        }
         let state = json!({"from": claim_from(marker), "round": round, "sha": head});
         let claim = match self.claim(repo, number, marker, read, (state, &of))? {
             Ok(claim) => claim,

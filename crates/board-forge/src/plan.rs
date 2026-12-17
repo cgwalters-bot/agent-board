@@ -1247,8 +1247,8 @@ pub struct Scheduled<'a> {
     pub pool: Option<&'a str>,
     /// Wait when the overlap check cannot read ([`crate::overlap::decide_strict`]).
     pub strict: bool,
-    /// The runs the pass took as ended though GitHub says they are in
-    /// progress, which the strict check leaves out.
+    /// The runs the pass took as ended though GitHub says they are queued
+    /// or in progress, which the strict check leaves out.
     pub ended: Option<&'a std::collections::BTreeSet<u64>>,
     /// The open pull requests the strict check waives.
     pub waiver: overlap::Waiver,

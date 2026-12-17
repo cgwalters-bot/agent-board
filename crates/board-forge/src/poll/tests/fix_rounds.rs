@@ -3262,6 +3262,163 @@ fn expired_queued_fix_keeps_its_round_and_dispatch_receipt() {
     }
 }
 
+/// A replay of agent-board#1384's fix round 1: tracker run 47899536152 was
+/// dispatched on 2026-12-07 and still reported `queued`, with no job, days
+/// later. Past `staleRunHours` with no job listed, the run has ended,
+/// uncancelled, and a round replaces it within `fixRounds`. A run with any
+/// job, or not yet past the threshold, is still waited on.
+#[test]
+fn a_fix_run_queued_for_days_without_jobs_is_replaced_within_the_fix_rounds() {
+    const STUCK: u64 = 47899536152;
+    const NEXT: u64 = 48000000000;
+    let stamp = |at: OffsetDateTime| at.format(&Rfc3339).unwrap();
+    let created = OffsetDateTime::parse("2026-12-07T19:12:23Z", &Rfc3339).unwrap();
+    let replay = OffsetDateTime::parse("2026-12-12T11:00:00Z", &Rfc3339).unwrap();
+    let cutoff = created + time::Duration::hours(STALE_RUN_HOURS as i64);
+    let second = time::Duration::seconds(1);
+    let none = Some(json!({"total_count": 0, "jobs": []}));
+    let queued_job = Some(json!({"total_count": 1, "jobs": [{"status": "queued"}]}));
+    let replaced = "counted, so fix round 2 of 2";
+    let waits = "fix round 1 is running";
+    let handed_off = "needs-human: fix round 1 is blocked: its run";
+    let rounds = json!({"fixRounds": 2});
+    let expiring = json!({"fixRounds": 2, "expireQueuedFixes": true});
+    let recovering = json!({"fixRounds": 2, "agentRecovery": true});
+    let answer_stop = "ended (stale) and pushed no new head for 488f45ebacd0 (the stale stop's round pending) -> labelled needs-human";
+    let next_head = &format!(
+        "fix: review requested changes -> https://github.com/cgwalters-forge/tracker/actions/runs/{NEXT}"
+    );
+    let prior = "a recorded fix run is still in flight";
+    #[rustfmt::skip]
+    let cases = [
+        // Case, policy, status, attempt start, time, jobs (None: the read
+        // fails), jobs reads, dispatched, line. A replacement reads the
+        // jobs again just before it starts.
+        ("replay", &rounds, "queued", created, replay, none.clone(), 2, 1, replaced),
+        ("a job listed since", &rounds, "queued", created, replay, queued_job.clone(), 2, 0, "not started: stale run"),
+        ("at the fix round limit", &json!({"fixRounds": 1}), "queued", created, replay, none.clone(), 1, 0, handed_off),
+        ("at staleRunHours", &rounds, "queued", created, cutoff, none.clone(), 0, 0, waits),
+        ("past staleRunHours", &rounds, "queued", created, cutoff + second, none.clone(), 2, 1, replaced),
+        ("past a lower staleRunHours", &json!({"fixRounds": 2, "staleRunHours": 31}), "queued", created,
+            created + time::Duration::hours(31) + second, none.clone(), 2, 1, replaced),
+        // A step that does not wait on the run reads no jobs, so a read
+        // that would fail cannot hold a merge.
+        ("approved and green", &rounds, "queued", created, replay, None, 0, 0, " merge"),
+        ("a queued job", &rounds, "queued", created, replay, queued_job.clone(), 1, 0, waits),
+        ("in progress", &rounds, "in_progress", created, replay, none.clone(), 0, 0, waits),
+        ("a fresh attempt of the old run", &rounds, "queued", replay - time::Duration::hours(1), replay, none.clone(), 0, 0, waits),
+        ("an unreadable jobs page", &rounds, "queued", created, replay, None, 1, 0, waits),
+        // One jobs read serves `expireQueuedFixes` too.
+        ("a queued job with expireQueuedFixes", &expiring, "queued", created, replay, queued_job.clone(), 1, 0, waits),
+        // A stale round on the operator's answer goes back to them, not
+        // to agent triage.
+        ("an answer round", &rounds, "queued", created, replay, none.clone(), 1, 0, answer_stop),
+        ("an answer round with agentRecovery", &recovering, "queued", created, replay, none.clone(), 1, 0, answer_stop),
+        // Nor does a new head wait on the previous head's stale run.
+        ("the previous head's run", &expiring, "queued", created, replay, none.clone(), 2, 1, next_head.as_str()),
+        ("the previous head's run with a queued job", &expiring, "queued", created, replay, queued_job, 1, 0, prior),
+    ];
+    for (case, policy, status, attempt, at, jobs, jobs_reads, dispatched, expected) in cases {
+        let mut cfg = config();
+        cfg.policy = PollPolicy::from_json(policy).unwrap();
+        let mut fake = github();
+        let approved = case.starts_with("approved");
+        if !approved {
+            fake.pulls.insert(
+                470,
+                pull(
+                    "pull-470",
+                    json!({"contexts": {"review": {"state": "FAILURE"}}}),
+                ),
+            );
+        }
+        let sha = match case.starts_with("the previous head's") {
+            true => "0000000000000000000000000000000000000001",
+            false => HEAD,
+        };
+        let marker = json!({"rounds": 1, "sha": sha, "at": "2026-12-07T19:08:09Z",
+            "run": STUCK, "pool": "claude", "answering": case.starts_with("an answer round")});
+        let comments_path = format!("repos/{REPO}/issues/470/comments");
+        fake.page(
+            &format!("{comments_path}?per_page=100"),
+            None,
+            None,
+            json!([{"id": 99, "user": {"login": BOT}, "body": marker_body(&marker, "Fix round 1.")}]),
+        );
+        let run_path = format!("repos/{}/actions/runs/{STUCK}", cfg.dispatch_repo);
+        fake.page(
+            &run_path,
+            None,
+            None,
+            json!({"id": STUCK, "status": status, "conclusion": null, "run_attempt": 1,
+                "created_at": stamp(created), "run_started_at": stamp(attempt),
+                "updated_at": stamp(attempt)}),
+        );
+        let jobs_path = format!("{run_path}/jobs?filter=all&per_page=1");
+        match jobs {
+            Some(jobs) => fake.page(&jobs_path, None, None, jobs),
+            None if approved => fake.exhausted_read = Some(format!("{API_ROOT}{jobs_path}")),
+            None => fake.failing.push(format!("{API_ROOT}{jobs_path}")),
+        }
+        if case == "a job listed since" {
+            let first = none.clone().into_iter().collect();
+            (fake.read_answers.borrow_mut()).insert(format!("{API_ROOT}{jobs_path}"), first);
+        }
+        fake.answers.borrow_mut().insert(
+            format!("{API_ROOT}{comments_path}"),
+            vec![(201, json!({"id": 100}))],
+        );
+        let dispatcher = Fake::default();
+        dispatcher.answers.borrow_mut().insert(
+            DISPATCHES.into(),
+            vec![(200, json!({"workflow_run_id": NEXT}))],
+        );
+        let outcome = run(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            &[],
+            &[REPO.into()],
+            applying(&dispatcher),
+            at,
+        )
+        .unwrap();
+        let lines = &outcome.lines;
+        assert_eq!(outcome.errors, 0, "{case}: {lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains(expected)),
+            "{case}: {lines:?}"
+        );
+        let reads = (fake.sent.borrow().iter())
+            .filter(|(url, _)| url.ends_with(&jobs_path))
+            .count();
+        assert_eq!(reads, jobs_reads, "{case}");
+        assert_eq!(outcome.dispatched, dispatched, "{case}: {lines:?}");
+        let writes = fake.writes.borrow();
+        assert!(
+            !writes.iter().any(|(url, _)| url.ends_with("/cancel")),
+            "{case}: {writes:?}"
+        );
+        if expected == waits {
+            assert!(writes.is_empty(), "{case}: {writes:?}");
+        }
+        if dispatched == 0 {
+            continue;
+        }
+        let (_, body) = writes
+            .iter()
+            .rev()
+            .find(|(url, _)| url.ends_with("issues/comments/100"))
+            .expect("the new round's receipt");
+        let marker = find_marker(
+            &[json!({"id": 100, "user": {"login": BOT}, "body": body["body"]})],
+            BOT,
+        );
+        assert_eq!((marker.rounds, marker.run), (2, Some(NEXT)), "{case}");
+    }
+}
+
 #[test]
 fn late_run_result_cannot_roll_back_a_newer_round() {
     let comments = format!("{API_ROOT}repos/{REPO}/issues/470/comments?per_page=100");

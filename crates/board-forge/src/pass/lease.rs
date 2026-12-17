@@ -342,6 +342,13 @@ fn unleased(
             if id != own
                 && !leased.contains(&id)
                 && !jobs_ended(client, &config.dispatch_repo, run, now)
+                && !stale_run(
+                    client,
+                    config.pr.poll.stale_run_hours,
+                    &config.dispatch_repo,
+                    run,
+                    now,
+                )
             {
                 active.insert(id);
             }
