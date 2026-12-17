@@ -11,8 +11,9 @@ const IN: &str = "2026-11-11T15:00:00Z";
 /// Recorded 2026-11-11 with `fixtures/changes/config.json`, every
 /// repository's watermark at 14:05 UTC, then again after a commit: the
 /// REST bodies projected to the fields the diff reads.
-/// Query keys were refreshed for review-dismissal selection; these historical
-/// answers do not exercise dismissals (covered separately below).
+/// Query keys were refreshed for review-dismissal selection and again for
+/// review commits; these historical answers predate both and exercise
+/// neither (covered separately below).
 const FIRST: &str = include_str!("../../../../../fixtures/changes/agentic-job-2026-11-11.json");
 const AGAIN: &str =
     include_str!("../../../../../fixtures/changes/agentic-job-2026-11-11-again.json");
@@ -81,6 +82,8 @@ fn recorded_read_lists_the_changes_and_reads_only_the_lists_again() {
     let scope = Scope {
         repositories,
         operator: "cgwalters".to_owned(),
+        runs: None,
+        review_commits: false,
     };
     let mut state = State::from_json(&serde_json::from_str(STATE).unwrap()).unwrap();
     assert_eq!(state, state_at(&scope, "2026-11-11T14:05:00Z"));
@@ -272,6 +275,8 @@ fn scope() -> Scope {
             midstream: false,
         }],
         operator: OPERATOR.to_owned(),
+        runs: None,
+        review_commits: false,
     }
 }
 
@@ -415,7 +420,7 @@ fn busy_timeline_can_finish_on_the_last_allowed_page() {
         ..Fake::default()
     };
     let initial = node("Issue", 1, json!({}));
-    let result = timeline(&fake, "example", "project", 1, &initial, SINCE).unwrap();
+    let result = timeline(&fake, "example", "project", 1, &initial, SINCE, false).unwrap();
     assert_eq!(result, events(vec![]));
     assert_eq!(fake.variables.borrow().len(), TIMELINE_PAGES);
 }
@@ -587,7 +592,7 @@ fn classify_table() {
                 json!({
                 "commits": {"nodes": [{"commit": {"abbreviatedOid": "def5678", "statusCheckRollup": {"state": "FAILURE"}}}]},
                 "timelineItems": events(vec![
-                    json!({"__typename": "PullRequestReview", "submittedAt": IN, "author": actor, "state": "APPROVED", "url": "https://github.com/example/project/pull/2#pullrequestreview-1"}),
+                    json!({"__typename": "PullRequestReview", "submittedAt": IN, "author": actor, "state": "APPROVED", "url": "https://github.com/example/project/pull/2#pullrequestreview-1", "commit": {"abbreviatedOid": "abc1234"}}),
                     json!({"__typename": "PullRequestCommit", "commit": {"abbreviatedOid": "def5678", "committedDate": IN}}),
                     json!({"__typename": "HeadRefForcePushedEvent", "createdAt": IN, "actor": actor, "afterCommit": {"abbreviatedOid": "def5678"}}),
                     json!({"__typename": "ConvertToDraftEvent", "createdAt": IN}),
@@ -600,6 +605,11 @@ fn classify_table() {
                     (Kind::PullRequest, Some("FAILURE"), Some(true))
                 );
                 assert!(i.reviews[0].operator && i.reviews[0].state == "APPROVED");
+                // The review read an earlier head than the pull request's.
+                assert_eq!(
+                    (i.reviews[0].commit.as_deref(), i.head.as_deref()),
+                    (Some("abc1234"), Some("def5678"))
+                );
                 assert_eq!(
                     i.pushes
                         .iter()
@@ -1072,6 +1082,73 @@ fn first_read_covers_the_first_window_and_a_commit_moves_the_watermark() {
 }
 
 #[test]
+fn finished_runs_are_listed_in_their_window_and_revalidated_once_none_are() {
+    const RUNS: &str = "https://api.github.com/repos/example/tracker/actions/workflows/dispatch.yml/runs?status=completed&per_page=100";
+    let run = |id: u64, updated: &str| {
+        json!({"id": id, "run_attempt": 2, "display_title": format!("run {id}"),
+            "conclusion": "success", "updated_at": updated,
+            "html_url": format!("https://github.com/example/tracker/actions/runs/{id}")})
+    };
+    let mut fake = Fake::default();
+    for since in ["2026-11-11T13:55:00Z", "2026-11-11T15:55:00Z"] {
+        fake.gets.insert(
+            list_url(since),
+            json!({"status": 200, "link": null, "body": listing(&[])}),
+        );
+    }
+    fake.gets.insert(
+        RUNS.to_owned(),
+        json!({"status": 200, "etag": "W/\"runs\"", "link": null,
+            "body": {"workflow_runs": [run(2, IN), run(1, BEFORE)]}}),
+    );
+    let mut scope = scope();
+    scope.runs = Some(Workflow {
+        repository: "example/tracker".to_owned(),
+        file: "dispatch.yml".to_owned(),
+    });
+    let mut state = state_since(SINCE);
+    state.runs = Some(Watermark {
+        since: Some(SINCE.to_owned()),
+        ..Watermark::default()
+    });
+    let at = |time: &str| parse_time(time).unwrap();
+    // Each read: its clock, whether it commits, and the runs listed, the
+    // requests and the 304s. A list that held a run in the window is read
+    // again whole, as a 304 could not list it again; once none is, a 304.
+    for (clock, commit, listed, requests, revalidated) in [
+        ("2026-11-11T16:00:00Z", false, vec![2], 2, 0),
+        ("2026-11-11T16:00:00Z", true, vec![2], 2, 0),
+        ("2026-11-11T16:10:00Z", false, vec![], 2, 0),
+        ("2026-11-11T16:10:00Z", false, vec![], 2, 1),
+    ] {
+        let diff = read(&fake, &scope, &mut state, at(clock)).unwrap();
+        let runs = diff.runs.as_ref().unwrap();
+        assert_eq!(
+            runs.runs.iter().map(|r| r.id).collect::<Vec<_>>(),
+            listed,
+            "{clock}"
+        );
+        assert_eq!((diff.requests, diff.revalidated), (requests, revalidated));
+        if let Some(run) = runs.runs.first() {
+            assert_eq!(
+                (run.attempt, run.conclusion.as_str(), run.title.as_str()),
+                (2, "success", "run 2")
+            );
+        }
+        if commit {
+            diff.commit(&mut state);
+            assert_eq!(
+                state.runs.as_ref().unwrap().since.as_deref(),
+                Some("2026-11-11T16:00:00Z")
+            );
+        }
+    }
+    scope.runs.as_mut().unwrap().file = "../dispatch.yml".to_owned();
+    let error = read(&fake, &scope, &mut state, at(IN)).unwrap_err();
+    assert!(format!("{error:#}").contains("invalid workflow file name"));
+}
+
+#[test]
 fn list_refusals() {
     let url = list_url("2026-11-11T13:55:00Z");
     let now = parse_time("2026-11-11T16:00:00Z").unwrap();
@@ -1225,6 +1302,7 @@ fn summary_keeps_to_its_lines() {
         repositories: (0..changed + 1)
             .map(|n| repository(n, usize::from(n < changed)))
             .collect(),
+        runs: None,
         requests: 0,
         revalidated: 0,
     };

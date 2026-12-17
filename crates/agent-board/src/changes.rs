@@ -55,8 +55,11 @@ fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
 }
 
-/// `$XDG_CACHE_HOME/agent-board`, or `~/.cache/agent-board`.
-fn default_state_dir() -> Result<PathBuf> {
+/// `dir`, or `$XDG_CACHE_HOME/agent-board`, or `~/.cache/agent-board`.
+pub(crate) fn state_dir(dir: Option<&Path>) -> Result<PathBuf> {
+    if let Some(dir) = dir {
+        return Ok(dir.to_owned());
+    }
     let cache = match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
         Some(cache) => PathBuf::from(cache),
         None => {
@@ -67,22 +70,40 @@ fn default_state_dir() -> Result<PathBuf> {
     Ok(cache.join(CACHE_DIR))
 }
 
-/// The state file, or a fresh state where there is none yet.
-fn load_state(path: &Path) -> Result<State> {
+/// A state file's JSON, or none where there is none yet.
+pub(crate) fn load_json(path: &Path) -> Result<Option<serde_json::Value>> {
     match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let value = serde_json::from_str(&text)
-                .with_context(|| format!("decode {}", path.display()))?;
-            State::from_json(&value).with_context(|| format!("{}", path.display()))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .with_context(|| format!("decode {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("read {}", path.display())),
     }
 }
 
+/// The state file, or a fresh state where there is none yet.
+fn load_state(path: &Path) -> Result<State> {
+    match load_json(path)? {
+        Some(value) => State::from_json(&value).with_context(|| format!("{}", path.display())),
+        None => Ok(State::default()),
+    }
+}
+
+/// The GitHub pass configuration at `path`, or at [`DEFAULT_CONFIG`].
+pub(crate) fn load_config(path: Option<&Path>) -> Result<Config> {
+    let path = path.unwrap_or(Path::new(DEFAULT_CONFIG));
+    let config =
+        Config::parse_sources(&read(path)?).with_context(|| format!("{}", path.display()))?;
+    ensure!(
+        config.forgejo_board().is_none(),
+        "unsupported_capability: changes and watch read GitHub repositories only"
+    );
+    Ok(config)
+}
+
 /// The configuration's repositories and operator, its organization entries
 /// resolved through `client`.
-fn scope(config: Config, client: &impl Rest) -> Result<Scope> {
+pub(crate) fn scope(config: Config, client: &impl Rest) -> Result<Scope> {
     let config = match config.resolve(client, &mut Vec::new())? {
         Some(resolved) => resolved,
         None => config,
@@ -90,27 +111,16 @@ fn scope(config: Config, client: &impl Rest) -> Result<Scope> {
     Ok(Scope {
         repositories: diff::discover(client, &config.follow, config.midstream.as_ref())?,
         operator: config.operator,
+        runs: None,
+        review_commits: false,
     })
 }
 
 /// Read the diff, emit it successfully, then persist the state, moving
 /// watermarks only with `--commit`. Output errors acknowledge nothing.
 pub fn run(args: &Changes, emit: impl FnOnce(&Diff) -> Result<()>) -> Result<()> {
-    let path = args
-        .config
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
-    let config =
-        Config::parse_sources(&read(&path)?).with_context(|| format!("{}", path.display()))?;
-    ensure!(
-        config.forgejo_board().is_none(),
-        "unsupported_capability: changes reads GitHub repositories only"
-    );
-    let dir = match &args.state {
-        Some(dir) => dir.clone(),
-        None => default_state_dir()?,
-    };
-    let state_path = dir.join(STATE_FILE);
+    let config = load_config(args.config.as_deref())?;
+    let state_path = state_dir(args.state.as_deref())?.join(STATE_FILE);
     let mut state = load_state(&state_path)?;
     let diff = match &args.replay {
         Some(path) => {
@@ -145,19 +155,19 @@ pub fn run(args: &Changes, emit: impl FnOnce(&Diff) -> Result<()>) -> Result<()>
     if args.commit {
         diff.commit(&mut state);
     }
-    save_state(&state_path, &state)
+    save_json(&state_path, &state.to_json()?)
 }
 
 /// Stage beside the destination so a failed write leaves the previous
 /// watermarks intact. Exclusive creation also avoids following a stale link.
-fn save_state(path: &Path, state: &State) -> Result<()> {
-    let bytes = serde_json::to_vec_pretty(&state.to_json()?)?;
+pub(crate) fn save_json(path: &Path, value: &serde_json::Value) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)?;
     let dir = path.parent().context("state file has no parent")?;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random)
-        .map_err(|error| anyhow::anyhow!("generate changes state temporary name: {error}"))?;
-    let temporary = dir.join(format!("changes-{:032x}.tmp", u128::from_ne_bytes(random)));
+        .map_err(|error| anyhow::anyhow!("generate state temporary name: {error}"))?;
+    let temporary = dir.join(format!("state-{:032x}.tmp", u128::from_ne_bytes(random)));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -169,8 +179,8 @@ fn save_state(path: &Path, state: &State) -> Result<()> {
         .open(&temporary)
         .with_context(|| format!("create {}", temporary.display()))?;
     let result = (|| -> Result<()> {
-        file.write_all(&bytes).context("write changes state")?;
-        file.sync_all().context("sync changes state")?;
+        file.write_all(&bytes).context("write state")?;
+        file.sync_all().context("sync state")?;
         std::fs::rename(&temporary, path).with_context(|| format!("replace {}", path.display()))
     })();
     if result.is_err() {
@@ -189,7 +199,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(STATE_FILE);
         std::fs::write(&path, "old state").unwrap();
-        save_state(&path, &State::default()).unwrap();
+        let fresh = State::default().to_json().unwrap();
+        save_json(&path, &fresh).unwrap();
         assert_eq!(load_state(&path).unwrap(), State::default());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 
@@ -198,7 +209,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let old = path.join("old");
         std::fs::write(&old, "previous state").unwrap();
-        assert!(save_state(&path, &State::default()).is_err());
+        assert!(save_json(&path, &fresh).is_err());
         assert_eq!(std::fs::read_to_string(old).unwrap(), "previous state");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();

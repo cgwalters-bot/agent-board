@@ -26,7 +26,14 @@
 //! nothing GitHub lists. An
 //! item whose update the timeline does not explain is still listed, as
 //! `updated`. Nothing else is read: a Project field change alone, which
-//! does not update the item, does not surface it.
+//! does not update the item, does not surface it. A pull request's head
+//! commit is kept, and for `watch` each review's commit
+//! ([`Scope::review_commits`]), so that a review of an earlier head is not
+//! taken for one of the current head.
+//!
+//! When the scope names a workflow ([`Scope::runs`], which `watch` sets to
+//! the dispatch workflow and `changes` and the pass do not), its runs that
+//! finished in their own window are listed too ([`runs`]).
 //!
 //! The watermarks and ETags are the caller's state ([`State`]), under its
 //! cache directory, with the numbers each list held: a 304 means the list
@@ -55,7 +62,14 @@ use time::OffsetDateTime;
 pub const SCHEMA: &str = "agent-board/changes/v1";
 pub const STATE_SCHEMA: &str = "agent-board/changes-state/v1";
 /// The diff's top-level JSON fields, which `--json` selects among.
-pub const FIELDS: &[&str] = &["schema", "now", "repositories", "requests", "revalidated"];
+pub const FIELDS: &[&str] = &[
+    "schema",
+    "now",
+    "repositories",
+    "runs",
+    "requests",
+    "revalidated",
+];
 /// What the first read of a repository covers.
 pub const FIRST_WINDOW: time::Duration = time::Duration::hours(24);
 /// Subtracted from a watermark, for clocks that disagree: a change near
@@ -74,6 +88,8 @@ pub const SUMMARY_LINES: usize = 20;
 /// The most pull requests whose checks are followed until they settle; one
 /// past it is reported with its current checks and not followed.
 pub const PENDING_LIMIT: usize = 100;
+/// The finished runs one read lists ([`Scope::runs`]).
+pub const RUN_PAGE: usize = 100;
 /// The organization's custom property that marks a fork as the bot's.
 const ORIGIN_PROPERTY: &str = "origin";
 const ORIGIN_FORK: &str = "fork";
@@ -111,6 +127,12 @@ fragment TP on PullRequestTimelineItems{__typename \
 ... on HeadRefForcePushedEvent{createdAt actor{login} afterCommit{abbreviatedOid}} \
 ... on ReadyForReviewEvent{createdAt} ... on ConvertToDraftEvent{createdAt}}";
 
+/// A review's fields in [`DETAIL_FRAGMENTS`], and with its commit
+/// ([`Scope::review_commits`]).
+const REVIEW_FIELDS: &str = "PullRequestReview{submittedAt author{login} state url}";
+const REVIEW_COMMIT_FIELDS: &str =
+    "PullRequestReview{submittedAt author{login} state url commit{abbreviatedOid}}";
+
 /// A repository the diff reads, and whether it is a discovered midstream
 /// fork rather than a followed repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,11 +141,25 @@ pub struct Followed {
     pub midstream: bool,
 }
 
-/// What one read covers: the repositories, and whose comments are flagged.
+/// What one read covers: the repositories, whose comments are flagged, and
+/// the dispatch workflow whose finished runs are listed, if any.
 #[derive(Debug)]
 pub struct Scope {
     pub repositories: Vec<Followed>,
     pub operator: String,
+    pub runs: Option<Workflow>,
+    /// Whether to read each review's commit ([`Review::commit`]), which
+    /// `watch` asks for. `changes` and the pass do not, so that their query
+    /// stays the one their recordings answer.
+    pub review_commits: bool,
+}
+
+/// A repository's workflow, by file name, such as the pass's dispatch
+/// workflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workflow {
+    pub repository: String,
+    pub file: String,
 }
 
 /// The `follow` list, then the midstream forks of `midstream`'s owner
@@ -199,6 +235,10 @@ pub struct State {
     /// were absent or running, or settled but have not yet been committed.
     #[serde(default)]
     pub pending: BTreeSet<String>,
+    /// The watermark of [`Scope::runs`], its `numbers` the run ids the
+    /// last list held in the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Watermark>,
 }
 
 impl State {
@@ -299,6 +339,10 @@ pub struct Review {
     pub at: String,
     pub state: String,
     pub url: String,
+    /// The abbreviated commit reviewed, which may be an earlier head than
+    /// the item's [`Item::head`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub operator: bool,
 }
@@ -383,6 +427,9 @@ pub struct Item {
     pub review_dismissals: Vec<ReviewDismissal>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pushes: Vec<Push>,
+    /// A pull request's abbreviated head commit at the read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
     /// An open pull request's head check state, as GitHub rolls it up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<String>,
@@ -405,6 +452,28 @@ pub struct RepositoryDiff {
     pub items: Vec<Item>,
 }
 
+/// One finished run of a workflow.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Run {
+    pub id: u64,
+    /// The attempt that finished; a rerun finishes again.
+    pub attempt: u64,
+    pub title: String,
+    pub conclusion: String,
+    pub url: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RunsDiff {
+    pub repository: String,
+    pub workflow: String,
+    /// Where the read started: the watermark less [`SKEW`].
+    pub since: String,
+    /// Oldest first.
+    pub runs: Vec<Run>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Diff {
     pub schema: &'static str,
@@ -412,6 +481,8 @@ pub struct Diff {
     pub now: String,
     /// Sorted by name; every repository read, changed or not.
     pub repositories: Vec<RepositoryDiff>,
+    /// The finished runs of [`Scope::runs`], when it names a workflow.
+    pub runs: Option<RunsDiff>,
     pub requests: usize,
     /// Conditional reads GitHub answered 304, which it does not count.
     pub revalidated: usize,
@@ -481,22 +552,7 @@ pub fn read<C: Rest + Transport>(
         let name = &followed.name;
         let key = name.to_ascii_lowercase();
         let mark = state.repositories.entry(key.clone()).or_default();
-        let since = match (&mark.since, &mark.start) {
-            (Some(since), _) => {
-                let since =
-                    parse_time(since).with_context(|| format!("watermark of {name}"))? - SKEW;
-                format_time(since)?
-            }
-            (None, Some(start)) => {
-                parse_time(start).with_context(|| format!("first window of {name}"))?;
-                start.clone()
-            }
-            (None, None) => {
-                let start = format_time(now - FIRST_WINDOW)?;
-                mark.start = Some(start.clone());
-                start
-            }
-        };
+        let since = window(mark, name, now)?;
         let url = format!(
             "{API_ROOT}repos/{name}/issues?state=all&sort=updated&direction=asc&since={since}&per_page={PAGE_SIZE}"
         );
@@ -526,7 +582,14 @@ pub fn read<C: Rest + Transport>(
             .collect();
         let numbers: BTreeSet<u64> = changed.union(&pending).copied().collect();
         let mut items = vec![];
-        for (number, mut item) in details(&client, name, &numbers, &since, &scope.operator)? {
+        for (number, mut item) in details(
+            &client,
+            name,
+            &numbers,
+            &since,
+            &scope.operator,
+            scope.review_commits,
+        )? {
             let awaiting_checks = item.kind == Kind::PullRequest
                 && item.state == "open"
                 && item
@@ -564,12 +627,117 @@ pub fn read<C: Rest + Transport>(
         });
     }
     repositories.sort_by_key(|r| r.repository.to_ascii_lowercase());
+    let runs = match &scope.runs {
+        Some(workflow) => Some(
+            runs(&client, workflow, state.runs.get_or_insert_default(), now).with_context(
+                || format!("list {} runs of {}", workflow.repository, workflow.file),
+            )?,
+        ),
+        None => None,
+    };
     Ok(Diff {
         schema: SCHEMA,
         now: format_time(now)?,
         repositories,
+        runs,
         requests: client.requests.get(),
         revalidated: client.revalidated.get(),
+    })
+}
+
+/// Where a read of `name` under `mark` starts: the watermark less [`SKEW`],
+/// or before the first commit the first read's start, which this read sets
+/// when there is none.
+pub(crate) fn window(mark: &mut Watermark, name: &str, now: OffsetDateTime) -> Result<String> {
+    match (&mark.since, &mark.start) {
+        (Some(since), _) => {
+            let since = parse_time(since).with_context(|| format!("watermark of {name}"))? - SKEW;
+            format_time(since)
+        }
+        (None, Some(start)) => {
+            parse_time(start).with_context(|| format!("first window of {name}"))?;
+            Ok(start.clone())
+        }
+        (None, None) => {
+            let start = format_time(now - FIRST_WINDOW)?;
+            mark.start = Some(start.clone());
+            Ok(start)
+        }
+    }
+}
+
+/// The runs of `workflow` that finished in the window: one page of
+/// [`RUN_PAGE`] completed runs, newest created first, so that a run created
+/// before that many later ones and finished since is not seen. The list is
+/// read conditionally only when the last one held no run in the window: a
+/// 304 then says there is still none, where the runs it held would
+/// otherwise have to be kept in the state to be listed again.
+fn runs(
+    client: &impl Rest,
+    workflow: &Workflow,
+    mark: &mut Watermark,
+    now: OffsetDateTime,
+) -> Result<RunsDiff> {
+    let Workflow { repository, file } = workflow;
+    validate_repository(repository)?;
+    ensure!(
+        !file.is_empty()
+            && file
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+        "invalid workflow file name {file:?}"
+    );
+    let url = format!(
+        "{API_ROOT}repos/{repository}/actions/workflows/{file}/runs?status=completed&per_page={RUN_PAGE}"
+    );
+    // The watermark is that of the workflow whose list it last read; another
+    // workflow, or another repository's, starts afresh.
+    if mark.url.as_ref().is_some_and(|read| *read != url) {
+        *mark = Watermark::default();
+    }
+    let since = window(mark, repository, now)?;
+    let cutoff = parse_time(&since)?;
+    let validator = mark
+        .etag
+        .as_deref()
+        .filter(|_| mark.numbers.is_empty() && mark.url.as_deref() == Some(url.as_str()))
+        .map(|etag| ("If-None-Match", etag));
+    let response = client.get(&url, validator)?;
+    let mut runs = vec![];
+    if response.status != 304 {
+        ensure!(
+            response.status == 200,
+            "GET {url}: GitHub HTTP status {}",
+            response.status
+        );
+        let listed = response.body["workflow_runs"]
+            .as_array()
+            .context("missing workflow_runs")?;
+        ensure!(listed.len() <= RUN_PAGE, "oversized GitHub run page");
+        for run in listed {
+            let updated_at = text(run, "updated_at")?;
+            if parse_time(updated_at)? < cutoff {
+                continue;
+            }
+            runs.push(Run {
+                id: run["id"].as_u64().context("a run has no id")?,
+                attempt: run["run_attempt"].as_u64().unwrap_or(1),
+                title: run["display_title"].as_str().unwrap_or_default().to_owned(),
+                conclusion: run["conclusion"].as_str().unwrap_or_default().to_owned(),
+                url: text(run, "html_url")?.to_owned(),
+                updated_at: updated_at.to_owned(),
+            });
+        }
+        runs.sort_by(|a, b| (&a.updated_at, a.id).cmp(&(&b.updated_at, b.id)));
+        mark.numbers = runs.iter().map(|r| r.id).collect();
+        mark.etag = response.etag;
+        mark.url = Some(url);
+    }
+    Ok(RunsDiff {
+        repository: repository.clone(),
+        workflow: file.clone(),
+        since,
+        runs,
     })
 }
 
@@ -637,6 +805,17 @@ pub(crate) fn detail_query(numbers: &[u64]) -> String {
     query
 }
 
+/// [`detail_query`], asking for each review's commit when `review_commits`
+/// ([`Scope::review_commits`]).
+fn read_query(numbers: &[u64], review_commits: bool) -> String {
+    let query = detail_query(numbers);
+    if review_commits {
+        query.replacen(REVIEW_FIELDS, REVIEW_COMMIT_FIELDS, 1)
+    } else {
+        query
+    }
+}
+
 /// `numbers` of `repository` in detail, classified, in number order.
 fn details(
     client: &impl Transport,
@@ -644,6 +823,7 @@ fn details(
     numbers: &BTreeSet<u64>,
     since: &str,
     operator: &str,
+    review_commits: bool,
 ) -> Result<Vec<(u64, Item)>> {
     let (owner, name) = repository
         .split_once('/')
@@ -652,7 +832,7 @@ fn details(
     let mut items = vec![];
     for batch in numbers.chunks(DETAIL_BATCH) {
         let data = client.graphql(
-            &detail_query(batch),
+            &read_query(batch, review_commits),
             json!({"owner": owner, "name": name, "since": since}),
         )?;
         for (k, number) in batch.iter().enumerate() {
@@ -662,8 +842,9 @@ fn details(
                 "{repository}#{number} was listed but not read"
             );
             if node["timelineItems"]["pageInfo"]["hasNextPage"] == true {
-                node["timelineItems"] = timeline(client, owner, name, *number, &node, since)
-                    .with_context(|| format!("{repository}#{number} timeline"))?;
+                node["timelineItems"] =
+                    timeline(client, owner, name, *number, &node, since, review_commits)
+                        .with_context(|| format!("{repository}#{number} timeline"))?;
             }
             items.push((
                 *number,
@@ -686,8 +867,9 @@ fn timeline(
     number: u64,
     initial: &Value,
     since: &str,
+    review_commits: bool,
 ) -> Result<Value> {
-    let query = detail_query(&[number])
+    let query = read_query(&[number], review_commits)
         .replacen("$since:DateTime!", "$since:DateTime!,$after:String", 1)
         .replace(
             "first:100,since:$since",
@@ -774,8 +956,12 @@ pub fn classify(node: &Value, repository: &str, since: &str, operator: &str) -> 
         item.changes.insert(Change::Edited);
         item.edited = Some(at);
     }
+    let head = &node["commits"]["nodes"][0]["commit"];
+    if kind == Kind::PullRequest {
+        item.head = head["abbreviatedOid"].as_str().map(str::to_owned);
+    }
     if kind == Kind::PullRequest && item.state == "open" {
-        item.checks = node["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"]
+        item.checks = head["statusCheckRollup"]["state"]
             .as_str()
             .map(str::to_owned);
     }
@@ -834,6 +1020,9 @@ pub fn classify(node: &Value, repository: &str, since: &str, operator: &str) -> 
                     at: at("submittedAt")?,
                     state: at("state")?,
                     url: at("url")?,
+                    commit: event["commit"]["abbreviatedOid"]
+                        .as_str()
+                        .map(str::to_owned),
                 });
             }
             "ReviewDismissedEvent" => {
@@ -955,6 +1144,13 @@ impl Diff {
                     state.pending.remove(&item.reference.to_ascii_lowercase());
                 }
             }
+        }
+        if let Some(runs) = &self.runs
+            && consumed(&runs.repository.to_ascii_lowercase())
+        {
+            let mark = state.runs.get_or_insert_default();
+            mark.since = Some(self.now.clone());
+            mark.start = None;
         }
     }
 

@@ -11,6 +11,17 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- `agent-board watch --config FILE` reads the `changes` diff of the pass
+  configuration's repositories and dispatch workflow in a loop, read-only,
+  and prints one line for each pull request opened, verdict on its current
+  or an earlier head, new head, failed checks without a verdict, merge or
+  close, and finished dispatch run, each once; `--json` prints JSON lines,
+  and `--once` exits after the first read that prints. Its watermarks are its
+  own, in `watch.json`, and it paces reads to 300 requests an hour on
+  average. The `changes` diff gains each pull request's `head` and, under
+  `watch` only, each review's `commit` and a top-level `runs`
+  (agent-board#1472).
+
 - With `"effectiveness": true`, `supervise health` reports scheduler passes,
   dispatches by pool, merges, skips and holds by reason, and stopped pull
   requests. The measurement only warns (agent-board#1433).

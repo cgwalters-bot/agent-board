@@ -14,7 +14,10 @@ request, from a pass's [state store](docs/pass/state-store.md).
 On Unix, `agent-board watch` reads unread GitHub notifications until SIGTERM
 without marking them read. With a classic PAT in `GH_TOKEN` (`notifications` or
 `repo` scope), it prints one TSV line per wake: item, reason, and seconds since
-the update. It does not support `--json` or `--jq`.
+the update. It does not support `--json` or `--jq`. With `--config FILE`, it
+instead prints what [`changes`](docs/changes.md#watching-changes) reads: pull
+requests opened, reviewed, pushed, merged or closed, and dispatch runs that
+finished, each once.
 
 With a plan writer's token, this previews, as JSON, the run a brief would
 start; `--apply` posts the plan and starts it
