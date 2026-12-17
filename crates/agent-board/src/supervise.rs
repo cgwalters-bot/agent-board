@@ -401,6 +401,7 @@ pub fn run(args: &Supervise) -> Result<()> {
                     run_id,
                     now(),
                     hours,
+                    policy.as_ref().and_then(|p| p.agent.session_job.as_deref()),
                 )
             })?;
             let usage = policy.as_ref().filter(|_| decision.act).and_then(|p| {

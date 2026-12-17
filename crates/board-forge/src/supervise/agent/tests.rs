@@ -879,15 +879,30 @@ fn the_agent_runs_on_a_failing_check_or_the_daily_pass_and_not_in_the_cooldown()
 
 #[test]
 fn the_cooldown_counts_earlier_runs_whose_agent_ran() {
-    struct Runs(Vec<u64>, Vec<u64>);
-    impl Api for Runs {
+    struct Runs<'a>(&'a [u64], &'a [u64]);
+    impl Api for Runs<'_> {
         fn get(&self, path: &str) -> Result<Value> {
-            let ids = |ids: &[u64]| json!({"workflow_runs": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()});
-            if path.ends_with("/workflows/supervisor.yml/runs?per_page=100&created=%3E%3D2026-10-16T08%3A00%3A00.000Z") {
-                return Ok(ids(&self.0));
+            let ids = |ids: &[u64]| {
+                let runs: Vec<_> = ids
+                    .iter()
+                    .map(|id| {
+                        let status = match id {
+                            2 | 6 | 8 => Some("in_progress"),
+                            7 => None,
+                            _ => Some("completed"),
+                        };
+                        json!({"id": id, "status": status})
+                    })
+                    .collect();
+                json!({"workflow_runs": runs})
+            };
+            if ["08", "12"].iter().any(|hour| path.ends_with(&format!(
+                "/workflows/supervisor.yml/runs?per_page=100&created=%3E%3D2026-10-16T{hour}%3A00%3A00.000Z"
+            ))) {
+                return Ok(ids(self.0));
             }
             if path.ends_with("/workflows/supervisor.yml/runs?per_page=100&status=in_progress") {
-                return Ok(ids(&self.1));
+                return Ok(ids(self.1));
             }
             let jobs = match path
                 .split("/runs/")
@@ -899,6 +914,20 @@ fn the_cooldown_counts_earlier_runs_whose_agent_ran() {
                 }
                 Some("2") => json!([{"name": "agent / target", "conclusion": null}]),
                 Some("3") => json!([{"name": "agent / agent"}]),
+                Some("4" | "7") => json!([
+                    {"name": "agent / agent", "conclusion": "success"},
+                    {"name": "session-endpoint", "conclusion": "failure"}
+                ]),
+                Some("5") => json!([
+                    {"name": "agent / agent", "conclusion": "success"},
+                    {"name": "session-endpoint", "conclusion": "skipped"}
+                ]),
+                Some("6") => {
+                    json!([{"name": "session-endpoint", "status": "in_progress", "conclusion": null}])
+                }
+                Some("8") => {
+                    json!([{"name": "session-endpoint", "status": "queued", "conclusion": null}])
+                }
                 _ => bail!("unexpected {path}"),
             };
             Ok(json!({"jobs": jobs}))
@@ -914,16 +943,39 @@ fn the_cooldown_counts_earlier_runs_whose_agent_ran() {
         }
     }
     let now = millis(&json!("2026-10-16T12:00:00Z")).unwrap();
-    let recent = |runs: Runs, own: u64| {
-        recent_agent(&runs, "example/control", "supervisor.yml", own, now, 4.0).unwrap()
-    };
-    assert!(!recent(Runs(vec![1], vec![]), 9));
-    assert!(recent(Runs(vec![1, 2], vec![]), 9));
-    assert!(!recent(Runs(vec![3], vec![]), 3));
-    assert!(
-        recent(Runs(vec![1], vec![2]), 9),
-        "an agent older than the cooldown still running"
-    );
+    let session = Some("session-endpoint");
+    for (runs, own, hours, job, expected) in [
+        (Runs(&[1], &[]), 9, 4.0, None, false),   // skipped agent
+        (Runs(&[1, 2], &[]), 9, 4.0, None, true), // recent agent
+        (Runs(&[3], &[]), 3, 4.0, None, false),   // own run
+        (Runs(&[1], &[2]), 9, 4.0, None, true),   // older active agent
+        (Runs(&[4], &[]), 9, 4.0, None, true),    // unset
+        (Runs(&[4], &[]), 9, 4.0, Some("other"), true), // other job name
+        (Runs(&[4], &[]), 9, 4.0, session, false), // completed chat
+        (Runs(&[4, 5], &[]), 9, 4.0, session, true), // regular run after chat
+        (Runs(&[6], &[]), 9, 4.0, session, true), // unfinished chat
+        (Runs(&[], &[6]), 9, 0.0, session, true), // older active chat on daily pass
+        (Runs(&[4], &[4]), 9, 4.0, session, true), // listed as both completed and active
+        (Runs(&[7], &[]), 9, 4.0, session, true), // unknown run status
+        (Runs(&[], &[8]), 9, 0.0, session, false), // queued session job
+        (Runs(&[], &[8]), 9, 0.0, None, false),   // unset, same run
+    ] {
+        let actual = recent_agent(
+            &runs,
+            "example/control",
+            "supervisor.yml",
+            own,
+            now,
+            hours,
+            job,
+        )
+        .unwrap();
+        assert_eq!(
+            actual, expected,
+            "{:?} {:?} {own} {hours} {job:?}",
+            runs.0, runs.1
+        );
+    }
 }
 
 #[test]

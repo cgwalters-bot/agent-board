@@ -210,7 +210,8 @@ pub fn decide(
 }
 
 /// Whether any other run of the supervisor's workflow in `repo`, started in
-/// the last `hours` or still running, ran its agent.
+/// the last `hours` or still running, ran its agent. With `session_job` set,
+/// chats only count while unfinished.
 pub fn recent_agent(
     api: &dyn Api,
     repo: &str,
@@ -218,22 +219,45 @@ pub fn recent_agent(
     run_id: u64,
     now: i64,
     hours: f64,
+    session_job: Option<&str>,
 ) -> Result<bool> {
     let since = encode(&format!(">={}", iso(now - (hours * HOUR_MS as f64) as i64)));
     let base = format!("/repos/{repo}/actions/workflows/{workflow}/runs?per_page=100");
-    let mut runs = BTreeSet::new();
-    for query in [format!("&created={since}"), "&status=in_progress".into()] {
+    let mut runs = BTreeMap::new();
+    for (query, active) in [
+        (format!("&created={since}"), false),
+        ("&status=in_progress".into(), true),
+    ] {
         let page = api.get(&format!("{base}{query}"))?;
         for run in page["workflow_runs"].as_array().context("workflow runs")? {
-            runs.insert(run["id"].as_u64().context("run id")?);
+            // The in-progress listing takes precedence for an ID on both pages.
+            runs.insert(
+                run["id"].as_u64().context("run id")?,
+                !active && run["status"] == "completed",
+            );
         }
     }
     runs.remove(&run_id);
-    for id in runs {
-        let jobs = api.get(&format!(
+    for (id, completed) in runs {
+        let page = api.get(&format!(
             "/repos/{repo}/actions/runs/{id}/jobs?per_page=100"
         ))?;
-        let ran = jobs["jobs"].as_array().context("jobs")?.iter().any(|j| {
+        let jobs = page["jobs"].as_array().context("jobs")?;
+        // A queued session job may yet be skipped, so only a started one
+        // marks a chat; until then the run counts as before.
+        if let Some(name) = session_job
+            && jobs.iter().any(|j| {
+                j["name"] == name
+                    && j["conclusion"] != "skipped"
+                    && (j["conclusion"].is_string() || (!completed && j["status"] == "in_progress"))
+            })
+        {
+            if completed {
+                continue;
+            }
+            return Ok(true);
+        }
+        let ran = jobs.iter().any(|j| {
             let name = j["name"].as_str().unwrap_or_default();
             name.starts_with(&format!("{AGENT_JOB} / "))
                 || (name == AGENT_JOB && j["conclusion"] != "skipped")
