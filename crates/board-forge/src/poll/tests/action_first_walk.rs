@@ -987,6 +987,7 @@ fn a_step_outside_the_envelope_is_refused_before_anything_is_read() {
     let mut pass = Pass {
         authored: Default::default(),
         empty_fix_message: None,
+        stale_fix: None,
         rest: &fake,
         graphql: &fake,
         config: &cfg,

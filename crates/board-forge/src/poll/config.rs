@@ -139,6 +139,7 @@ pub const POLL_OPTIONS: &[&str] = &[
     "waitPriorFix",
     "expireQueuedFixes",
     "expireQueuedReviews",
+    "staleRunHours",
     "stopRepeatedEmpty",
     "landableFirst",
     "stopLapses",
@@ -342,6 +343,11 @@ pub struct PollPolicy {
     /// Report the review run a head waits on still queued without jobs past
     /// the run timeout.
     pub expire_queued_reviews: bool,
+
+    /// `staleRunHours`: count a run still queued without jobs this long
+    /// after it was created as ended ([`stale_run_seconds`]). None is
+    /// [`STALE_RUN_HOURS`].
+    pub stale_run_hours: Option<u64>,
     /// `stopRepeatedEmpty` (agent-board#1169): a second fix round the poll
     /// started on the same head that also pushed nothing ends the rounds
     /// there, as a spent budget does, instead of starting another, so
@@ -806,6 +812,25 @@ impl Continuation {
 /// The most `operatorPaths` entries: a few bounds and pass files.
 pub const OPERATOR_PATHS_LIMIT: usize = 50;
 
+/// `staleRunHours` when the key is left out.
+pub const STALE_RUN_HOURS: u64 = 48;
+
+/// The least `staleRunHours` may ask for: a re-run keeps its run's
+/// `created_at` and may start up to [`RERUN_WINDOW_SECONDS`] after it, so
+/// allow for that window and the run timeout.
+const STALE_RUN_HOURS_MIN: u64 = ((RERUN_WINDOW_SECONDS + FIX_RUN_TIMEOUT_SECONDS) / 3600) as u64;
+
+/// The most `staleRunHours` may ask for: a week.
+const STALE_RUN_HOURS_LIMIT: u64 = 7 * 24;
+
+/// How long after its creation a run still queued with no job listed at
+/// all is stale under `staleRunHours` `hours`: it has ended, without a
+/// cancel attempt, as GitHub may never start it nor let it be cancelled.
+/// A run that lists any job, queued or started, is never stale.
+pub(crate) fn stale_run_seconds(hours: Option<u64>) -> i64 {
+    (hours.unwrap_or(STALE_RUN_HOURS) * 3600) as i64
+}
+
 /// The keys of the pass's `pr` that agent-board.json takes at its top level
 /// too, read by the same code into the same [`PollPolicy`] fields, so that
 /// one `pr` block gives one policy either way. Each is a [`POLL_OPTIONS`]
@@ -895,6 +920,8 @@ pub struct PrOptions {
     #[serde(default)]
     pub expire_queued_reviews: bool,
     #[serde(default)]
+    pub stale_run_hours: Option<u64>,
+    #[serde(default)]
     pub stop_repeated_empty: bool,
     #[serde(default)]
     pub landable_first: bool,
@@ -952,6 +979,9 @@ impl std::fmt::Debug for PrOptions {
         }
         if self.expire_queued_reviews {
             options.field("expire_queued_reviews", &true);
+        }
+        if let Some(hours) = self.stale_run_hours {
+            options.field("stale_run_hours", &hours);
         }
         if self.recover_auto_merge_queue {
             options.field("recover_auto_merge_queue", &true);
@@ -1140,6 +1170,11 @@ impl PrOptions {
             "{at}fixRounds is not 1 to {FIX_ROUNDS_LIMIT}"
         );
         ensure!(
+            self.stale_run_hours
+                .is_none_or(|h| (STALE_RUN_HOURS_MIN..=STALE_RUN_HOURS_LIMIT).contains(&h)),
+            "{at}staleRunHours is not {STALE_RUN_HOURS_MIN} to {STALE_RUN_HOURS_LIMIT}"
+        );
+        ensure!(
             self.stalled_head_reports <= STALLED_HEAD_REPORT_LIMIT,
             "{at}stalledHeadReports is not 0 to {STALLED_HEAD_REPORT_LIMIT}"
         );
@@ -1191,6 +1226,7 @@ impl PrOptions {
             wait_prior_fix,
             expire_queued_fixes,
             expire_queued_reviews,
+            stale_run_hours,
             stop_repeated_empty,
             landable_first,
             stop_lapses,
@@ -1238,6 +1274,7 @@ impl PrOptions {
         policy.wait_prior_fix = wait_prior_fix;
         policy.expire_queued_fixes = expire_queued_fixes;
         policy.expire_queued_reviews = expire_queued_reviews;
+        policy.stale_run_hours = stale_run_hours;
         policy.stop_repeated_empty = stop_repeated_empty;
         policy.landable_first = landable_first;
         policy.stop_lapses = stop_lapses;
@@ -1415,6 +1452,7 @@ impl PollPolicy {
             wait_prior_fix: false,
             expire_queued_fixes: false,
             expire_queued_reviews: false,
+            stale_run_hours: None,
             stop_repeated_empty: false,
             landable_first: false,
             stop_lapses: 0,

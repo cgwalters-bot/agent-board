@@ -4858,6 +4858,7 @@ pub(super) mod tests {
             let mut pass = Pass {
                 authored: Default::default(),
                 empty_fix_message: None,
+                stale_fix: None,
                 rest: &fake,
                 graphql: &fake,
                 config: &config,

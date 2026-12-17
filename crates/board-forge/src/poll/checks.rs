@@ -66,6 +66,28 @@ pub(super) fn older_than(now: OffsetDateTime, then: Option<&str>, seconds: i64) 
     timestamp(then).is_some_and(|then| (now - then).whole_seconds() > seconds)
 }
 
+/// Whether `run` is still queued without a conclusion, created and (where
+/// GitHub gives it) started more than `seconds` before `now`, so that a
+/// fresh attempt of an old run is not old.
+pub(crate) fn queued_past(now: OffsetDateTime, run: &Value, seconds: i64) -> bool {
+    run["status"] == "queued"
+        && run.get("conclusion") == Some(&Value::Null)
+        && older_than(now, run["created_at"].as_str(), seconds)
+        && (run["run_started_at"].is_null()
+            || older_than(now, run["run_started_at"].as_str(), seconds))
+}
+
+/// The one jobs page of run `id` of `repo` that [`no_jobs`] reads.
+pub(crate) fn jobs_probe_url(repo: &str, id: u64) -> String {
+    format!("{API_ROOT}repos/{repo}/actions/runs/{id}/jobs?filter=all&per_page=1")
+}
+
+/// Whether `body`, the last [`jobs_probe_url`] page, confirms that GitHub
+/// lists no job, queued or started, for the run.
+pub(crate) fn no_jobs(body: &Value) -> bool {
+    body["total_count"].as_u64() == Some(0) && body["jobs"].as_array().is_some_and(Vec::is_empty)
+}
+
 /// Whether `run` may still be re-run, by when it was created
 /// ([`RERUN_WINDOW_SECONDS`]); not where that time cannot be read.
 pub(super) fn rerun_window(now: OffsetDateTime, run: &Value) -> bool {

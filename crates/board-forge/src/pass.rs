@@ -5658,6 +5658,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         scan_order: None,
         lean: RefCell::new(lean::Lean::new(state.carried_holds.clone(), now)),
         ended: RefCell::new(BTreeMap::new()),
+        stale: RefCell::default(),
         kept: RefCell::default(),
         read_pulls: RefCell::default(),
         ignored: RefCell::default(),
@@ -6108,6 +6109,32 @@ fn jobs_ended(client: &impl Rest, repo: &str, run: &Value, now: OffsetDateTime) 
     }
 }
 
+/// Whether `run` on `repo` is stale at `now` under `staleRunHours` `hours`
+/// ([`poll::stale_run_seconds`]): still queued past them with no job
+/// listed. Only such an old queued run costs a request; jobs that cannot
+/// be read leave the run in flight.
+fn stale_run(
+    client: &impl Rest,
+    hours: Option<u64>,
+    repo: &str,
+    run: &Value,
+    now: OffsetDateTime,
+) -> bool {
+    let Some(id) = run["id"]
+        .as_u64()
+        .filter(|_| poll::queued_past(now, run, poll::stale_run_seconds(hours)))
+    else {
+        return false;
+    };
+    client
+        .get(&poll::jobs_probe_url(repo, id), None)
+        .is_ok_and(|r| {
+            r.status == 200
+                && r.link.as_deref().and_then(next_link).is_none()
+                && poll::no_jobs(&r.body)
+        })
+}
+
 /// A running attempt is timed from its start, queued work from creation.
 /// Missing, malformed or future clocks never authorize cancellation.
 pub(crate) fn overdue(run: &Value, now: OffsetDateTime) -> bool {
@@ -6411,6 +6438,9 @@ struct Scheduler<'a, C> {
     lean: RefCell<lean::Lean>,
     /// Whether each `in_progress` run looked at has ended, by id ([`Self::ended`]).
     ended: RefCell<BTreeMap<u64, bool>>,
+    /// The runs among them ended as [`stale_run`]s, with their repository,
+    /// read again before each start ([`Self::revalidate_stale`]).
+    stale: RefCell<BTreeMap<u64, (String, Value)>>,
     /// The reads of stage 4's look ahead at overlaps ([`Self::kept`]).
     kept: RefCell<KeptReads>,
     /// Closing references actually read in this pass, for revisit and Status.
@@ -8463,20 +8493,43 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         Ok((ids, busy, pools))
     }
 
-    /// [`jobs_ended`], each run's jobs read once a pass.
+    /// [`jobs_ended`] or [`stale_run`], each run's jobs read once a pass.
     fn ended(&self, repo: &str, run: &Value) -> bool {
         let Some(id) = run["id"]
             .as_u64()
-            .filter(|_| run["status"] == "in_progress")
+            .filter(|_| matches!(run["status"].as_str(), Some("in_progress" | "queued")))
         else {
             return false;
         };
         if let Some(&ended) = self.ended.borrow().get(&id) {
             return ended;
         }
-        let ended = jobs_ended(&self.client, repo, run, self.now);
+        let hours = self.config.pr.poll.stale_run_hours;
+        let stale = stale_run(&self.client, hours, repo, run, self.now);
+        if stale {
+            self.stale
+                .borrow_mut()
+                .insert(id, (repo.to_owned(), run.clone()));
+        }
+        let ended = stale || jobs_ended(&self.client, repo, run, self.now);
         self.ended.borrow_mut().insert(id, ended);
         ended
+    }
+
+    /// Before a start's fresh reads ([`Self::recheck`]): a stale run may
+    /// have started since its jobs were read, so they are read again, and
+    /// one GitHub no longer confirms jobless is active again, holding its
+    /// issue and a WIP slot.
+    fn revalidate_stale(&self) {
+        let hours = self.config.pr.poll.stale_run_hours;
+        let stale = std::mem::take(&mut *self.stale.borrow_mut());
+        for (id, (repo, run)) in stale {
+            if stale_run(&self.client, hours, &repo, &run, self.now) {
+                self.stale.borrow_mut().insert(id, (repo, run));
+            } else {
+                self.ended.borrow_mut().insert(id, false);
+            }
+        }
     }
 
     /// The runs that hold a lease, where [`Config::leases`] is set: read
@@ -9319,6 +9372,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         // From here on its reads are the start's, and may spend the reserve.
         self.dispatcher.check_request_admission()?;
         self.client.bounds.starting.set(true);
+        self.revalidate_stale();
         let (listed, mut busy) = self.runs(target)?;
         let mut current = slots.clone();
         if self.config.leases {

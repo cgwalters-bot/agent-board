@@ -5908,6 +5908,21 @@ fn in_flight(replay: &mut Replay, runs: Vec<Value>) {
     body["workflow_runs"] = runs.into();
 }
 
+/// Triage run 7 of tracker#446 queued since days before the recording,
+/// with `jobs` on its jobs page.
+fn old_queued_run(replay: &mut Replay, jobs: Value) {
+    in_flight(
+        replay,
+        vec![
+            json!({"id": 7, "status": "queued", "conclusion": null, "created_at": "2026-10-20T19:12:00Z", "display_title": "triage cgwalters-forge/tracker#446 (claude)", "html_url": "https://github.com/cgwalters-forge/tracker/actions/runs/7"}),
+        ],
+    );
+    let url = poll::jobs_probe_url("cgwalters-forge/tracker", 7);
+    let total = jobs.as_array().map_or(0, Vec::len);
+    replay.requests.push(json!({"request": {"get": url},
+        "answer": {"status": 200, "body": {"total_count": total, "jobs": jobs}}}));
+}
+
 fn runs(n: u64) -> Vec<Value> {
     (1..=n)
         .map(|i| json!({"id": i, "display_title": format!("implement o/r#{i}"), "html_url": format!("https://github.com/o/r/actions/runs/{i}")}))
@@ -6296,6 +6311,27 @@ fn replay_scenarios() {
             vec![
                 "hold cgwalters-forge/tracker#446: a run is in flight, https://github.com/cgwalters-forge/tracker/actions/runs/7",
                 "start triage cgwalters-forge/tracker#459 pool=claude",
+                "wip: no slot left; 270 more candidate(s) wait",
+            ],
+            5,
+            0,
+        ),
+        (
+            "a stale queued run with no job releases its issue and its slot",
+            Box::new(|r, _| old_queued_run(r, json!([]))),
+            vec![
+                "start triage cgwalters-forge/tracker#446 pool=claude",
+                "start triage cgwalters-forge/tracker#459 pool=claude",
+                "wip: no slot left; 270 more candidate(s) wait",
+            ],
+            6,
+            0,
+        ),
+        (
+            "as old a queued run with a queued job still holds its issue",
+            Box::new(|r, _| old_queued_run(r, json!([{"status": "queued", "started_at": null}]))),
+            vec![
+                "hold cgwalters-forge/tracker#446: a run is in flight, https://github.com/cgwalters-forge/tracker/actions/runs/7",
                 "wip: no slot left; 270 more candidate(s) wait",
             ],
             5,
@@ -25104,6 +25140,14 @@ fn config_table() {
         (
             json!({"pr": {"fixRounds": 6}}),
             "pr fixRounds is not 1 to 5",
+        ),
+        (
+            json!({"pr": {"staleRunHours": 30}}),
+            "pr staleRunHours is not 31 to 168",
+        ),
+        (
+            json!({"pr": {"staleRunHours": 169}}),
+            "pr staleRunHours is not 31 to 168",
         ),
         (
             json!({"pr": {"fixRounds": "3"}}),
