@@ -570,9 +570,13 @@ delimiter) and keeps its diagnostics on stderr. All but `due` also take
   release bump alone does not add it. A chat task that does not fit leaves the
   whole health report out, with one line pointing to the health artifact
   saved with the supervisor run, without naming it, since the caller names
-  it; without `--chat` the report is always whole
-  and a task that does not fit is refused. Compose does not open a session or
-  schedule a sweep.
+   it. Pass `--health-report-at TIMESTAMP` (RFC 3339) for a reused report to
+   show its age in whole minutes. The age note counts toward the same budget
+   as the report. If the report is left out, the artifact pointer gives its
+   age instead and warns that the reported states may have changed. Omit the
+   option to keep the usual output. Without `--chat` the report is always
+   whole and a task that does not fit is refused. Compose does not open a
+   session or schedule a sweep.
 - `supervise preview --result-url URL` prints the agent's comment on the
   requests issue between `::stop-commands::` markers, applying nothing;
   `--requests FILE` prints the comment in the agent's safe outputs instead.

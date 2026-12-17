@@ -183,13 +183,15 @@ const REPORT_OMITTED: &str = "Health report omitted to fit. See the health artif
 /// policy and report) and the operator's public request. The commit line
 /// is added only where it fits, so it never refuses a task. Without chat the
 /// report is always whole; a chat task that does not fit leaves the report
-/// out instead, as the agent can read it for itself.
+/// out instead, as the agent can read it for itself. When provided, the age
+/// goes with the report or in the pointer to the saved copy.
 pub fn supervisor_task(
     profile: &Profile,
     loaded: &LoadedProfile,
     task: &str,
     request: &str,
     chat: bool,
+    report_age: Option<time::Duration>,
 ) -> Result<String> {
     let opening = if chat { CHAT } else { "" };
     let commit = format!(
@@ -203,16 +205,31 @@ pub fn supervisor_task(
         )
     };
     // The report is the task's last block.
-    let omitted = task
-        .rfind(REPORT_HEADING)
-        .filter(|_| chat)
-        .map(|i| format!("{}{REPORT_OMITTED}", &task[..i]));
-    [Some(task), omitted.as_deref()]
-        .into_iter()
-        .flatten()
-        .flat_map(|task| [compose(&commit, task), compose("", task)])
-        .find(|text| text.len() <= MAX_TASK_BYTES)
-        .with_context(|| format!("supervisor task exceeds {MAX_TASK_BYTES} bytes"))
+    let report = task.rfind(REPORT_HEADING);
+    let minutes = report.and(report_age).map(|age| age.whole_minutes().max(0));
+    let with_age = minutes.map(|minutes| {
+        format!(
+            "{}\n\nHealth report age: {minutes} min. States may have changed; check live before acting.",
+            task.trim_end_matches('\n')
+        )
+    });
+    let omitted = report.filter(|_| chat).map(|i| match minutes {
+        // Replace rather than extend the old pointer so the rest of the task still fits.
+        Some(minutes) => format!(
+            "{}Report omitted. See saved health artifact ({minutes} min old; states may have changed).\n",
+            &task[..i]
+        ),
+        None => format!("{}{REPORT_OMITTED}", &task[..i]),
+    });
+    [
+        Some(with_age.as_deref().unwrap_or(task)),
+        omitted.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|task| [compose(&commit, task), compose("", task)])
+    .find(|text| text.len() <= MAX_TASK_BYTES)
+    .with_context(|| format!("supervisor task exceeds {MAX_TASK_BYTES} bytes"))
 }
 
 /// What a session's `$GITHUB_OUTPUT` carries, in order.
@@ -467,7 +484,7 @@ mod tests {
             commit: COMMIT.into(),
             text,
         };
-        let task = supervisor_task(&profile(), &loaded, "PLAYBOOK", &request, false).unwrap();
+        let task = supervisor_task(&profile(), &loaded, "PLAYBOOK", &request, false, None).unwrap();
         assert_eq!(task, fixture("supervisor-task.md"));
         // Another commit or repository is not read.
         let moved = Profile {
@@ -494,7 +511,8 @@ mod tests {
             text: "PROFILE AND SKILL: Always hand back `replace_state`.".into(),
         };
         for (chat, request) in [(false, ""), (true, ""), (true, "Look at #9.")] {
-            let text = supervisor_task(&profile(), &loaded, "PLAYBOOK", request, chat).unwrap();
+            let text =
+                supervisor_task(&profile(), &loaded, "PLAYBOOK", request, chat, None).unwrap();
             let (opening, _) = text.split_once(&loaded.text).unwrap();
             for guidance in [
                 "if no request ever comes, hand back only `noop`",
@@ -521,7 +539,7 @@ mod tests {
         let pools = json!({"large": {"agent": "a", "model": "m", "budget": "1"}, "small": {}});
         let policy = agent::Policy::new(&settings, &pools).unwrap().unwrap();
         let compose = |task: &str, request: &str, chat| {
-            supervisor_task(&profile(), &loaded, task, request, chat)
+            supervisor_task(&profile(), &loaded, task, request, chat, None)
         };
         for checks in [1, CHECKS.len()] {
             let checks: Vec<Value> = CHECKS[..checks]
@@ -576,6 +594,57 @@ mod tests {
                 assert!(compose(&task, &"x".repeat(MAX_TASK_BYTES), chat).is_err());
             }
         }
+    }
+
+    #[test]
+    fn report_age_shares_the_report_budget() {
+        use crate::supervise::agent;
+
+        let profile = profile();
+        let loaded = profile.read(&home()).unwrap();
+        let settings = crate::supervise::tests::settings();
+        let pools = json!({"large": {"agent": "a", "model": "m", "budget": "1"}, "small": {}});
+        let policy = agent::Policy::new(&settings, &pools).unwrap().unwrap();
+        let report = agent::compose(
+            &[json!({"id": "release", "status": "fail", "evidence": ["https://github.com/example/control/actions/runs/1"]})],
+            &policy,
+            "r",
+            None,
+        )
+        .unwrap();
+        let age = time::Duration::minutes(137);
+        let compose = |request: &str, age| {
+            supervisor_task(&profile, &loaded, &report, request, true, age).unwrap()
+        };
+        let plain = compose("", None);
+        let dated = compose("", Some(age));
+        assert!(dated.len() > plain.len());
+        // Count the task without the optional commit line, which is dropped first.
+        let no_commit = |text: &str| {
+            CHAT.len() + text.split_once(&loaded.text).unwrap().1.len() + loaded.text.len()
+        };
+        let padding = MAX_TASK_BYTES - no_commit(&dated);
+        let at_limit = compose(&"x".repeat(padding), Some(age));
+        assert_eq!(at_limit.len(), MAX_TASK_BYTES);
+        assert!(at_limit.contains(REPORT_HEADING));
+
+        let over = "x".repeat(padding + 1);
+        assert!(compose(&over, None).contains(REPORT_HEADING));
+        let dropped = compose(&over, Some(age));
+        assert!(dropped.len() <= MAX_TASK_BYTES);
+        assert!(!dropped.contains(REPORT_HEADING));
+        assert!(dropped.contains(&age.whole_minutes().to_string()));
+
+        // Even the largest age fits when the old pointer uses the last byte.
+        let request = "x".repeat(
+            MAX_TASK_BYTES - no_commit(&plain)
+                + report[report.rfind(REPORT_HEADING).unwrap()..].len()
+                - REPORT_OMITTED.len(),
+        );
+        assert_eq!(compose(&request, None).len(), MAX_TASK_BYTES);
+        let dated_fallback = compose(&request, Some(time::Duration::MAX));
+        assert!(dated_fallback.len() <= MAX_TASK_BYTES);
+        assert!(!dated_fallback.contains(REPORT_HEADING));
     }
 
     #[test]
