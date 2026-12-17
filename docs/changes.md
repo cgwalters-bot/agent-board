@@ -141,12 +141,14 @@ separated, or with `--json` a JSON object a line. What changed is one of
 `verdict STATE by LOGIN on HEAD` (a review of the current head),
 `old_verdict STATE by LOGIN on COMMIT, head HEAD` (a review of an earlier
 head), `verdict STATE by LOGIN, commit unknown` (where GitHub gave the
-review's commit or the head as unknown), `head HEAD`,
+review's commit or the head as unknown), `comment STATE by LOGIN` (a review
+without a verdict), `head HEAD`,
 `checks_failed HEAD`, `merged`, `closed`, and `run_ended CONCLUSION: TITLE`.
 `checks_failed` is printed once for an open pull request's head when its
 checks, which the diff follows until they settle, settle as failed and the
 same read lists no verdict on that head: that is how a reader learns of a
-review job that died without a verdict. `--once` exits after the first read
+review job that died without a verdict. Watch treats approvals and requests
+for changes as verdicts; it does not read review bodies. `--once` exits after the first read
 that prints a line, so a session can wait on it.
 
 `watch` reports the state at each read, not every step between two reads. A
@@ -175,6 +177,15 @@ the requests GitHub charged instead (all but the 304s). A rate limit ends the re
 never reads, such as a pull request with more than a page of timeline events
 in the window, is reported again on each read. A rejected token or closed
 output ends it.
+
+### JSON lines
+
+Each JSON line has `schema: "agent-board/watch-event/v1"`, `item`, `change`,
+`detail`, and `url`. `change` is one of `opened`, `verdict`, `old_verdict`,
+`comment`, `head`, `checks_failed`, `merged`, `closed`, or `run_ended`.
+`detail` is human-readable. When applicable, `by` gives the author or
+reviewer, `state` the review or check state or run conclusion, `commit` the
+abbreviated commit, and `head` the observed head alongside a review.
 
 ## Limits
 
