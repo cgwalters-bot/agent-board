@@ -509,6 +509,7 @@ mod tests {
             followed: BTreeSet::new(),
             caps: None,
             intaking: false,
+            selected: false,
             intake_refused: Vec::new(),
             operator_direction: direction::Direction::default(),
             intake_skip: BTreeSet::new(),

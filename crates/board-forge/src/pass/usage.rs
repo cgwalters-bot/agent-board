@@ -551,20 +551,17 @@ pub(super) fn render(snapshot: &Value) -> Result<String> {
 }
 
 impl<C: Rest + Transport + Broker> Scheduler<'_, C> {
-    /// Stage 1: read the broker and pace this pass's runs by it; an
-    /// applying pass publishes it, one write, and a preview paces by it
-    /// unpublished. A failed read is one line,
+    /// Read the broker for admission, without spending a write on publication.
+    /// A failed read is one line,
     /// and pacing falls back to the published snapshot, which holds once
     /// it is stale; with a grant, to the grant alone. Falling back to a
     /// fresh snapshot is a warning, and to none or one not fresh a failure.
-    pub(super) fn refresh(&mut self) {
+    pub(super) fn read_pacing(&mut self) -> Option<Value> {
         let config = self.config;
-        let Some(usage) = &config.usage else {
-            return;
-        };
+        let usage = config.usage.as_ref()?;
         let Some(url) = &usage.url else {
             self.line("usage: no usage.url; pacing reads the published snapshot".into());
-            return;
+            return None;
         };
         let grant = config.grant().map(|budget| (budget, self.grant(budget)));
         let mut read = self.client.usage(url).and_then(|broker| {
@@ -578,11 +575,16 @@ impl<C: Rest + Transport + Broker> Scheduler<'_, C> {
         // With a grant, pacing never falls back to the published snapshot,
         // which may be paced otherwise: the grant decides, or holds.
         if let (Err(error), Some((budget, grant))) = (&read, &grant) {
-            self.report.error_line(
-                "usage reading the broker",
-                error,
-                format!("usage error: reading the broker: {error:#}; pacing reads the grant"),
-            );
+            let why = format!("reading the broker: {error:#}; pacing reads the grant");
+            if config.thread.is_some() && grant.is_some() {
+                self.line(format!("usage warning: {why}"));
+            } else {
+                self.report.error_line(
+                    "usage reading the broker",
+                    error,
+                    format!("usage error: {why}"),
+                );
+            }
             read = bare(&config.pools, self.now).and_then(|mut snapshot| {
                 grants(&mut snapshot, grant.as_ref(), budget, self.now)?;
                 Ok((BTreeMap::new(), snapshot))
@@ -601,9 +603,13 @@ impl<C: Rest + Transport + Broker> Scheduler<'_, C> {
                 self.report.error_line(
                     "usage reading the broker",
                     &error,
-                    format!("usage error: reading the broker: {error:#}; pacing reads the published snapshot"),
+                    format!(
+                        "usage error: reading the broker: {error:#}; cannot construct grant pacing"
+                    ),
                 );
-                return;
+                // Never read an older, possibly allowing snapshot instead.
+                self.snapshot = Some(None);
+                return None;
             }
             Err(error) => {
                 // Read the published snapshot now: pacing by a fresh one is
@@ -627,10 +633,21 @@ impl<C: Rest + Transport + Broker> Scheduler<'_, C> {
                         }
                     }
                 }
-                return;
+                return None;
             }
         };
         self.line(format!("usage: {}", pools(&snapshot).join("; ")));
+        Some(snapshot)
+    }
+
+    /// Stage 1: pace by the broker reading and publish it on apply.
+    pub(super) fn refresh(&mut self) {
+        let Some(usage) = &self.config.usage else {
+            return;
+        };
+        let Some(snapshot) = self.read_pacing() else {
+            return;
+        };
         self.snapshot = Some(Some(snapshot.clone()));
         let said = format!("usage: publish to {}#{}", usage.repository, usage.issue);
         if let Some(held) = self.caps.check(Kind::Write) {

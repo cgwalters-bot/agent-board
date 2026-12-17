@@ -40,13 +40,13 @@ and the [prompt and policy migration audit](#prompt-and-policy-migration-audit) 
 
 ## Pull requests
 
-[Repository PR backpressure](pass/pr-backpressure.md), [one pull request on demand](pass/one-pr.md),
+[Repository PR backpressure](pass/pr-backpressure.md), [one pull request or thread on demand](pass/one-pr.md),
 [first-party bot drafts](pass/bot-drafts.md), [quiet waits](pass/quiet-waits.md),
 [action-first pull requests](pass/action-first.md) and [reviews](pass/reviews.md).
 
 ## Issues, epics and intake
 
-[Epics](pass/epics.md), [operator direction](pass/operator-direction.md),
+[Epics](pass/epics.md), [operator direction](pass/operator-direction.md) (one thread: [`--thread`](pass/one-pr.md#one-threads-operator-intake)),
 [followed issue intake](pass/followed-intake.md), [living issue status](pass/issue-status.md),
 [midstream issue migration](pass/midstream-migration.md), [board status](pass/board-status.md),
 [maintain](pass/maintain.md), [daily sessions](pass/daily-sessions.md) and

@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// The claim was posted, but the request budget did not let us confirm it.
+#[derive(Debug)]
+pub(super) struct ClaimReadBudget(pub(super) u64);
+
+impl std::fmt::Display for ClaimReadBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "could not read back claim {} within the request budget",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ClaimReadBudget {}
+
 pub(super) struct Pass<'a, R, G> {
     /// The bot's own pull requests outside the space [`Config::writes_in`]
     /// allows, `(owner/repo lower case, number)`, on which this pass decided
@@ -69,6 +85,9 @@ pub(super) struct Pass<'a, R, G> {
     pub(super) caps: Option<&'a caps::Caps>,
     /// Notification intake counts its individual attempted writes, not PR steps.
     pub(super) intaking: bool,
+    /// `pass --thread`: its preview admits and paces a triage or research
+    /// start as its apply would, whatever `poolHeadroom` says.
+    pub(super) selected: bool,
     /// [`State::intake_refused`], as this pass goes on.
     pub(super) intake_refused: Vec<String>,
     pub(super) operator_direction: direction::Direction,
@@ -340,6 +359,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             followed: BTreeSet::new(),
             caps: None,
             intaking: false,
+            selected: false,
             intake_refused: Vec::new(),
             operator_direction: direction::Direction::default(),
             intake_skip: BTreeSet::new(),
@@ -1059,7 +1079,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // Posted, the claim must reach its run or its note: the rest of the
         // round's reads are not refused by the stage's share.
         self.rest.under_way(true);
-        let again = self.paged_reserved(&format!("{comments}?per_page=100"), true, reserve)?;
+        let again = self
+            .paged_reserved(&format!("{comments}?per_page=100"), true, reserve)
+            .map_err(|error| match error.is::<super::reads::PageReserve>() {
+                true => error.context(ClaimReadBudget(mine)),
+                false => error,
+            })?;
         // A marker newer than the one read was not claimed from it: a stop is
         // posted without a claim, and a reset of it may be under way.
         let newest = find_marker(&again, &self.config.bot).id;

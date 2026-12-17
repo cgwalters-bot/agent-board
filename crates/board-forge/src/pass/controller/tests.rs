@@ -221,6 +221,93 @@ fn a_pass_writes_only_once_it_holds_the_lease() {
     }
 }
 
+/// `--thread --apply` holds the lease as any applying pass does: an operator
+/// mention starts a run while the lease is free. One that does not take it,
+/// held by another pass or for want of budget, writes nothing, so two
+/// intakes cannot both claim it, and fails saying why, as nothing retries it.
+#[test]
+fn a_thread_run_writes_only_once_it_holds_the_lease() {
+    const THREAD_REPO: &str = "cgwalters-forge/agentic-job";
+    const NUMBER: u64 = 1540;
+    // Name, whether another holds the lease, the requests remaining, and
+    // the failure's reason.
+    let cases = [
+        ("free", false, None, None),
+        ("held", true, None, Some("held by rival1")),
+        (
+            "no budget",
+            false,
+            Some(2 * RESERVED_REQUESTS as u64 - 2),
+            Some("no request budget is left to take it"),
+        ),
+    ];
+    for (name, held, remaining, refused) in cases {
+        let mut forge = forge();
+        if held {
+            git(&forge).put_ref(REF, &lease_of(RIVAL, 300));
+        }
+        if let Some(remaining) = remaining {
+            forge
+                .replay
+                .requests
+                .push(json!({"request": {"get": format!("{API_ROOT}rate_limit")},
+                "answer": {"status": 200, "link": null, "body": {"resources": {
+                    "core": {"limit": 5000, "remaining": remaining, "reset": 1700000000},
+                    "graphql": {"limit": 5000, "remaining": remaining, "reset": 1700000000}}}}}));
+        }
+        let before = git(&forge).message_of(REF);
+        let at = forge.replay.now.format(&Rfc3339).unwrap();
+        for (path, body) in [
+            ("user".into(), json!({"login":"cgwalters-bot"})),
+            (
+                format!("repos/{THREAD_REPO}/issues/{NUMBER}"),
+                json!({"number":NUMBER,"state":"open",
+                "repository_url":format!("{API_ROOT}repos/{THREAD_REPO}"),
+                "html_url":format!("https://github.com/{THREAD_REPO}/issues/{NUMBER}"),
+                "user":{"login":"someone"},"comments":1,"updated_at":at}),
+            ),
+            (
+                format!("repos/{THREAD_REPO}/issues/{NUMBER}/comments?per_page=100"),
+                json!([{"id":87601,"user":{"login":"cgwalters"},"created_at":at,"updated_at":at,
+                    "body":"@cgwalters-bot Please plan the fix."}]),
+            ),
+        ] {
+            forge
+                .replay
+                .requests
+                .push(json!({"request":{"get":format!("{API_ROOT}{path}")},
+                "answer":{"status":200,"link":null,"body":body}}));
+        }
+        let mut settings = json!({"notifications":true,"follow":[THREAD_REPO],
+            "triagePools":["claude"],"pr":{"fixPools":["claude"]},
+            "controllerLease": {"repository": REPO, "ref": REF}});
+        if remaining.is_some() {
+            settings["requestShare"] = json!(50);
+        }
+        let mut config = config(settings);
+        config.thread = Some(format!("{THREAD_REPO}#{NUMBER}").parse().unwrap());
+        let ran = block(run(
+            &forge,
+            &forge,
+            &config,
+            State::default(),
+            (Mode::Local, Limits::default()),
+            forge.replay.now,
+        ));
+        if let Some(refused) = refused {
+            let error = format!("{:#}", ran.err().unwrap());
+            assert!(error.contains(THREAD_UNLEASED), "{name}: {error}");
+            assert!(error.contains(refused), "{name}: {error}");
+            assert!(forge.writes.borrow().is_empty(), "{name}");
+            assert_eq!(git(&forge).message_of(REF), before, "{name}");
+            continue;
+        }
+        let report = ran.unwrap();
+        assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+        assert_eq!(forge.dispatches().len(), 1, "{name}: {:#?}", report.lines);
+    }
+}
+
 /// Lost in the middle of the pass, taken over, released by another writer
 /// or unreadable, the lease stops every later write, and the pass fails
 /// saying how many were admitted under it.

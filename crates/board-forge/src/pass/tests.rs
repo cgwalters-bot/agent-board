@@ -27210,6 +27210,322 @@ fn approval_evidence_combined_transport_replay() {
     }
 }
 
+/// `--thread` refuses a thread outside the pass's policy by name, reads
+/// a followed one, and hands back no pass state.
+#[test]
+fn thread_runs_only_a_followed_threads_intake() {
+    const REPO: &str = "cgwalters-forge/agentic-job";
+    for case in [
+        "off",
+        "unfollowed",
+        "followed",
+        "source",
+        "unfollowed source",
+        "mixed case",
+        "read failure",
+    ] {
+        let mut forge = Forge::new(None, false);
+        let followed = if case == "mixed case" {
+            REPO.to_ascii_uppercase()
+        } else {
+            REPO.into()
+        };
+        let thread = format!("{API_ROOT}repos/{followed}/issues/5");
+        let canonical = format!("{API_ROOT}repos/{REPO}/issues/5");
+        if case == "read failure" {
+            forge.fail.replace(Some(thread.clone()));
+        }
+        let answer = json!({"status":200,"link":null,"body":{
+            "number":5,"state":"open","user":{"login":"someone"},
+            "repository_url":format!("{API_ROOT}repos/{REPO}"),"comments":0,
+            "html_url":format!("https://github.com/{REPO}/issues/5")}});
+        forge
+            .replay
+            .requests
+            .push(json!({"request":{"get":thread},"answer":answer}));
+        forge.replay.requests.push(json!({"request":{"get":format!("{canonical}/comments?per_page=100")},"answer":{"status":200,"link":null,"body":[]}}));
+        let mut settings = json!({
+            "follow": [followed],
+            "notifications": case != "off",
+            "triagePools": ["claude"],
+            "pr": {"fixPools": ["claude"]},
+        });
+        let mut cfg = if case.ends_with("source") {
+            settings["follow"] = json!([{"org":"cgwalters-forge","forks":false}]);
+            let body = if case == "source" {
+                json!([{"full_name":REPO,"archived":false,"private":false,"fork":false}])
+            } else {
+                json!([])
+            };
+            forge.replay.requests.push(json!({"request":{"get":format!(
+                "{API_ROOT}orgs/cgwalters-forge/repos?type=public&sort=full_name&per_page=100&page=1")},
+                "answer":{"status":200,"link":null,"body":body}}));
+            Config::parse_sources(&config_text(settings)).unwrap()
+        } else {
+            config(settings)
+        };
+        let repo = if case.starts_with("unfollowed") {
+            "other/repo"
+        } else {
+            REPO
+        };
+        cfg.thread = Some(format!("{repo}#5").parse().unwrap());
+        let limits = Limits {
+            dispatch: Some(1),
+            writes: Some(8),
+            status_changes: Some(5),
+        };
+        let report = block(run(
+            &forge,
+            &forge,
+            &cfg,
+            State::default(),
+            (Mode::Preview, limits),
+            forge.replay.now,
+        ))
+        .unwrap();
+        let why = match case {
+            "off" => Some("--thread: the operator intake (notifications) is off"),
+            "unfollowed" | "unfollowed source" => Some("--thread: other/repo is not followed"),
+            "read failure" => Some("connection reset"),
+            _ => None,
+        };
+        assert_eq!(
+            report.failures > 0,
+            why.is_some(),
+            "{case}: {:?}",
+            report.lines
+        );
+        if let Some(why) = why {
+            assert!(
+                report.lines.iter().any(|l| l.contains(why)),
+                "{case}: {:?}",
+                report.lines
+            );
+        } else {
+            assert!(
+                report
+                    .lines
+                    .iter()
+                    .any(|l| l.starts_with(&format!("{followed}#5 ")) && !l.contains("left:")),
+                "{case}: {:?}",
+                report.lines
+            );
+        }
+        assert!(forge.writes.borrow().is_empty(), "{case}");
+        // Stage 2 hands back no state of its own for the CLI to save.
+        assert!(report.state.is_none(), "{case}");
+        if case == "followed" {
+            let denied = preview_within(&cfg, &forge.replay, 0);
+            assert_eq!(denied.failures, 1, "{:?}", denied.lines);
+            assert!(denied.failure_summary().contains("zero request budget"));
+            let mut settings = json!({"notifications":true,"follow":[REPO],"wip":8,
+                "triagePools":["claude"],"pr":{"fixPools":["claude"]}});
+            leased(&mut forge.replay, &mut settings, &[1]);
+            let mut with_leases = config(settings);
+            with_leases.thread = cfg.thread;
+            forge
+                .replay
+                .requests
+                .push(json!({"request":{"get":format!("{API_ROOT}user")},
+                "answer":{"status":200,"link":null,"body":{"login":"cgwalters-bot"}}}));
+            let report = apply(&forge, &with_leases);
+            assert_eq!(report.failures, 0, "{:?}", report.lines);
+            let leases = report.leases.unwrap();
+            assert_eq!(leases.len(), 1);
+            assert_eq!(leases[0].lease.run, 1);
+            assert!(!report.lines.iter().any(|l| l.starts_with("lease: reap")));
+            assert!(forge.writes.borrow().is_empty());
+            forge.fail.replace(Some(format!(
+                "{API_ROOT}repos/cgwalters-forge/tracker/git/matching-refs/agent-board/leases/"
+            )));
+            let unread = apply(&forge, &with_leases);
+            assert_eq!(unread.failures, 1, "{:?}", unread.lines);
+            assert!(unread.failure_summary().contains("--thread work census"));
+            assert!(forge.writes.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
+fn thread_admits_direction_using_current_pacing_without_publishing_usage() {
+    const REPO: &str = "cgwalters-forge/agentic-job";
+    const NUMBER: u64 = 1540;
+    for (case, held, bot_item, mention, old, waiting, refused, starts) in [
+        ("grant hold", true, true, true, false, false, false, 0),
+        ("weekly hold", false, true, true, false, false, false, 0),
+        (
+            "usage read failure",
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            0,
+        ),
+        ("fresh mention", false, false, true, false, false, false, 1),
+        ("fresh bot item", false, true, false, false, false, false, 1),
+        ("grant only", false, true, true, false, false, false, 1),
+        ("large census", false, true, true, false, false, false, 1),
+        ("unmentioned", false, false, false, false, false, false, 0),
+        ("old mention", false, false, true, true, false, false, 0),
+        ("old bot item", false, true, false, true, false, false, 0),
+        (
+            "saved old direction",
+            false,
+            true,
+            false,
+            true,
+            true,
+            false,
+            1,
+        ),
+        ("saved refusal", false, true, true, false, false, true, 0),
+    ] {
+        let mut forge = Forge::new(None, false);
+        let at = forge.replay.now.format(&Rfc3339).unwrap();
+        let old_at = (forge.replay.now - time::Duration::days(3))
+            .format(&Rfc3339)
+            .unwrap();
+        let comment_at = if old { &old_at } else { &at };
+        let mut settings = json!({"notifications":true,"follow":[REPO],
+            "triagePools":["claude"],"pr":{"fixPools":["claude"]}});
+        match case {
+            // Stage 2 reserves a margin over the scheduling budget.
+            "weekly hold" => with_spend(&mut forge.replay, &mut settings, spend(1150.0)),
+            "usage read failure" => {
+                forge.fail.replace(Some(format!(
+                    "{API_ROOT}repos/cgwalters-forge/bot-ops/issues/1/comments?per_page=100"
+                )));
+            }
+            _ => granted(
+                &mut forge.replay,
+                &mut settings,
+                &[("/pools/anthropic/hold", json!(held))],
+            ),
+        }
+        if case == "grant only" {
+            broker_down(&mut forge.replay);
+        }
+        if case == "large census" {
+            settings["wip"] = json!(8);
+            settings["pr"]["reviewWorkflow"] = json!("review.yml");
+            settings["pr"]["reviewPools"] = json!(["claude"]);
+            let follow: Vec<_> = std::iter::once(REPO.to_owned())
+                .chain((1..50).map(|i| format!("cgwalters-forge/census-{i}")))
+                .collect();
+            let since = (forge.replay.now - time::Duration::days(1)).date();
+            for repo in &follow {
+                forge.replay.requests.push(json!({"request":{"get":format!(
+                    "{API_ROOT}repos/{repo}/actions/workflows/review.yml/runs?event=workflow_dispatch&created=%3E%3D{since}&per_page=100")},
+                    "answer":{"status":200,"link":null,"body":{"workflow_runs":[]}}}));
+                reservations(&mut forge.replay, repo, json!([]));
+            }
+            settings["follow"] = json!(follow);
+        }
+        let mut published = usage(&mut forge.replay);
+        published["updated_at"] = json!(at);
+        published["pools"]["claude"]["observed_at"] = json!(at);
+        published["pools"]["claude"]["hold"] = json!(false);
+        published["budget"] = json!({"weekly_usd": 1000.0, "spent_usd": 10.0});
+        set_usage(&mut forge.replay, &published);
+        for (path, body) in [
+            ("user".into(), json!({"login":"cgwalters-bot"})),
+            (
+                format!("repos/{REPO}/issues/{NUMBER}"),
+                json!({"number":NUMBER,"state":"open",
+                "repository_url":format!("{API_ROOT}repos/{REPO}"),
+                "html_url":format!("https://github.com/{REPO}/issues/{NUMBER}"),
+                "user":{"login":if bot_item {"cgwalters-bot"} else {"someone"}},"comments":1,"updated_at":at}),
+            ),
+            (
+                format!("repos/{REPO}/issues/{NUMBER}/comments?per_page=100"),
+                json!([
+                    {"id":87601,"user":{"login":"cgwalters"},"created_at":comment_at,"updated_at":comment_at,
+                     "body":if mention {"@cgwalters-bot Please plan the fix."} else {"Please plan the fix."}}
+                ]),
+            ),
+        ] {
+            forge
+                .replay
+                .requests
+                .push(json!({"request":{"get":format!("{API_ROOT}{path}")},
+                "answer":{"status":200,"link":null,"body":body}}));
+        }
+        let mut cfg = config(settings);
+        cfg.thread = Some(format!("{REPO}#{NUMBER}").parse().unwrap());
+        if case == "fresh bot item" {
+            let no_dispatch = apply_limited(
+                &forge,
+                &cfg,
+                Limits {
+                    dispatch: Some(0),
+                    ..Limits::default()
+                },
+            );
+            assert_eq!(no_dispatch.failures, 0, "{:?}", no_dispatch.lines);
+            assert!(forge.writes.borrow().is_empty());
+            // Leave one request after the history but not enough to post
+            // the claim, read it back, dispatch and settle it.
+            let short = apply_within(&forge, &cfg, no_dispatch.spent.requests + WRITE_RESERVE + 1);
+            assert_eq!(short.failures, 1, "{:?}", short.lines);
+            assert!(
+                short
+                    .failure_summary()
+                    .contains("requests for its claim and start")
+            );
+            assert!(forge.writes.borrow().is_empty(), "{:?}", short.lines);
+            // The ordinary apply below must still start exactly one run.
+        }
+        let mut state = State::default();
+        let saved = format!("{}#{NUMBER}", REPO.to_ascii_uppercase());
+        if waiting {
+            state.intake_waiting.insert(saved.clone(), old_at);
+        }
+        if refused {
+            state
+                .intake_refused
+                .push(format!("{saved}/issuecomment-87601"));
+        }
+        let report = block(run(
+            &forge,
+            &forge,
+            &cfg,
+            state,
+            (Mode::Actions(&own()), Limits::default()),
+            forge.replay.now,
+        ))
+        .unwrap();
+        assert_eq!(
+            report.failures,
+            usize::from(case == "usage read failure"),
+            "{case}: {:?}",
+            report.lines
+        );
+        if case == "weekly hold" {
+            assert!(
+                report.lines.iter().any(|line| line.starts_with("budget:")),
+                "{:?}",
+                report.lines
+            );
+        }
+        assert_eq!(
+            forge.dispatches().len(),
+            starts,
+            "{case}: {:?}",
+            report.lines
+        );
+        assert!(
+            !forge
+                .writes
+                .borrow()
+                .iter()
+                .any(|(_, _, body)| body.to_string().contains(USAGE_MARKER))
+        );
+    }
+}
+
 #[test]
 fn single_pull_preview_apply_replay() {
     const REPO: &str = "cgwalters-forge/agentic-job";

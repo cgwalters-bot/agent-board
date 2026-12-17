@@ -104,6 +104,9 @@ const WRITE_RESERVE: usize = 4;
 /// Scheduling may not reserve these requests away.
 const OPERATOR_REQUESTS: usize = 100;
 
+/// Why a `--thread --apply` pass that did not take the controller lease fails.
+const THREAD_UNLEASED: &str = "--thread --apply did not take the controller lease, so the comment was not answered; run it again";
+
 /// The percentage of the pass's requests that stage 2's reads leave to the
 /// stages after it: epics, scheduling and its starts, Status and the holds
 /// (agent-board#748), 377 of [`PASS_REQUEST_LIMIT`]. Without it a sweep of
@@ -630,6 +633,9 @@ pub struct Config {
     /// CLI-only scope: prevents an on-demand PR pass from scheduling other work.
     #[serde(skip)]
     pub pull: Option<poll::PullSelector>,
+    /// CLI-only scope: runs the operator intake for this one thread alone.
+    #[serde(skip)]
+    pub thread: Option<poll::PullSelector>,
     #[serde(skip)]
     off_features: features::Off,
     /// Org sources are kept separate from runtime policy. A pass resolves
@@ -1710,6 +1716,7 @@ impl Config {
         }
         config.pools = source_pools(text)?;
         config.fix_bounds = self.fix_bounds.clone();
+        config.thread = self.thread.clone();
         Ok(Some(config))
     }
 
@@ -4886,6 +4893,8 @@ impl<C: Broker> Broker for Budget<'_, C> {
 /// stages 3 and 4's holds as data, whose lines are among `lines`.
 #[derive(Default)]
 pub struct Report {
+    /// A selected thread has no later sweep to retry a deferred setup read.
+    thread_only: bool,
     zero_request_budget: bool,
     /// Complete repository PR counts, or a failed read; absent when disabled.
     pub open_pr_counts: RefCell<BTreeMap<String, Option<usize>>>,
@@ -5034,7 +5043,7 @@ impl Report {
     }
 
     fn error_line(&mut self, operation: &str, error: &anyhow::Error, line: String) {
-        if budget_spent(error) {
+        if budget_spent(error) && !self.thread_only {
             self.lines.push(format!("{operation} deferred: budget"));
         } else {
             self.failure(line);
@@ -5302,6 +5311,14 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
     // by another writer or left untaken for want of budget.
     let skipped = setting.is_some() && !matches!(taken, Ok(Some(_)));
     let ran = match taken {
+        // Nothing retries a thread's intake, so the operator's comment
+        // would go unanswered: that pass fails saying why.
+        Err(error) if config.thread.is_some() && error.is::<controller::Held>() => {
+            Err(error.context(THREAD_UNLEASED))
+        }
+        Ok(None) if config.thread.is_some() && skipped => Err(anyhow::anyhow!(
+            "{THREAD_UNLEASED}: no request budget is left to take it"
+        )),
         // Another controller at work is no fault: the pass ends having done
         // nothing. The lease's own lines are its only ones; any other error,
         // an unreadable lease's, fails it.
@@ -5377,6 +5394,8 @@ fn hold_scope(config: &Config, response_scope: &str) -> String {
                         deferred_midstreams: _,
                         stop_on_authentication_loss: _,
                         controller_lease: _,
+                        // Saves no state, so carries no holds.
+                        thread: _,
                     } = self.0;
                     let mut fields = f.debug_struct("Config");
                     $(fields.field(stringify!($field), $field);)+
@@ -5601,8 +5620,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
     // A zero allowance (including a window hold) cannot even resolve the
     // repository sources. Leave the incoming state untouched for the next pass.
     if bounds.limit.get() == 0 {
-        lines.push("pass deferred: zero request budget; work waits for the next pass".into());
-        return Ok(Report {
+        let mut report = Report {
             zero_request_budget: true,
             promote_holds: promote::Holds::unevaluated(config),
             lines,
@@ -5612,7 +5630,15 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
                 .zip(network_before)
                 .map(|(after, before)| after.saturating_sub(before)),
             ..Report::default()
-        });
+        };
+        if config.thread.is_some() {
+            report.failure("--thread: zero request budget".into());
+        } else {
+            report
+                .lines
+                .push("pass deferred: zero request budget; work waits for the next pass".into());
+        }
+        return Ok(report);
     }
     let resolved = config.resolve(
         &Budget {
@@ -5621,7 +5647,12 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         },
         &mut lines,
     )?;
-    let config = resolved.as_ref().unwrap_or(config);
+    let effective = resolved.as_ref().unwrap_or(config);
+    ensure!(
+        effective.thread == config.thread,
+        "--thread: selection changed during repository-source resolution"
+    );
+    let config = effective;
     let mut report = stages(
         client,
         dispatcher,
@@ -5723,6 +5754,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     };
     let same_scan_mode = state.scan_seed.is_some() == bounds.shuffle_seed.get().is_some();
     let mut report = Report {
+        thread_only: config.thread.is_some(),
         // A pass that scans nothing keeps a same-mode continuation.
         scan_cursor: state.scan_cursor.clone().filter(|_| same_scan_mode),
         scan_seed: state.scan_seed.filter(|_| same_scan_mode),
@@ -5822,13 +5854,15 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         quiet: None,
         changes: None,
     };
-    if config.pull.is_some() {
+    if config.pull.is_some() || config.thread.is_some() {
         // No refresh publication, maintenance, reaping, board reconciliation or
-        // scheduling: only the selected PR may receive a forge step. Pacing
-        // reads the existing snapshot; WIP/leases still use the full census.
+        // scheduling: only the selected PR or thread may receive a forge step.
+        // WIP and leases still use the full census.
         bounds.enter(Stage::PullRequests);
         scheduler.follow(state, &git_ref, 0);
-        scheduler.finish_overlap();
+        if config.pull.is_some() {
+            scheduler.finish_overlap();
+        }
         return report;
     }
     match scheduler.direction() {
@@ -7102,6 +7136,9 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                     bound.active = slots.active(&runs);
                 }
                 Err(error) => {
+                    if config.thread.is_some() {
+                        self.report.error("--thread work census", &error);
+                    }
                     bound.held = Some(format!("the runs in flight could not be read: {error:#}"));
                 }
             }
@@ -7112,12 +7149,20 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
     /// Stage 2: the followed pull requests, paced by stage 1's reading where
     /// it has one, after the `earlier` runs this pass started. How many runs
     /// it started.
-    fn follow(&mut self, mut state: State, git_ref: &str, earlier: usize) -> usize {
+    fn follow(&mut self, mut state: State, git_ref: &str, earlier: usize) -> usize
+    where
+        C: Broker,
+    {
         let config = self.config;
+        if config.thread.is_some() && !config.notifications {
+            self.report
+                .failure("--thread: the operator intake (notifications) is off".into());
+            return 0;
+        }
         self.report.open_pr_cap = config.open_pr_cap;
         let bounds = self.client.bounds;
         let later_share = bounds.kept.get();
-        if config.notifications {
+        if config.notifications && config.thread.is_none() {
             bounds.kept.set(
                 bounds
                     .left
@@ -7227,6 +7272,53 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 }
             }
         }
+        let selected = (config.pull.as_ref().map(|pull| ("--pull", pull)))
+            .or_else(|| config.thread.as_ref().map(|thread| ("--thread", thread)));
+        let selected = if let Some((option, target)) = selected {
+            let Some(repo) =
+                (self.follows.iter()).find(|r| r.eq_ignore_ascii_case(&target.repository))
+            else {
+                self.report
+                    .failure(format!("{option}: {} is not followed", target.repository));
+                return 0;
+            };
+            Some((
+                option,
+                poll::PullSelector {
+                    repository: repo.clone(),
+                    number: target.number,
+                },
+            ))
+        } else {
+            None
+        };
+        if config.thread.is_some() && config.usage.is_some() {
+            // Use the scheduled pass's pacing inputs without publishing them.
+            // Read a published-only configuration here too, so a read error is
+            // reported as a setup failure, not a successful capacity hold.
+            if config
+                .usage
+                .as_ref()
+                .is_some_and(|usage| usage.url.is_some())
+            {
+                if let Some(snapshot) = self.read_pacing() {
+                    self.snapshot = Some(Some(snapshot));
+                } else if config.grant().is_some()
+                    || fresh(self.snapshot().as_ref(), self.now).is_err()
+                {
+                    if self.report.failures == 0 {
+                        self.report
+                            .failure("--thread: cannot determine broker admission".into());
+                    }
+                    return 0;
+                }
+            } else {
+                self.snapshot();
+            }
+            if self.report.failures > 0 {
+                return 0;
+            }
+        }
         // The poll paces by banked resets only through the adjusted snapshot.
         let banked = config.pools.0.iter().any(|(_, p)| !p.resets.is_empty());
         let mut fresh = if banked {
@@ -7250,7 +7342,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         if let Some(line) = poll.policy.handover_line() {
             self.line(line);
         }
-        if let Some(settings) = config.promote.as_ref().filter(|p| p.publish) {
+        if let Some(settings) = config
+            .promote
+            .as_ref()
+            .filter(|p| p.publish && config.thread.is_none())
+        {
             poll.policy.follow_promoted = settings.follow_upstream;
             match crate::promote::targets(&self.client, config) {
                 Ok(targets) => poll.policy.publication_forks = targets,
@@ -7278,24 +7374,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         poll.policy.changed = self.changed();
         poll.policy.midstreams = midstreams.clone();
         poll.policy.no_merge.extend(midstreams);
-        if let Some(pull) = &config.pull {
-            if !self
-                .follows
-                .iter()
-                .any(|r| r.eq_ignore_ascii_case(&pull.repository))
-            {
-                self.report
-                    .failure(format!("--pull: {} is not followed", pull.repository));
+        if let Some((option, target)) = selected {
+            poll.policy.wip = self.stage2_wip(git_ref, earlier);
+            if config.thread.is_some() && self.report.failures > 0 {
                 return 0;
             }
-            poll.policy.pull = Some(pull.clone());
-            poll.policy.preview_fix_pools = Some(config.pr.fix_pools.clone());
-            poll.policy.action_first = false;
-            poll.policy.notification_intake = None;
-            poll.policy.operator_answers = false;
-            poll.policy.changed.clear();
-            poll.policy.quiet_waits = false;
-            poll.policy.wip = self.stage2_wip(git_ref, earlier);
             if config.authored.is_some() && !config.pr.poll.review_pools.is_empty() {
                 match authored::read(&config.bot, &self.client) {
                     Ok(repos) => {
@@ -7308,11 +7391,24 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                             .collect();
                     }
                     Err(error) => {
-                        self.report.error("--pull review census", &error);
+                        self.report
+                            .error(&format!("{option} review census"), &error);
                         return 0;
                     }
                 }
             }
+            if config.thread.is_some() {
+                return self.follow_thread(&poll, &target, &state, git_ref);
+            }
+        }
+        if let Some(pull) = &config.pull {
+            poll.policy.pull = Some(pull.clone());
+            poll.policy.preview_fix_pools = Some(config.pr.fix_pools.clone());
+            poll.policy.action_first = false;
+            poll.policy.notification_intake = None;
+            poll.policy.operator_answers = false;
+            poll.policy.changed.clear();
+            poll.policy.quiet_waits = false;
             let result = poll::run_capped_after_direction(
                 &self.client,
                 &self.client,
@@ -7689,6 +7785,53 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         self.followed = Some((outcome.waits, outcome.undecided));
         self.stepped = outcome.steps;
         outcome.dispatched
+    }
+
+    /// `--thread`: the intake turn for one followed thread, within the
+    /// intake turn's share ([`OPERATOR_REQUESTS`]). It keeps no state, so
+    /// the scheduled pass's cursors, waiting threads and steps stay its own.
+    fn follow_thread(
+        &mut self,
+        poll: &poll::Config,
+        thread: &poll::PullSelector,
+        state: &State,
+        git_ref: &str,
+    ) -> usize {
+        let config = self.config;
+        let bounds = self.client.bounds;
+        let available = bounds.available().saturating_sub(WRITE_RESERVE);
+        let result = poll::run_thread_capped(
+            &self.client,
+            &self.client,
+            poll,
+            state,
+            &self.follows,
+            self.apply.then(|| poll::Apply {
+                dispatcher: &self.dispatcher,
+                workflow: config.dispatch_workflow.clone(),
+                pools: config.pr.fix_pools.clone(),
+                git_ref: Some(git_ref.to_owned()),
+            }),
+            self.caps,
+            self.now,
+            thread,
+            (available, OPERATOR_REQUESTS),
+        );
+        match result {
+            Ok((outcome, requests, share)) => {
+                self.report.lines.extend(outcome.lines);
+                self.line(format!(
+                    "thread: {requests} of {share} intake requests spent"
+                ));
+                self.report.failures += outcome.errors;
+                (self.report.failed_operations).extend(outcome.failed_operations);
+                outcome.dispatched
+            }
+            Err(error) => {
+                self.report.error("--thread", &error);
+                0
+            }
+        }
     }
 
     /// Scope reads share the pass's request, point and rate budgets. Run
@@ -8682,6 +8825,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let mut live = Vec::new();
         for found in lease::read(&self.client, repo, self.now)? {
             if let Some(why) = &found.ended {
+                // A selected thread needs the live count, not cleanup of
+                // dispatch leases. Leave the refs for the scheduled pass.
+                if config.thread.is_some() {
+                    continue;
+                }
                 let said = format!("{LEASE_REAP} {}: {why}", found.name);
                 if let Some(held) = self.caps.check(Kind::Write) {
                     self.line(format!("{held}: {said}"));

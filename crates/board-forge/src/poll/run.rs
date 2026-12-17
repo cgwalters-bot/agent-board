@@ -634,30 +634,15 @@ pub(crate) fn run_direction_capped<R: Rest, G: Transport>(
 ) -> Result<(Outcome, usize)> {
     let budget = share.min(POLL_REQUEST_LIMIT);
     let (mut outcome, prior_requests) = prior.unwrap_or_default();
-    let mut pass = Pass {
-        dispatched: outcome.dispatched,
-        reviewing: outcome.reviewing,
-        review_runs: std::mem::take(&mut outcome.review_runs),
-        review_unread: outcome.review_unread.take(),
-        // The approved turn's census, which this turn's starts can outdate.
-        pressure: std::mem::take(&mut outcome.pressure),
-        apply,
-        followed: follow.iter().map(|r| r.to_ascii_lowercase()).collect(),
-        caps: Some(caps),
-        intake_refused: std::mem::take(&mut state.intake_refused),
-        operator_direction: std::mem::take(&mut state.operator_direction),
-        remaining: budget,
-        ..Pass::new(rest, graphql, config, now)
-    };
-    if pass.apply.is_some() {
-        let user = pass.get("user")?;
-        ensure!(
-            text(&user, "/login") == config.bot,
-            "--apply writes as GH_TOKEN's user {:?}, not the bot {:?}",
-            text(&user, "/login"),
-            config.bot
-        );
-    }
+    let mut pass = direction_pass(
+        (rest, graphql, config),
+        &mut state,
+        follow,
+        (apply, caps),
+        now,
+        budget,
+        &mut outcome,
+    )?;
     let mut cursors = Cursors::new(config, &mut state);
     pass.review_census(follow, &mut outcome);
     read_direction(
@@ -685,6 +670,124 @@ pub(crate) fn run_direction_capped<R: Rest, G: Transport>(
     outcome.review_unread = pass.review_unread;
     outcome.state = state;
     Ok((outcome, prior_requests + budget - pass.remaining))
+}
+
+/// The intake turn's pass ([`run_direction_capped`]) within `budget`, after
+/// what `outcome` carries from earlier turns; with `apply`, only as the bot.
+fn direction_pass<'a, R: Rest, G: Transport>(
+    (rest, graphql, config): (&'a R, &'a G, &'a Config),
+    state: &mut State,
+    follow: &[String],
+    (apply, caps): (Option<Apply<'a, R>>, &'a caps::Caps),
+    now: OffsetDateTime,
+    budget: usize,
+    outcome: &mut Outcome,
+) -> Result<Pass<'a, R, G>> {
+    let mut pass = Pass {
+        dispatched: outcome.dispatched,
+        reviewing: outcome.reviewing,
+        review_runs: std::mem::take(&mut outcome.review_runs),
+        review_unread: outcome.review_unread.take(),
+        // The approved turn's census, which this turn's starts can outdate.
+        pressure: std::mem::take(&mut outcome.pressure),
+        apply,
+        followed: follow.iter().map(|r| r.to_ascii_lowercase()).collect(),
+        caps: Some(caps),
+        intake_refused: std::mem::take(&mut state.intake_refused),
+        operator_direction: std::mem::take(&mut state.operator_direction),
+        remaining: budget,
+        ..Pass::new(rest, graphql, config, now)
+    };
+    if pass.apply.is_some() {
+        let user = pass.get("user")?;
+        ensure!(
+            text(&user, "/login") == config.bot,
+            "--apply writes as GH_TOKEN's user {:?}, not the bot {:?}",
+            text(&user, "/login"),
+            config.bot
+        );
+    }
+    Ok(pass)
+}
+
+/// `pass --thread`: the intake turn ([`run_direction_capped`]) for `thread`
+/// alone, with the same history and claims as a scheduled intake, the same
+/// admission and caps. The census uses the overall setup budget; only the
+/// selected intake uses its turn's share. `state` is only read: the thread's
+/// saved admission window, refusals and retained direction. How many
+/// requests it spent.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_thread_capped<R: Rest, G: Transport>(
+    rest: &R,
+    graphql: &G,
+    config: &Config,
+    state: &State,
+    follow: &[String],
+    apply: Option<Apply<'_, R>>,
+    caps: &caps::Caps,
+    now: OffsetDateTime,
+    thread: &PullSelector,
+    (available, share): (usize, usize),
+) -> Result<(Outcome, usize, usize)> {
+    ensure!(
+        config.policy.notification_intake.is_some(),
+        "the operator intake is off"
+    );
+    let mut state = state.clone();
+    let mut outcome = Outcome::default();
+    let mut pass = direction_pass(
+        (rest, graphql, config),
+        &mut state,
+        follow,
+        (apply, caps),
+        now,
+        available,
+        &mut outcome,
+    )?;
+    pass.review_census(follow, &mut outcome);
+    if let Some(why) = pass.review_unread.take() {
+        if outcome.errors == 0 {
+            outcome.failure(why);
+        }
+        return Ok((outcome, 0, 0));
+    }
+    let budget = pass.remaining.min(share).min(POLL_REQUEST_LIMIT);
+    pass.remaining = budget;
+    let key = comments::waiting_key(&thread.repository, thread.number);
+    let floor = state
+        .intake_waiting
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(&key))
+        .filter_map(|(_, at)| timestamp(Some(at)))
+        .min()
+        .unwrap_or(now)
+        - time::Duration::seconds(comments::LOOKBACK_SECONDS);
+    pass.intaking = true;
+    pass.selected = true;
+    let (result, _) = pass.searched_direction(
+        &thread.repository,
+        thread.number,
+        pass.remaining,
+        super::notify::SearchAdmission::Selected(floor),
+        false,
+    );
+    match result {
+        Ok((_, line, _)) => outcome.lines.push(format!("{key} {line}")),
+        Err(error) => {
+            let (done, line) = pass.intake_failed(&error);
+            let line = format!("{key} {line}");
+            if done {
+                outcome.lines.push(line);
+            } else {
+                outcome.failure(line);
+            }
+        }
+    }
+    pass.intaking = false;
+    pass.rest.under_way(false);
+    outcome.dispatched = pass.dispatched;
+    outcome.reviewing = pass.reviewing;
+    Ok((outcome, budget - pass.remaining, budget))
 }
 
 impl Cursors {

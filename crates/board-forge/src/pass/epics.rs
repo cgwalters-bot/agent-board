@@ -1998,9 +1998,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         match self.apply.then(|| self.other_pass())? {
             Ok(None) => None,
             Ok(Some(other)) => Some(format!("another pass is in progress, {other}")),
-            Err(error) => Some(format!(
-                "whether another pass is in progress is unknown: {error:#}"
-            )),
+            Err(error) => {
+                if self.config.thread.is_some() {
+                    self.report.error("--thread work census", &error);
+                }
+                Some(format!(
+                    "whether another pass is in progress is unknown: {error:#}"
+                ))
+            }
         }
     }
 

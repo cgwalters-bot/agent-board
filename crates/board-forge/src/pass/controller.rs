@@ -25,7 +25,7 @@
 //! holds its plan until the plan is posted again; its run slot, where one
 //! was reserved, expires. A pass that finds the lease held writes nothing to
 //! the board, is skipped without saving any local file, and succeeds
-//! ([`Held`]).
+//! ([`Held`]), except a `--thread` pass, which nothing runs again: it fails.
 //!
 //! Clocks: the holder measures its deadline on its own monotonic clock from
 //! before the request that took or renewed the lease, and starts no write

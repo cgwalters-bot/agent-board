@@ -1015,6 +1015,7 @@ fn a_step_outside_the_envelope_is_refused_before_anything_is_read() {
         followed: BTreeSet::new(),
         caps: None,
         intaking: false,
+        selected: false,
         intake_refused: Vec::new(),
         intake_skip: BTreeSet::new(),
         operator_direction: direction::Direction::default(),

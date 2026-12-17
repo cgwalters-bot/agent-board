@@ -175,8 +175,9 @@ impl Turn {
     }
 }
 
-/// An explicit GitHub PR identity, not a URL or an issue admission.
-#[derive(Clone, Debug)]
+/// An explicit GitHub PR (`--pull`) or thread (`--thread`) identity, not a
+/// URL or an issue admission.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullSelector {
     pub repository: String,
     pub number: u64,
@@ -186,14 +187,14 @@ impl std::str::FromStr for PullSelector {
     type Err = anyhow::Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (repository, number) = value.split_once('#').context("--pull needs OWNER/REPO#N")?;
+        let (repository, number) = value.split_once('#').context("needs OWNER/REPO#N")?;
         validate_repository(repository)?;
         ensure!(
             !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()),
-            "--pull needs a positive PR number"
+            "needs a positive number"
         );
-        let number = number.parse::<u64>().context("--pull PR number")?;
-        ensure!(number > 0, "--pull needs a positive PR number");
+        let number = number.parse::<u64>().context("number")?;
+        ensure!(number > 0, "needs a positive number");
         Ok(Self {
             repository: repository.to_owned(),
             number,

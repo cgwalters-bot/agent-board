@@ -28,4 +28,7 @@ agent-board dispatch "$ITEM" --kind implement --pool "$POOL" --brief brief.md \
   --caller "$CALLER" --workflow "$WORKFLOW" --operator "$OPERATOR"
 ```
 
+`agent-board pass --thread 'OWNER/REPO#N'` runs the operator-comment intake for
+one issue or pull request, as a preview unless `--apply` ([one thread](docs/pass/one-pr.md#one-threads-operator-intake)).
+
 Apache-2.0 or MIT, at your option.
