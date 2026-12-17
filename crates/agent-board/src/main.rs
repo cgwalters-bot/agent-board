@@ -221,11 +221,14 @@ enum Command {
   Read pull request blockers offline, using the path from the pass's store setting:
     agent-board why --store pass-state.db --json")]
     Why(why::Why),
-    /// Read unread GitHub notifications until SIGTERM, printing one TSV line per wake (Unix only; GH_TOKEN reads).
+    /// Read unread GitHub notifications until SIGTERM, printing one TSV line per wake, or with --config the changes of its repositories and dispatch runs (Unix only; read-only).
     #[command(after_long_help = "Examples:
   With a classic personal access token in GH_TOKEN (notifications or repo scope):
-    agent-board watch")]
-    Watch,
+    agent-board watch
+
+  Print each change to the pass configuration's pull requests and dispatch runs as JSON, with credentials as `changes` takes them:
+    agent-board watch --config .github/pass.json --json")]
+    Watch(Watch),
     /// One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply).
     ReleaseTrain(release_train::ReleaseTrain),
     /// Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md).
@@ -319,6 +322,23 @@ enum Item {
     Edit(item::Edit),
     #[command(hide = true)]
     Close { item: String },
+}
+
+#[derive(Args)]
+struct Watch {
+    /// Instead of notifications, read the changes diff (docs/changes.md) of this pass configuration's repositories and dispatch workflow, with credentials as `changes` takes them, and print one TSV line for each pull request opened, verdict on its current or an earlier head, new head, failed checks without a verdict, merge or close, and finished dispatch run: item, what changed, link; --json prints each as a JSON object.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// Where --config's watermarks are kept, in watch.json [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board].
+    #[arg(long, value_name = "DIR", requires = "config")]
+    state: Option<PathBuf>,
+    /// Exit after the first read that prints a line.
+    #[arg(long, requires = "config")]
+    once: bool,
+    /// The global --json, which clap fills here too, hidden so that help
+    /// offers no field selection; --config's help describes the bare flag.
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "*")]
+    json: Option<String>,
 }
 
 #[derive(Args)]
@@ -609,7 +629,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         "unsupported_capability: --template is not implemented"
     );
     // Watch never loads board configuration, including to print a warning.
-    if !matches!(cli.command, Command::Watch) {
+    if !matches!(cli.command, Command::Watch(_)) {
         let warning = match board(&cli)? {
             board_forge::forgejo::Board::Forgejo(config) => config.plain_http_warning(),
             board_forge::forgejo::Board::Gitlab(config) => config.plain_http_warning(),
@@ -1483,12 +1503,11 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 Ok(())
             }
         }
-        Command::Watch => {
+        Command::Watch(args) => {
             ensure!(
                 cli.policy.is_none()
                     && cli.repo.is_none()
                     && cli.snapshot.is_none()
-                    && cli.json.is_none()
                     && cli.jq.is_none()
                     && cli.owner.is_none()
                     && cli.project.is_none()
@@ -1496,12 +1515,16 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 "watch does not accept board or output options; output is TSV"
             );
             ensure!(
+                args.json.is_none() || args.config.is_some() && args.json.as_deref() == Some("*"),
+                "watch takes a bare --json, with --config, for a JSON object a line"
+            );
+            ensure!(
                 cli.hostname == board_forge::github::DEFAULT_HOST,
                 "unsupported GitHub host"
             );
             #[cfg(unix)]
             {
-                watch::run(runtime)
+                watch::run(args, args.json.is_some(), runtime)
             }
             #[cfg(not(unix))]
             bail!("watch is only supported on Unix");

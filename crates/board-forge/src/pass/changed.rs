@@ -574,6 +574,8 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
             let scope = Scope {
                 repositories: vec![followed],
                 operator: config.operator.clone(),
+                runs: None,
+                review_commits: false,
             };
             match diff::read(&self.client, &scope, &mut state, self.now) {
                 Ok(diff) => diffs.push(diff),
@@ -1138,6 +1140,7 @@ mod tests {
                 since: "2027-01-15T07:55:00Z".into(),
                 items,
             }],
+            runs: None,
             requests: 2,
             revalidated: 1,
         };

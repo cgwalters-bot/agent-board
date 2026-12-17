@@ -13,6 +13,8 @@
 //! agent-board#1434's testing GitHub answered a match 304 without charging
 //! the rate limit, where `If-Modified-Since` was answered 200 and charged,
 //! and a `since=` that moves each read never matches.
+//!
+//! With `--config`, `watch` reads the changes diff instead ([`changes`]).
 use crate::github::AuthenticationRequired;
 use crate::poll::notify::subject;
 use anyhow::{Context, Result};
@@ -182,13 +184,15 @@ impl Watch {
 /// A listing's text without control characters, which could steer the
 /// terminal or split the line.
 pub(crate) fn plain(value: &Value) -> String {
-    value
-        .as_str()
-        .unwrap_or("?")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect()
+    plain_text(value.as_str().unwrap_or("?"))
 }
+
+/// `text` without control characters.
+fn plain_text(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
+pub mod changes;
 
 #[cfg(test)]
 mod tests {

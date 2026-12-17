@@ -3352,6 +3352,7 @@ fn watch_rejects_unused_options_before_reading() {
         &["--template", "unused"],
         &["--board-config", "missing"],
         &["--json"],
+        &["--config", "missing", "--json=item"],
         &["--json=reason", "--jq", "."],
         &["--snapshot", "unused"],
         &["--owner", "unused"],
@@ -3362,6 +3363,7 @@ fn watch_rejects_unused_options_before_reading() {
         let diagnostic = match args[0] {
             "--template" => "--template is not implemented",
             "--hostname" => "unsupported GitHub host",
+            "--json" | "--config" => "watch takes a bare --json, with --config",
             _ => "watch does not accept board or output options; output is TSV",
         };
         let output = command()

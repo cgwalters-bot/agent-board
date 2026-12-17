@@ -45,7 +45,7 @@ Commands:
 - [`supervise`](#agent-board-supervise): The controller's supervisor: a read-only health pass, whether its agent runs, and the executor of its dispatch requests
 - [`status`](#agent-board-status): How loaded the --owner organization is: runner jobs, agent runs, pools, merge queues, needs-you and, with --project, the board (read-only; GH_TOKEN reads)
 - [`why`](#agent-board-why): What blocks each of the bot's open pull requests, from the pass's state store with no forge reads: each `open-pr-cap` chain followed to its root, grouped by what holds the root (display only; docs/pass/state-store.md#the-state-store)
-- [`watch`](#agent-board-watch): Read unread GitHub notifications until SIGTERM, printing one TSV line per wake (Unix only; GH_TOKEN reads)
+- [`watch`](#agent-board-watch): Read unread GitHub notifications until SIGTERM, printing one TSV line per wake, or with --config the changes of its repositories and dispatch runs (Unix only; read-only)
 - [`release-train`](#agent-board-release-train): One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply)
 - [`digest`](#agent-board-digest): Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md)
 - [`broker`](#agent-board-broker): Probe the inference broker and keep one outage issue open while it is unreachable
@@ -1270,16 +1270,25 @@ Examples:
 
 ## agent-board watch
 
-Read unread GitHub notifications until SIGTERM, printing one TSV line per wake (Unix only; GH_TOKEN reads)
+Read unread GitHub notifications until SIGTERM, printing one TSV line per wake, or with --config the changes of its repositories and dispatch runs (Unix only; read-only)
 
 ```text
 agent-board watch [OPTIONS]
 ```
 
+Options:
+
+- `--config <FILE>`: Instead of notifications, read the changes diff (docs/changes.md) of this pass configuration's repositories and dispatch workflow, with credentials as `changes` takes them, and print one TSV line for each pull request opened, verdict on its current or an earlier head, new head, failed checks without a verdict, merge or close, and finished dispatch run: item, what changed, link; --json prints each as a JSON object
+- `--state <DIR>`: Where --config's watermarks are kept, in watch.json [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board]
+- `--once`: Exit after the first read that prints a line
+
 ```text
 Examples:
   With a classic personal access token in GH_TOKEN (notifications or repo scope):
     agent-board watch
+
+  Print each change to the pass configuration's pull requests and dispatch runs as JSON, with credentials as `changes` takes them:
+    agent-board watch --config .github/pass.json --json
 ```
 
 ## agent-board release-train

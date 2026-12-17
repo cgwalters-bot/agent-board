@@ -69,6 +69,12 @@ For each issue or pull request updated since the watermark:
 - project membership and Status changes;
 - converted to a draft or marked ready for review.
 
+A pull request's JSON carries its `head`, the abbreviated head commit at the
+read. Under `watch` each review also carries its `commit`, so that a review of
+an earlier head is not taken for one of the current head; `changes` and the
+pass do not ask for it, so their query stays the one existing recordings
+answer.
+
 Review dismissals count as `reviewed`, with a separate `review_dismissals`
 list in JSON: the actor, time, event URL and previous review state, plus the
 review URL and reviewer when GitHub still exposes them. The operator flag
@@ -116,6 +122,59 @@ requests). This keeps busy issues and PRs readable without an unbounded
 request loop; repeated or missing cursors and incomplete responses refuse
 the read too. No watermark advances on failure. The command stays
 read-only; the pass's stage 0 is off unless `changeSweepHours` is set.
+
+## Watching changes
+
+`agent-board watch --config FILE` reads the same diff in a loop until
+SIGTERM, read-only: the client it reads through refuses every write and
+every GraphQL operation but a query. It also lists the configuration's
+`dispatchWorkflow` runs in `dispatchRepo` that finished in the window, as the
+diff's `runs`, which `changes` and the pass leave null. That is one page of
+the 100 completed runs created last, read conditionally once the last page
+held none in the window. When `dispatchRepo` or `dispatchWorkflow` changes,
+the runs' watermark starts afresh, with the first window.
+
+Each read prints one line for each change a controller follows, the bot's own
+included, which never notify it: the item, what changed and a link, tab
+separated, or with `--json` a JSON object a line. What changed is one of
+`opened by LOGIN` (a pull request, as a dispatched run opens one),
+`verdict STATE by LOGIN on HEAD` (a review of the current head),
+`old_verdict STATE by LOGIN on COMMIT, head HEAD` (a review of an earlier
+head), `verdict STATE by LOGIN, commit unknown` (where GitHub gave the
+review's commit or the head as unknown), `head HEAD`,
+`checks_failed HEAD`, `merged`, `closed`, and `run_ended CONCLUSION: TITLE`.
+`checks_failed` is printed once for an open pull request's head when its
+checks, which the diff follows until they settle, settle as failed and the
+same read lists no verdict on that head: that is how a reader learns of a
+review job that died without a verdict. `--once` exits after the first read
+that prints a line, so a session can wait on it.
+
+`watch` reports the state at each read, not every step between two reads. A
+head that goes back to an earlier commit, or a pull request closed and
+reopened between two reads, may not be printed, nor may a run that finishes
+behind 100 newer ones. A pull request opened in a followed repository is
+printed with its author; nothing ties it to the run that opened it.
+
+Its state is `watch.json` beside `changes.json` (`--state DIR` names another
+directory), so it never acknowledges what `changes` has not listed; two
+watches sharing one state overwrite each other's. Each repository, and the
+runs, are read on their own, as the pass reads them: one that fails is
+reported on stderr and read again next time, and the rest go on. A part's
+watermark moves, after its lines are printed, only when its read listed
+something, so an unchanged part keeps the same list URL, which GitHub answers
+304 at no charge. As a read starts five minutes before the watermark, each
+line printed is remembered until no window of its part can list its change
+again, and is not printed again, across restarts too. The first run covers
+the last 24 hours, like `changes`, so a first `--once` prints that day.
+Repositories are discovered once, at the start. After each read it waits
+long enough for the requests it sent, retries and 304s included, to keep to
+300 an hour on average, as the API limit is shared with the hosted pass, and
+at least a minute: one busy read may send more than 300, and the wait after
+it makes up for them. A client that does not count what it sent is paced by
+the requests GitHub charged instead (all but the 304s). A rate limit ends the read, which waits ten minutes. A part that
+never reads, such as a pull request with more than a page of timeline events
+in the window, is reported again on each read. A rejected token or closed
+output ends it.
 
 ## Limits
 

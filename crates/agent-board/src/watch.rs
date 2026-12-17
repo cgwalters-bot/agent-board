@@ -1,13 +1,25 @@
 //! `agent-board watch`: print what the notifications listing would wake
-//! for, read only ([`board_forge::watch`]).
+//! for, or with `--config` what changed in the changes diff, read only
+//! ([`board_forge::watch`]).
+use crate::Watch;
 use anyhow::{Context, Result};
+use board_forge::changes::diff::Workflow;
 use board_forge::github::NotificationsReader;
+use board_forge::watch::changes::{self, ReadOnly, State};
+use std::io::Write;
 use time::OffsetDateTime;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
-pub fn run(runtime: &Runtime) -> Result<()> {
+/// Where `--config`'s watermarks are kept, beside `changes.json`, whose
+/// watermarks a watch never moves.
+pub const STATE_FILE: &str = "watch.json";
+
+pub fn run(args: &Watch, json: bool, runtime: &Runtime) -> Result<()> {
+    if args.config.is_some() {
+        return run_changes(args, json, runtime);
+    }
     let reader = NotificationsReader::from_env()?;
     runtime.block_on(until_terminated(move || {
         board_forge::watch::run(
@@ -18,6 +30,52 @@ pub fn run(runtime: &Runtime) -> Result<()> {
                 true
             },
             &mut std::io::stdout().lock(),
+        )
+    }))
+}
+
+/// Watch the changes diff of `--config` until SIGTERM, or with `--once`
+/// until a read prints a line, saving the state after each read's lines.
+fn run_changes(args: &Watch, json: bool, runtime: &Runtime) -> Result<()> {
+    let config = crate::changes::load_config(args.config.as_deref())?;
+    let path = crate::changes::state_dir(args.state.as_deref())?.join(STATE_FILE);
+    let mut state = match crate::changes::load_json(&path)? {
+        Some(value) => State::from_json(&value).with_context(|| format!("{}", path.display()))?,
+        None => State::default(),
+    };
+    let once = args.once;
+    runtime.block_on(until_terminated(move || {
+        let client = ReadOnly(crate::pass::pass_client()?);
+        let runs = (!config.dispatch_repo.is_empty()).then(|| Workflow {
+            repository: config.dispatch_repo.clone(),
+            file: config.dispatch_workflow.clone(),
+        });
+        let mut scope = crate::changes::scope(config, &client)?;
+        scope.runs = runs;
+        changes::run(
+            &client,
+            &scope,
+            &mut state,
+            once,
+            OffsetDateTime::now_utc,
+            |delay| {
+                std::thread::sleep(delay);
+                true
+            },
+            |events, state| {
+                let mut out = std::io::stdout().lock();
+                for event in events {
+                    if json {
+                        serde_json::to_writer(&mut out, event)?;
+                        writeln!(out)
+                    } else {
+                        writeln!(out, "{event}")
+                    }
+                    .context("write a line")?;
+                }
+                out.flush().context("write a line")?;
+                crate::changes::save_json(&path, &state.to_json()?)
+            },
         )
     }))
 }
