@@ -423,12 +423,17 @@ delimiter) and keeps its diagnostics on stderr. All but `due` also take
   a sweep skips the trigger when every failing check also failed in the
   previous report; without two readable reports it never skips. Off by
   default.
-- `supervise compose --task TASK --event "$GITHUB_EVENT_PATH" [--prompt TEXT]`
+- `supervise compose --task TASK --event "$GITHUB_EVENT_PATH" [--prompt TEXT] [--chat]`
   prints `task`: the profile and skill read from `agent.profile`, then the
   trigger's task, then the operator request, at most 48 KiB. The request is
   the dispatch's prompt, or a comment's body when the event is a comment by
   the configured `operator` on the locked `agent.requests` issue (not a pull
-  request); any other comment is refused.
+  request); any other comment is refused. For interactive sessions, `--chat`
+  puts a short instruction before the same task: answer the operator first,
+  and sweep only on request or when the session signals idleness. The
+  instruction counts toward the same 48 KiB bound. Compose does not open a
+  session, detect idleness or schedule a sweep. Omit `--chat` for existing
+  behavior.
 - `supervise preview --result-url URL` prints the agent's comment on the
   requests issue between `::stop-commands::` markers, applying nothing;
   `--requests FILE` prints the comment in the agent's safe outputs instead.

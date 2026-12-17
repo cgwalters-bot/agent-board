@@ -3189,6 +3189,7 @@ fn supervise_offline_table() {
                 "t",
                 "--event",
                 &comment,
+                "--chat",
             ],
             true,
             1,

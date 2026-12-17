@@ -194,6 +194,9 @@ struct Repeat {
 struct Compose {
     #[command(flatten)]
     files: Files,
+    /// For an interactive session, answer the operator before doing a sweep.
+    #[arg(long)]
+    chat: bool,
     /// The task `trigger` printed.
     #[arg(long, allow_hyphen_values = true)]
     task: String,
@@ -545,7 +548,7 @@ pub fn run(args: &Supervise) -> Result<()> {
             let profile = configured_profile(&s)?;
             let loaded = profile.read(&client)?;
             eprintln!("{}", profile.provenance(&loaded.commit));
-            let task = profile::supervisor_task(&loaded.text, &args.task, &request)?;
+            let task = profile::supervisor_task(&loaded.text, &args.task, &request, args.chat)?;
             let mut out = std::io::stdout().lock();
             out.write_all(output_line("profile_commit", &loaded.commit)?.as_bytes())?;
             out.write_all(output_block("task", &task, &delimiter("task")?)?.as_bytes())?;
