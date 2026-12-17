@@ -6,6 +6,50 @@ How a person answers the board and acts on it. The commands here print a
 proposal by default and write only with `--apply` and the operator's own
 token; none is delegated to an agent.
 
+## Chat from a terminal
+
+`agent-board chat --config chat.json` previews a hosted session without
+contacting GitHub. Add `--apply` to start it. Use a GitHub token with Actions
+read/write and issue read access on the caller repository. As with `dispatch`,
+`DISPATCH_TOKEN`, if set, is used for the start; `GH_TOKEN` (or `GITHUB_TOKEN`)
+is used for reads.
+
+Use a trusted local file like this, replacing the examples with your caller's
+settings:
+
+```json
+{
+  "repository": "example-org/automation",
+  "workflow": "supervisor.yml",
+  "gitRef": "main",
+  "supervisor": true,
+  "pool": "claude",
+  "idleMinutes": 10,
+  "issue": 42,
+  "publisher": "github-actions[bot]",
+  "tailnetDomain": "example.ts.net"
+}
+```
+
+Use a workflow that publishes the run link and its backticked address on the
+session issue, such as tracker's `supervisor.yml`. Tracker's `session.yml` does
+not publish that address. A dedicated workflow with a publisher can omit
+`supervisor`; the flag sends the `session: true` workflow input. `--session-issue`
+changes where the CLI looks, not where the workflow posts. Use the caller's
+default branch.
+
+The command prints the run link, then waits up to 20 minutes for the bot's
+address for that run. When the client is installed, the wait also covers the
+agent job joining the tailnet and a TLS connection to the listener. On Unix,
+Ctrl-C while waiting leaves the run going and shows how to attach later or
+cancel it. The CLI prints the address and idle timeout and runs
+`agentic-job session connect` (or prints the command if the client isn't
+installed). If the session isn't serving yet, check the agent
+job's summary and retry the printed command when it is. The terminal client
+needs the session capability; to attach with a tailnet user login alone, use
+an allowed browser. **The chat is public.** Do not share anything that cannot
+be published.
+
 ## Asking the operator
 
 The `needs-human` label is the only marker that the operator must act

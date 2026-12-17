@@ -10,6 +10,7 @@ pub mod broker;
 pub mod budget;
 pub mod caps;
 pub mod changes;
+pub mod chat;
 pub mod ci_health;
 pub mod cost;
 pub mod decisions;

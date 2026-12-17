@@ -4,6 +4,7 @@ mod ask;
 mod broker;
 mod budget;
 mod changes;
+mod chat;
 mod ci_health;
 mod cli_docs;
 mod config;
@@ -158,6 +159,8 @@ enum Command {
   Start that job and record it on the issue:
     agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --apply")]
     Dispatch(dispatch::FromPlan),
+    /// Start an interactive hosted session and attach with agentic-job (preview unless --apply).
+    Chat(chat::Chat),
     /// Resolve deployment-owned pool settings (offline; no inference or writes).
     Pools(pools::Args),
     /// Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md).
@@ -816,6 +819,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 &mut io::stdout().lock(),
             )
         }
+        Command::Chat(args) => chat::run(args, &cli, runtime),
         Command::Overlap(args) => {
             ensure!(
                 cli.snapshot.is_none() && cli.owner.is_none() && cli.project.is_none(),
