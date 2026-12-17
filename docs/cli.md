@@ -6,7 +6,7 @@ Generated from `agent-board`'s own help by `agent-board help-markdown`; regenera
 
 ## agent-board
 
-Typed board snapshots and preview-only proposals
+Follow pull requests and issues on GitHub and start and track agent jobs for them.
 
 ```text
 agent-board [OPTIONS] <COMMAND>
@@ -63,6 +63,24 @@ Global options:
 - `--owner <OWNER>`: Organization or user owning the live project
 - `--project <PROJECT>`: Live project number, not its node ID
 - `--board-config <FILE>`: Trusted default-branch agent-board.json whose `board` names the forge (GitHub by default)
+
+```text
+For agents:
+  agent-board changes --config .github/pass.json --json  # See what changed
+  agent-board why --store pass-state.db  # See what blocks open pull requests
+  agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --dry-run  # Preview an issue's plan
+  agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --apply  # Start that job
+  agent-board status --owner example-org --config .github/pass.json --job-limit 20  # See load and limits
+
+  Dispatch and the main pass write to GitHub only with --apply. Commands that can write without it include
+  pass next, project init, project status-update, admit, release, supervise execute, supervise restart, apps create and test project.
+  Changes saves local state even without --commit; --commit advances the watermarks.
+  Use --json for machine output where supported; dispatch --dry-run already prints JSON.
+  Set GH_TOKEN (or GITHUB_TOKEN). The main pass and the changes example above can fall back to gh auth token.
+  DISPATCH_TOKEN overrides the token used to start jobs with dispatch and pass.
+  Dispatch won't start a plan that already has a dispatch record.
+  Longer guide: docs/setup.md.
+```
 
 ## agent-board migrate
 
@@ -571,6 +589,15 @@ Options:
 - `--pool <POOL>`: With --kind, the inference pool: one of --config's pools
 - `--config <FILE>`: With --kind, the pass configuration (docs/pass.md) from a trusted default-branch checkout: its leases, which must be on, admit the run under the pass's wip and pacing
 
+```text
+Examples:
+  Preview the job from issue 42's accepted plan comment:
+    agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --dry-run
+
+  Start that job and record it on the issue:
+    agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --apply
+```
+
 ## agent-board pools
 
 Resolve deployment-owned pool settings (offline; no inference or writes)
@@ -831,6 +858,12 @@ Options:
 - `--check-config`: Only check --config and --fix-bounds as a pass would, and exit. Explicit repository lists need no token or forge reads; organization entries need GH_TOKEN to resolve their bounded listing before policy validation. For a caller's pull request CI, so a configuration the pass refuses fails review instead of every pass after merge
 - `--passes-out <FILE>`: Where the pass fails, write its outcome (docs/pass/outcome.md) to FILE, which must not exist yet: its run, mode, result and confirmed starts as an agent-board/passes/v1 document. Writes nothing to the forge. GitHub live passes only
 - `--verbose`: Show repository resolution details as well as counts
+
+```text
+Examples:
+  Preview a pass using the caller's trusted configuration:
+    agent-board pass --config .github/pass.json
+```
 
 ## agent-board pass next
 
@@ -1229,12 +1262,24 @@ Options:
 
 - `--store <FILE>`: The pass's state store (its `store` setting): the steps database beside it, FILE-steps, is read, read only; a missing or unusable one is an error
 
+```text
+Examples:
+  Read pull request blockers offline, using the path from the pass's store setting:
+    agent-board why --store pass-state.db --json
+```
+
 ## agent-board watch
 
 Read unread GitHub notifications until SIGTERM, printing one TSV line per wake (Unix only; GH_TOKEN reads)
 
 ```text
 agent-board watch [OPTIONS]
+```
+
+```text
+Examples:
+  With a classic personal access token in GH_TOKEN (notifications or repo scope):
+    agent-board watch
 ```
 
 ## agent-board release-train

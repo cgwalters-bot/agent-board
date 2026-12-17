@@ -51,7 +51,22 @@ use tokio::runtime::Runtime;
 #[command(
     name = "agent-board",
     version,
-    about = "Typed board snapshots and preview-only proposals"
+    about = "Follow pull requests and issues on GitHub and start and track agent jobs for them.",
+    after_long_help = "For agents:
+  agent-board changes --config .github/pass.json --json  # See what changed
+  agent-board why --store pass-state.db  # See what blocks open pull requests
+  agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --dry-run  # Preview an issue's plan
+  agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --apply  # Start that job
+  agent-board status --owner example-org --config .github/pass.json --job-limit 20  # See load and limits
+
+  Dispatch and the main pass write to GitHub only with --apply. Commands that can write without it include
+  pass next, project init, project status-update, admit, release, supervise execute, supervise restart, apps create and test project.
+  Changes saves local state even without --commit; --commit advances the watermarks.
+  Use --json for machine output where supported; dispatch --dry-run already prints JSON.
+  Set GH_TOKEN (or GITHUB_TOKEN). The main pass and the changes example above can fall back to gh auth token.
+  DISPATCH_TOKEN overrides the token used to start jobs with dispatch and pass.
+  Dispatch won't start a plan that already has a dispatch record.
+  Longer guide: docs/setup.md."
 )]
 struct Cli {
     /// Trusted identity policy; defaults to the policy compiled from this repository.
@@ -136,6 +151,12 @@ enum Command {
         command: Request,
     },
     /// Start the job an issue's newest accepted plan comment proposes, once (--dry-run prints the request).
+    #[command(after_long_help = "Examples:
+  Preview the job from issue 42's accepted plan comment:
+    agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --dry-run
+
+  Start that job and record it on the issue:
+    agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --apply")]
     Dispatch(dispatch::FromPlan),
     /// Resolve deployment-owned pool settings (offline; no inference or writes).
     Pools(pools::Args),
@@ -171,6 +192,9 @@ enum Command {
     /// One pass of the pull request poll, previewed or applied; says when the next is due.
     Poll(poll::Poll),
     /// One scheduled pass: follow up pull requests, apply and plan live epics, then choose and start board work by Priority, WIP and pace; previews unless --apply (docs/pass.md).
+    #[command(after_long_help = "Examples:
+  Preview a pass using the caller's trusted configuration:
+    agent-board pass --config .github/pass.json")]
     Pass(pass::Pass),
     /// Take a lease on a free slot for a run before any inference, reaping an ended or expired lease to take its slot, or report the one the run holds already; refused, with the reason, when wip, pacing of its pool or the budget leave none (docs/pass/leases.md#leases).
     Admit(lease::Admit),
@@ -193,8 +217,14 @@ enum Command {
     /// How loaded the --owner organization is: runner jobs, agent runs, pools, merge queues, needs-you and, with --project, the board (read-only; GH_TOKEN reads).
     Status(org_status::Status),
     /// What blocks each of the bot's open pull requests, from the pass's state store with no forge reads: each `open-pr-cap` chain followed to its root, grouped by what holds the root (display only; docs/pass/state-store.md#the-state-store).
+    #[command(after_long_help = "Examples:
+  Read pull request blockers offline, using the path from the pass's store setting:
+    agent-board why --store pass-state.db --json")]
     Why(why::Why),
     /// Read unread GitHub notifications until SIGTERM, printing one TSV line per wake (Unix only; GH_TOKEN reads).
+    #[command(after_long_help = "Examples:
+  With a classic personal access token in GH_TOKEN (notifications or repo scope):
+    agent-board watch")]
     Watch,
     /// One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply).
     ReleaseTrain(release_train::ReleaseTrain),
@@ -1871,7 +1901,32 @@ fn render(mut value: Value, cli: &Cli) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn help_examples_parse() {
+        let cli = super::Cli::command();
+        let commands =
+            ["watch", "dispatch", "pass", "why"].map(|name| cli.find_subcommand(name).unwrap());
+        for command in std::iter::once(&cli).chain(commands) {
+            let help = command.get_after_long_help().unwrap().to_string();
+            let mut examples = help
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("agent-board "))
+                .peekable();
+            assert!(
+                examples.peek().is_some(),
+                "no examples for {}",
+                command.get_name()
+            );
+            for example in examples {
+                let args = example.split_whitespace().take_while(|word| *word != "#");
+                super::Cli::try_parse_from(args)
+                    .unwrap_or_else(|error| panic!("{example}: {error}"));
+            }
+        }
+    }
 
     #[test]
     fn help_renders_for_every_subcommand() {
