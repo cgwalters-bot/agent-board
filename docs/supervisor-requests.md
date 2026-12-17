@@ -436,8 +436,9 @@ delimiter) and keeps its diagnostics on stderr. All but `due` also take
   request, hand back only `noop`, even if the profile or skill asks for
   `replace_state`. The caller's chat job must pass `--chat` itself; a
   release bump alone does not add it. A chat task that does not fit leaves the
-  whole health report out, with one line pointing to the saved
-  `health-report` artifact; without `--chat` the report is always whole
+  whole health report out, with one line pointing to the health artifact
+  saved with the supervisor run, without naming it, since the caller names
+  it; without `--chat` the report is always whole
   and a task that does not fit is refused. Compose does not open a session or
   schedule a sweep.
 - `supervise preview --result-url URL` prints the agent's comment on the
