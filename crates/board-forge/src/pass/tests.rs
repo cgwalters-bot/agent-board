@@ -7219,7 +7219,7 @@ pub(super) struct Forge {
     racing: Option<Late>,
     /// Edits REST reads, including before any dispatch has been made.
     pub(super) on_get: Option<Late>,
-    on_request: Option<RequestCheck>,
+    pub(super) on_request: Option<RequestCheck>,
     credential_context: Option<&'static str>,
     /// Other runs of the pass's own workflow in progress ([`own`]).
     passes: Vec<Value>,
@@ -7270,7 +7270,7 @@ fn listed(body: Value) -> RestResponse {
 /// An edit of an answer by its request ([`Forge`]'s `late`).
 pub(super) type Late = Box<dyn Fn(&str, &mut Value)>;
 
-type RequestCheck = Box<dyn Fn(&str) -> Result<()>>;
+pub(super) type RequestCheck = Box<dyn Fn(&str) -> Result<()>>;
 
 impl Forge {
     pub(super) fn new(fail: Option<&str>, after_record: bool) -> Self {

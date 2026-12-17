@@ -3381,6 +3381,9 @@ struct Bounds {
     optional_rest: Cell<bool>,
     rest_exhausted: Cell<bool>,
     rest_spent: Cell<usize>,
+    /// What sizing the budget said, where it was sized before the pass ran,
+    /// as before taking the controller lease.
+    sized: RefCell<Option<Vec<String>>>,
 }
 
 impl Bounds {
@@ -3436,6 +3439,7 @@ impl Bounds {
             optional_rest: Cell::default(),
             rest_exhausted: Cell::default(),
             rest_spent: Cell::default(),
+            sized: RefCell::default(),
         }
     }
 
@@ -4205,8 +4209,35 @@ impl<C> Budget<'_, C> {
     }
 }
 
+/// Whether GraphQL document `query` may write: whatever is not positively a
+/// query is taken for one, so the controller fence and the budget's write
+/// count see it. A query is one operation, an anonymous `{` selection or a
+/// `query`, past white space, commas and `#` comments, and names no other
+/// kind of operation anywhere, comments and strings included. A document of
+/// several queries passes too: none of them writes, and GitHub runs none of
+/// them, as the client sends no operationName.
 fn is_mutation(query: &str) -> bool {
-    query.trim_start().starts_with("mutation")
+    let mut rest = query;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == '\u{feff}');
+        match rest.strip_prefix('#') {
+            Some(comment) => {
+                rest = comment
+                    .split_once(['\n', '\r'])
+                    .map_or("", |(_, next)| next)
+            }
+            None => break,
+        }
+    }
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let first = rest.starts_with('{')
+        || rest
+            .strip_prefix("query")
+            .is_some_and(|after| !after.starts_with(name));
+    let other = query
+        .split(|c: char| !name(c))
+        .any(|word| matches!(word, "mutation" | "subscription"));
+    !first || other
 }
 
 impl<C: Rest> Rest for Budget<'_, C> {
@@ -4923,6 +4954,10 @@ pub struct Report {
     /// The live leases, published with the holds; none where
     /// [`Config::leases`] is off or they were not read.
     pub leases: Option<Vec<lease::Held>>,
+    /// Whether the pass was set to take the controller lease and did not:
+    /// it found it held ([`controller::Held`]) or had no budget for it. Its
+    /// caller saves no file, as the holder may be writing them.
+    pub skipped: bool,
 }
 
 impl Report {
@@ -5240,13 +5275,47 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
     // An applying pass writes only while it holds the controller lease, and
     // every write of either client is checked against it here.
     // A take refused for authentication loss is reported as that, below.
-    let taken = match (&config.controller_lease, mode) {
-        (Some(setting), Mode::Actions(_) | Mode::Local) => controller::holder()
+    let setting = match (&config.controller_lease, mode) {
+        (Some(setting), Mode::Actions(_) | Mode::Local) => Some(setting),
+        _ => None,
+    };
+    // Its budget is sized first, less the lease's own requests, so that a
+    // pass with none left defers without taking it.
+    if setting.is_some() {
+        let mut lines = Vec::new();
+        size_request_share(&client, config, &bounds, Some(now), &mut lines);
+        let reserved = controller::RESERVED_REQUESTS;
+        bounds.size(bounds.limit.get().saturating_sub(reserved))?;
+        lines.push(format!(
+            "controller lease: {reserved} request(s) of the budget kept for it"
+        ));
+        *bounds.sized.borrow_mut() = Some(lines);
+    }
+    let taken = match setting {
+        Some(setting) if bounds.limit.get() > 0 => controller::holder()
             .and_then(|holder| controller::Controller::take(&client, setting, &holder))
             .map(Some),
         _ => Ok(None),
     };
+    // With the lease set, an applying pass leaves the local files to their
+    // holder unless it took the lease itself: whether it was held, changed
+    // by another writer or left untaken for want of budget.
+    let skipped = setting.is_some() && !matches!(taken, Ok(Some(_)));
     let ran = match taken {
+        // Another controller at work is no fault: the pass ends having done
+        // nothing. The lease's own lines are its only ones; any other error,
+        // an unreadable lease's, fails it.
+        Err(error) if error.is::<controller::Held>() => Ok(Report {
+            promote_holds: promote::Holds::unevaluated(config),
+            lines: [
+                bounds.sized.take().unwrap_or_default(),
+                vec![error.to_string()],
+            ]
+            .concat(),
+            summary: Caps::new(limits).summary(),
+            spent: bounds.spent(),
+            ..Report::default()
+        }),
         Err(error) => Err(error),
         Ok(controller) => {
             let lease = controller.as_ref().map(|held| (held, &client));
@@ -5269,7 +5338,8 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
                 None => ran,
             }
         }
-    };
+    }
+    .map(|report| Report { skipped, ..report });
     if !primary_lost.get() && !dispatch_lost.get() {
         return ran;
     }
@@ -5524,7 +5594,10 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
     let mut lines = Vec::new();
     // The budget first, before any request is spent of it: the read of the
     // headroom is free, so it goes around the bounds.
-    size_request_share(client, config, bounds, Some(now), &mut lines);
+    match bounds.sized.take() {
+        Some(mut sized) => lines.append(&mut sized),
+        None => size_request_share(client, config, bounds, Some(now), &mut lines),
+    }
     // A zero allowance (including a window hold) cannot even resolve the
     // repository sources. Leave the incoming state untouched for the next pass.
     if bounds.limit.get() == 0 {
@@ -10185,11 +10258,21 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             ..self.lease_dispatch(&dest, &pool)
         };
         self.dispatcher.start_kind(start_line_kind(&line));
-        let done = plan::dispatch_with(&self.client, &dispatcher, issue, &writers, target, options);
+        let mut done =
+            plan::dispatch_with(&self.client, &dispatcher, issue, &writers, target, options);
         if !dispatcher.sent.get()
             && let Some(charge) = charge
+            && let Err(error) =
+                charge.refund(&self.client, &self.client, &config.poll(None), self.now)
         {
-            charge.refund(&self.client, &self.client, &config.poll(None), self.now)?;
+            // The fence refuses the round's return too: the start's error
+            // names its record and how to post the plan again, and keeps that.
+            match done {
+                Err(lost) if lost.is::<controller::Lost>() => {
+                    done = Err(lost.context(format!("its fix round was not returned: {error:#}")));
+                }
+                _ => return Err(error),
+            }
         }
         let step = self.dispatched(line, holds, done);
         let attempt = dispatch_attempt(&dispatcher);
