@@ -951,7 +951,7 @@ pub const RATE_LIMIT_WAIT: Duration =
 const RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 
 /// One request's time bound, as [`http_agent`]'s.
-const REQUEST_SECONDS: u64 = 30;
+pub(crate) const REQUEST_SECONDS: u64 = 30;
 
 /// One HTTP response, as [`Api`] sees it.
 #[derive(Clone)]

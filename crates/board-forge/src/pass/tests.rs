@@ -7188,7 +7188,7 @@ pub(super) struct Forge {
     /// A confirmed response to workflow dispatch, instead of a successful start.
     dispatch_status: Option<u16>,
     /// Stateful Git data for tests that take real (simulated) refs on apply.
-    git: Option<ci_repair::tests::Forge>,
+    pub(super) git: Option<ci_repair::tests::Forge>,
     /// Fails the first write whose method and URL contain it before it is
     /// made, unlike `fail`, which loses the answer to one that was.
     refuse: RefCell<Option<String>>,
@@ -7212,7 +7212,7 @@ const SESSION_READ: &str = "2026-10-23T06:05:00Z";
 const SESSION_CHANGED: &str = "2026-10-23T06:50:00Z";
 
 /// The workflow run an applying pass runs in, a run of workflow 77.
-fn own() -> PassRun {
+pub(super) fn own() -> PassRun {
     PassRun {
         repository: "cgwalters-forge/tracker".into(),
         id: 4242,

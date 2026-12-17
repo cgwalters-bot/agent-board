@@ -8,7 +8,7 @@ const BOT: &str = "cgwalters-bot";
 const DISPATCHES: &str = "repos/cgwalters-forge/tracker/actions/workflows/dispatch.yml/dispatches";
 
 /// Called with the forge as the next claim commit is written: another start.
-type Hook = Box<dyn FnOnce(&Forge)>;
+pub(in crate::pass) type Hook = Box<dyn FnOnce(&Forge)>;
 
 struct Commit {
     message: String,
@@ -27,12 +27,17 @@ pub(in crate::pass) struct Forge {
     more: bool,
     states: BTreeMap<u64, &'static str>,
     run: Option<RestResponse>,
-    hook: RefCell<Option<Hook>>,
+    pub(in crate::pass) hook: RefCell<Option<Hook>>,
     answer: u16,
     answer_run: Option<u64>,
     dispatched: Cell<usize>,
-    /// Whether reading the claim ref fails.
-    broken: bool,
+    /// Whether reading a ref fails.
+    pub(in crate::pass) broken: Cell<bool>,
+    /// Whether a missing ref is an error, as the live client answers it.
+    pub(in crate::pass) live: Cell<bool>,
+    /// The refs read so far, and what to do before answering the Nth.
+    ref_reads: Cell<usize>,
+    pub(in crate::pass) before_ref_read: RefCell<Option<(usize, Hook)>>,
 }
 
 impl Forge {
@@ -49,7 +54,10 @@ impl Forge {
             answer: 204,
             answer_run: None,
             dispatched: Cell::new(0),
-            broken: false,
+            broken: Cell::new(false),
+            live: Cell::new(false),
+            ref_reads: Cell::new(0),
+            before_ref_read: RefCell::new(None),
         }
     }
 
@@ -76,6 +84,29 @@ impl Forge {
 
     fn claim(&self) -> Option<Claim> {
         serde_json::from_str(&self.message()?).ok()
+    }
+
+    /// Points ref `name` at a new commit of `message`, as another writer may.
+    pub(in crate::pass) fn put_ref(&self, name: &str, message: &str) {
+        let mut commits = self.commits.borrow_mut();
+        let sha = format!("c{}", commits.len());
+        let parent = self.refs.borrow().get(name).cloned();
+        let (message, tree) = (message.into(), None);
+        commits.insert(
+            sha.clone(),
+            Commit {
+                message,
+                parent,
+                tree,
+            },
+        );
+        self.refs.borrow_mut().insert(name.into(), sha);
+    }
+
+    /// The message of ref `name`'s commit, if it exists.
+    pub(in crate::pass) fn message_of(&self, name: &str) -> Option<String> {
+        let sha = self.refs.borrow().get(name)?.clone();
+        Some(self.commits.borrow()[&sha].message.clone())
     }
 
     pub(in crate::pass) fn recorded_run(&self, config: &Config, repo: &str) -> Option<u64> {
@@ -118,7 +149,14 @@ impl Rest for Forge {
             return Ok(ok(refs.into()));
         }
         if let Some(name) = path.strip_prefix(&format!("{git}ref/")) {
-            if self.broken {
+            self.ref_reads.set(self.ref_reads.get() + 1);
+            let due = (self.before_ref_read.borrow())
+                .as_ref()
+                .is_some_and(|(n, _)| *n == self.ref_reads.get());
+            if due && let Some((_, hook)) = self.before_ref_read.borrow_mut().take() {
+                hook(self);
+            }
+            if self.broken.get() {
                 return Ok(RestResponse {
                     status: 502,
                     ..ok(json!({"message": "Bad Gateway"}))
@@ -126,6 +164,10 @@ impl Rest for Forge {
             }
             return Ok(match self.refs.borrow().get(name) {
                 Some(sha) => ok(json!({"ref": format!("refs/{name}"), "object": {"sha": sha}})),
+                None if self.live.get() => {
+                    return Err(anyhow::Error::from(crate::github::NotFound)
+                        .context(format!("GET {path}: GitHub HTTP status 404")));
+                }
                 None => RestResponse {
                     status: 404,
                     ..ok(json!({"message": "Not Found"}))
@@ -531,8 +573,8 @@ fn dispatch_claims_at_the_send_and_gives_back_an_unsent_claim() {
     // nothing and is refused, so the plan's records are released.
     let item = issue(7);
     for (broken, said) in [(false, "tar-rs#5, claimed"), (true, "HTTP status 502")] {
-        let mut forge = Forge::new().at(&claimed(5, None, 60));
-        forge.broken = broken;
+        let forge = Forge::new().at(&claimed(5, None, 60));
+        forge.broken.set(broken);
         let dispatch = Dispatch {
             ci_repair: true,
             ..Dispatch::new((&forge, &forge), &config, (&item, "claude"), now())

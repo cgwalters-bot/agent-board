@@ -641,6 +641,9 @@ pub struct Config {
     /// Stop making authenticated GitHub requests with a rejected credential.
     #[serde(default)]
     pub stop_on_authentication_loss: bool,
+    /// The one controller lease an applying pass holds while it writes
+    /// ([`controller`]); none takes none.
+    pub controller_lease: Option<controller::Setting>,
     pub dispatch_repo: String,
     pub dispatch_workflow: String,
     /// None: the caller repository's default branch.
@@ -1736,6 +1739,13 @@ impl Config {
             !self.retry_transport || self.forgejo_board().is_none(),
             "retryTransport supports GitHub only"
         );
+        if let Some(setting) = &self.controller_lease {
+            ensure!(
+                self.forgejo_board().is_none(),
+                "controllerLease supports GitHub only"
+            );
+            setting.check()?;
+        }
         let naming = if self.forgejo_board().is_some() {
             crate::forgejo::Naming::Forgejo
         } else {
@@ -5223,14 +5233,39 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
             &dispatch_lost
         }),
     };
-    let ran = run_within(
-        &client,
-        if same_client { &client } else { &dispatcher },
-        config,
-        (state, mode, limits, now),
-        &bounds,
-    )
-    .await;
+    // An applying pass writes only while it holds the controller lease, and
+    // every write of either client is checked against it here.
+    // A take refused for authentication loss is reported as that, below.
+    let taken = match (&config.controller_lease, mode) {
+        (Some(setting), Mode::Actions(_) | Mode::Local) => controller::holder()
+            .and_then(|holder| controller::Controller::take(&client, setting, &holder))
+            .map(Some),
+        _ => Ok(None),
+    };
+    let ran = match taken {
+        Err(error) => Err(error),
+        Ok(controller) => {
+            let lease = controller.as_ref().map(|held| (held, &client));
+            let fenced = |inner| controller::Fenced { inner, lease };
+            let (fenced_client, fenced_dispatcher) = (fenced(&client), fenced(&dispatcher));
+            let ran = run_within(
+                &fenced_client,
+                if same_client {
+                    &fenced_client
+                } else {
+                    &fenced_dispatcher
+                },
+                config,
+                (state, mode, limits, now),
+                &bounds,
+            )
+            .await;
+            match &controller {
+                Some(held) => held.finish(&client, ran),
+                None => ran,
+            }
+        }
+    };
     if !primary_lost.get() && !dispatch_lost.get() {
         return ran;
     }
@@ -5267,6 +5302,7 @@ fn hold_scope(config: &Config, response_scope: &str) -> String {
                         retry_transport: _,
                         deferred_midstreams: _,
                         stop_on_authentication_loss: _,
+                        controller_lease: _,
                     } = self.0;
                     let mut fields = f.debug_struct("Config");
                     $(fields.field(stringify!($field), $field);)+
@@ -12616,6 +12652,7 @@ pub use authentication::Degradation;
 mod blockers;
 pub(crate) mod changed;
 pub mod ci_repair;
+pub mod controller;
 mod cost;
 mod diagnosis;
 pub(crate) mod epics;

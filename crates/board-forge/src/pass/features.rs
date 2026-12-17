@@ -272,6 +272,8 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         for name in ["pr.stopLapses", "pr.rebaseBehind"] {
             off.display_only.classify(source, name.to_owned(), Positive);
         }
+        off.display_only
+            .classify(source, "controllerLease".to_owned(), Present);
     }
     Ok(off)
 }
