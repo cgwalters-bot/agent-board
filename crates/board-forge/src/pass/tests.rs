@@ -28432,7 +28432,7 @@ fn promotion_view_is_read_only_and_budgeted() {
 
 #[test]
 fn promotion_view_retries_transient_candidate_reads() {
-    use crate::github::{AuthenticationRequired, TransientTransport};
+    use crate::github::{AuthenticationRequired, test_transport_failure};
     use crate::promote::tests::{awaiting_scenario, discovery};
 
     struct Fault<'a> {
@@ -28452,7 +28452,7 @@ fn promotion_view_retries_transient_candidate_reads() {
                     return Err(if self.hard {
                         AuthenticationRequired.into()
                     } else {
-                        anyhow::Error::from(TransientTransport).context("read candidate")
+                        test_transport_failure().context("read candidate")
                     });
                 }
             }
@@ -28545,6 +28545,9 @@ fn promotion_view_retries_transient_candidate_reads() {
             _ => "promote error: cgwalters-forge/composefs-rs#34:",
         };
         assert!(lines[0].starts_with(prefix), "{case}: {lines:?}");
+        if matches!(case, "default off" | "exhausts retries") {
+            assert!(lines[0].contains("GitHub REST GET transport failed (connect)"));
+        }
         if case == "exhausts retries" {
             assert!(lines[1].starts_with("promote awaiting cgwalters-forge/composefs-rs#34:"));
         }

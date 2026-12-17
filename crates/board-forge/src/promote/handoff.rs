@@ -259,9 +259,7 @@ fn enrich_within(
                 // its deadline. Don't retry the whole PR or treat it as absent.
                 Err(error) if config.retry_transport && error.is::<ReadTransportExhausted>() => {
                     deferred.0.insert(pr, affected);
-                    skipped.push(format!(
-                        "promotion handoff deferred: {repo}#{n}: {ReadTransportExhausted}"
-                    ));
+                    skipped.push(format!("promotion handoff deferred: {repo}#{n}: {error:#}"));
                 }
                 Err(error) if error.is::<ReadFailure>() || crate::pass::budget_spent(&error) => {
                     return Err(error);

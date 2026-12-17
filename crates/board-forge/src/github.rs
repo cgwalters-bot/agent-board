@@ -195,18 +195,85 @@ impl std::fmt::Display for NotFound {
 
 impl std::error::Error for NotFound {}
 
-/// A connection loss or timeout that may clear on a later read. Keep the
-/// diagnostic redacted, as with other request transport errors.
-#[derive(Debug)]
-pub(crate) struct TransientTransport;
+#[derive(Clone, Copy, Debug)]
+enum Operation {
+    Read(&'static str),
+    Write(&'static str),
+}
 
-impl std::fmt::Display for TransientTransport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("GitHub transport failed")
+impl Operation {
+    fn graphql(read: bool) -> Self {
+        if read {
+            Self::Read("GraphQL query")
+        } else {
+            Self::Write("GraphQL write")
+        }
     }
 }
 
-impl std::error::Error for TransientTransport {}
+#[derive(Clone, Copy, Debug)]
+enum TransportCategory {
+    Connect,
+    Timeout,
+    Reset,
+    Tls,
+    Body,
+    Other,
+}
+
+impl TransportCategory {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::Timeout => "timeout",
+            Self::Reset => "reset",
+            Self::Tls => "tls",
+            Self::Body => "body",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// A redacted diagnostic. Never retain the underlying client error: its
+/// display, debug representation or source chain can include request data.
+#[derive(Debug)]
+struct TransportFailure {
+    operation: Operation,
+    category: TransportCategory,
+    status: Option<u16>,
+    transient: bool,
+}
+
+impl std::fmt::Display for TransportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (name, suffix) = match self.operation {
+            Operation::Read(name) => (name, ""),
+            Operation::Write(name) => (name, "; write outcome unknown"),
+        };
+        write!(
+            f,
+            "GitHub {name} transport failed ({})",
+            self.category.label()
+        )?;
+        if let Some(status) = self.status {
+            write!(f, "; GitHub HTTP status {status}")?;
+        }
+        f.write_str(suffix)
+    }
+}
+
+impl std::error::Error for TransportFailure {}
+
+pub(crate) fn is_transient_transport(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<TransportFailure>()
+        .is_some_and(|failure| failure.transient)
+}
+
+#[cfg(test)]
+pub(crate) fn test_transport_failure() -> anyhow::Error {
+    transport_error(ureq::Error::ConnectionFailed, Operation::Read("REST GET"))
+}
 
 /// An opted-in read ran out of transport retries. Only item-scoped reads
 /// may defer on this error; a lost write response is never marked this way.
@@ -759,7 +826,9 @@ impl Client {
         }
         self.requests
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let response = request.call().map_err(transport_error)?;
+        let response = request
+            .call()
+            .map_err(|error| transport_error(error, Operation::Read("REST GET")))?;
         self.api.observe_headers(response.headers());
         Ok(response)
     }
@@ -781,6 +850,7 @@ impl Client {
     }
 
     fn download_once(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        let operation = Operation::Read("download");
         let path = url.trim_start_matches(API_ROOT);
         self.requests
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -794,7 +864,7 @@ impl Client {
             .max_redirects(0)
             .build()
             .call()
-            .map_err(transport_error)?;
+            .map_err(|error| transport_error(error, operation))?;
         self.api.observe_headers(response.headers());
         let status = response.status().as_u16();
         if status == 401 {
@@ -815,7 +885,7 @@ impl Client {
                 .get(&location)
                 .header("User-Agent", "agent-board")
                 .call()
-                .map_err(transport_error)?;
+                .map_err(|error| transport_error(error, operation))?;
         }
         let status = response.status().as_u16();
         ensure!(
@@ -827,8 +897,8 @@ impl Client {
             .with_config()
             .limit(limit)
             .read_to_vec()
-            .map_err(body_transport_error)
-            .with_context(|| format!("GET {path}: body unreadable or over {limit} bytes"))
+            .map_err(|error| body_transport_error(error, operation, status, true))
+            .with_context(|| format!("download body unreadable or over {limit} bytes"))
     }
 
     fn with_token(token: String) -> Self {
@@ -936,8 +1006,8 @@ impl Limits {
 }
 
 /// One POST of JSON to the API: [`Https`] live, a fake in tests.
-pub(crate) trait Http {
-    async fn post(&self, url: &str, body: &[u8]) -> Result<Reply>;
+trait Http {
+    async fn post(&self, url: &str, body: &[u8], operation: Operation) -> Result<Reply>;
 }
 
 /// reqwest with the token, its TLS client built at the first request.
@@ -971,7 +1041,7 @@ fn https_builder() -> Result<reqwest::ClientBuilder> {
 }
 
 impl Http for Https {
-    async fn post(&self, url: &str, body: &[u8]) -> Result<Reply> {
+    async fn post(&self, url: &str, body: &[u8], operation: Operation) -> Result<Reply> {
         let client = self
             .client
             .get_or_try_init(|| async { https_client() })
@@ -983,13 +1053,13 @@ impl Http for Https {
             .body(body.to_vec())
             .send()
             .await
-            .map_err(async_transport_error)?;
-        self.reply(response).await
+            .map_err(|error| async_transport_error(error, operation, None))?;
+        self.reply(response, operation).await
     }
 }
 
 impl Https {
-    async fn reply(&self, mut response: reqwest::Response) -> Result<Reply> {
+    async fn reply(&self, mut response: reqwest::Response, operation: Operation) -> Result<Reply> {
         let limits = Limits::read(|name| {
             response
                 .headers()
@@ -1005,13 +1075,11 @@ impl Https {
             return Err(authentication_rejected());
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| {
-            if (200..300).contains(&status) {
-                async_transport_error(error)
-            } else {
-                anyhow::anyhow!("GitHub transport failed")
-            }
-        })? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| async_transport_error(error, operation, Some(status)))?
+        {
             ensure!(
                 body.len() + chunk.len() <= RESPONSE_BYTES,
                 "GitHub response over {RESPONSE_BYTES} bytes"
@@ -1031,7 +1099,7 @@ impl Https {
 /// limit retried at most [`RATE_LIMIT_RETRIES`] times within
 /// [`RATE_LIMIT_WAIT`] ([`Backoff`]). An operation's request budget
 /// is its own ([`GitHub::snapshot_with_policy`]).
-pub(crate) struct Api<H = Https> {
+struct Api<H = Https> {
     /// Includes an absent/invalid first header: later responses cannot replace it.
     expiration: std::sync::Arc<std::sync::OnceLock<Option<OffsetDateTime>>>,
     requests: std::sync::atomic::AtomicUsize,
@@ -1087,7 +1155,7 @@ impl<H: Http> Api<H> {
                 let _slot = self.in_flight.acquire().await?;
                 self.requests
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.http.post(url, body).await
+                self.http.post(url, body, Operation::graphql(read)).await
             };
             let now = tokio::time::Instant::now().into_std();
             let reply = match reply {
@@ -1264,7 +1332,7 @@ impl Backoff {
 
     pub(crate) fn transport(&mut self, error: anyhow::Error, now: Instant) -> Result<Duration> {
         if !self.retry_transport
-            || !error.is::<TransientTransport>()
+            || !is_transient_transport(&error)
             || error.is::<ReadTransportExhausted>()
         {
             return Err(error);
@@ -1403,55 +1471,137 @@ fn transient_io(error: &std::io::Error) -> bool {
     )
 }
 
-fn async_transport_error(error: reqwest::Error) -> anyhow::Error {
-    let mut cause = std::error::Error::source(&error);
-    while let Some(source) = cause {
-        if source
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(transient_io)
-            || source.downcast_ref::<hyper::Error>().is_some_and(|error| {
-                error.is_incomplete_message() || error.is_closed() || error.is_body_write_aborted()
-            })
-        {
-            return TransientTransport.into();
-        }
-        cause = source.source();
-    }
-    if error.is_timeout() {
-        TransientTransport.into()
-    } else {
-        anyhow::anyhow!("GitHub transport failed")
+fn io_category(error: &std::io::Error, reading_body: bool) -> Option<TransportCategory> {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::TimedOut => Some(TransportCategory::Timeout),
+        ErrorKind::ConnectionRefused => Some(TransportCategory::Connect),
+        ErrorKind::UnexpectedEof if reading_body => Some(TransportCategory::Body),
+        _ if transient_io(error) => Some(TransportCategory::Reset),
+        _ => None,
     }
 }
 
-fn transport_error(error: ureq::Error) -> anyhow::Error {
+fn async_transport_error(
+    error: reqwest::Error,
+    operation: Operation,
+    status: Option<u16>,
+) -> anyhow::Error {
+    let timed_out = error.is_timeout();
+    let mut transient = timed_out;
+    let mut category = transient.then_some(TransportCategory::Timeout);
+    let reading_body = status.is_some() || error.is_body();
+    let mut cause = std::error::Error::source(&error);
+    while let Some(source) = cause {
+        if let Some(io) = source.downcast_ref::<std::io::Error>() {
+            transient |= transient_io(io);
+            category = category.or_else(|| io_category(io, reading_body));
+        }
+        if !timed_out
+            && (source.is::<rustls::Error>()
+                || source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(rustls_io))
+        {
+            category = Some(TransportCategory::Tls);
+        }
+        if source.downcast_ref::<hyper::Error>().is_some_and(|error| {
+            error.is_incomplete_message() || error.is_closed() || error.is_body_write_aborted()
+        }) {
+            transient = true;
+        }
+        cause = source.source();
+    }
+    let category = category.unwrap_or_else(|| {
+        if reading_body {
+            TransportCategory::Body
+        } else if error.is_connect() {
+            TransportCategory::Connect
+        } else if transient {
+            TransportCategory::Reset
+        } else {
+            TransportCategory::Other
+        }
+    });
+    TransportFailure {
+        operation,
+        category,
+        status,
+        // A failed refusal body was never eligible for a transport retry.
+        transient: transient && status.is_none_or(|code| (200..300).contains(&code)),
+    }
+    .into()
+}
+
+fn rustls_io(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<rustls::Error>())
+}
+
+fn transport_error(error: ureq::Error, operation: Operation) -> anyhow::Error {
     match error {
         ureq::Error::StatusCode(401) => authentication_rejected(),
         ureq::Error::StatusCode(403) => anyhow::anyhow!(
             "GitHub denied access: check Organization Projects read/write permission, repository Issues read/write permission, organization approval and rate limits"
         ),
         ureq::Error::StatusCode(code) => anyhow::anyhow!("GitHub HTTP status {code}"),
-        error if transient_transport(&error) => TransientTransport.into(),
-        _ => anyhow::anyhow!("GitHub transport failed"),
+        error => ureq_transport_failure(error, operation, None, true),
     }
 }
 
-fn response_json(body: &mut ureq::Body) -> Result<Value> {
-    body.read_json().map_err(body_transport_error)
+fn ureq_transport_failure(
+    error: ureq::Error,
+    operation: Operation,
+    status: Option<u16>,
+    allow_transient: bool,
+) -> anyhow::Error {
+    let fallback = if status.is_some() {
+        TransportCategory::Body
+    } else {
+        TransportCategory::Other
+    };
+    let category = match &error {
+        ureq::Error::Timeout(_) => TransportCategory::Timeout,
+        ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectProxyFailed(_) => TransportCategory::Connect,
+        ureq::Error::Tls(_)
+        | ureq::Error::Rustls(_)
+        | ureq::Error::Pem(_)
+        | ureq::Error::TlsRequired => TransportCategory::Tls,
+        ureq::Error::Io(error) if rustls_io(error) => TransportCategory::Tls,
+        ureq::Error::Io(error) => io_category(error, status.is_some()).unwrap_or(fallback),
+        ureq::Error::BodyExceedsLimit(_) => TransportCategory::Body,
+        _ => fallback,
+    };
+    TransportFailure {
+        operation,
+        category,
+        status,
+        transient: allow_transient && transient_transport(&error),
+    }
+    .into()
 }
 
-fn body_transport_error(error: ureq::Error) -> anyhow::Error {
+fn response_json(body: &mut ureq::Body, operation: Operation, status: u16) -> Result<Value> {
+    body.read_json()
+        .map_err(|error| body_transport_error(error, operation, status, true))
+}
+
+fn body_transport_error(
+    error: ureq::Error,
+    operation: Operation,
+    status: u16,
+    allow_transient: bool,
+) -> anyhow::Error {
     // Streaming JSON can wrap the reader's I/O error. A syntactically
     // incomplete JSON document from a complete body is not a disconnect.
     let error = match error {
         ureq::Error::Json(e) if e.is_io() => ureq::Error::from(std::io::Error::from(e)),
         error => error,
     };
-    if transient_transport(&error) {
-        TransientTransport.into()
-    } else {
-        error.into()
-    }
+    ureq_transport_failure(error, operation, Some(status), allow_transient)
 }
 
 pub(crate) fn response_data(response: Value) -> Result<Value> {
@@ -1531,6 +1681,8 @@ fn decode_response_data(response: Value, classify_execution: bool) -> Result<Val
 
 impl Transport for Client {
     fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        let read = graphql_read(query);
+        let operation = Operation::graphql(read);
         let request = json!({"query":query,"variables":variables});
         let send = || {
             self.requests
@@ -1541,14 +1693,14 @@ impl Transport for Client {
                 .header("Authorization", &format!("Bearer {}", self.token))
                 .header("User-Agent", "agent-board")
                 .send_json(&request)
-                .map_err(transport_error)?;
+                .map_err(|error| transport_error(error, operation))?;
             self.api.observe_headers(response.headers());
             let status = response.status().as_u16();
             if status == 401 {
                 return Err(authentication_rejected());
             }
             let limits = Limits::of(response.headers());
-            let body = match response_json(response.body_mut()) {
+            let body = match response_json(response.body_mut(), operation, status) {
                 Ok(body) => body,
                 Err(_) if !(200..300).contains(&status) => json!({}),
                 Err(error) => return Err(error).context("decode GitHub GraphQL response"),
@@ -1556,8 +1708,7 @@ impl Transport for Client {
             let wait = rate_limited(status, &limits, &body, SystemTime::now());
             Ok(((status, body), wait))
         };
-        let ((status, body), gave_up) =
-            retrying(self.backoff(graphql_read(query)), send, std::thread::sleep)?;
+        let ((status, body), gave_up) = retrying(self.backoff(read), send, std::thread::sleep)?;
         http_response_data(status, body).map_err(|error| given_up(error, gave_up))
     }
 }
@@ -1627,16 +1778,23 @@ impl crate::poll::Rest for Client {
             }
         };
         let send = || {
-            let mut response = match method {
+            let (operation, builder) = match method {
                 // Unconditional, with its status for the caller to judge.
-                "GET" => request(self.agent.get(url).force_send_body()),
-                "POST" => request(self.agent.post(url)),
-                "PATCH" => request(self.agent.patch(url)),
-                "PUT" => request(self.agent.put(url)),
-                "DELETE" => request(self.agent.delete(url).force_send_body()),
+                "GET" => (
+                    Operation::Read("REST GET"),
+                    self.agent.get(url).force_send_body(),
+                ),
+                "POST" => (Operation::Write("REST POST"), self.agent.post(url)),
+                "PATCH" => (Operation::Write("REST PATCH"), self.agent.patch(url)),
+                "PUT" => (Operation::Write("REST PUT"), self.agent.put(url)),
+                "DELETE" => (
+                    Operation::Write("REST DELETE"),
+                    self.agent.delete(url).force_send_body(),
+                ),
                 _ => anyhow::bail!("unsupported method {method}"),
-            }
-            .map_err(transport_error)?;
+            };
+            let mut response =
+                request(builder).map_err(|error| transport_error(error, operation))?;
             self.api.observe_headers(response.headers());
             let status = response.status().as_u16();
             if status == 401 {
@@ -1644,17 +1802,14 @@ impl crate::poll::Rest for Client {
             }
             let limits = Limits::of(response.headers());
             // 204 (a dispatch without run details) has no body.
-            let text = response
-                .body_mut()
-                .read_to_string()
-                .map_err(|error| {
-                    if method == "GET" && (200..300).contains(&status) {
-                        body_transport_error(error)
-                    } else {
-                        error.into()
-                    }
-                })
-                .with_context(|| format!("read {method} {path}"))?;
+            let text = response.body_mut().read_to_string().map_err(|error| {
+                body_transport_error(
+                    error,
+                    operation,
+                    status,
+                    method == "GET" && (200..300).contains(&status),
+                )
+            })?;
             let body = if text.trim().is_empty() {
                 Value::Null
             } else {
@@ -1701,7 +1856,7 @@ impl crate::poll::Rest for Client {
                 .flatten()
                 .or(server_error(status).then_some(Wait::Server));
             let body = if (200..300).contains(&status) {
-                response_json(response.body_mut()).with_context(|| format!("decode GET {path}"))?
+                response_json(response.body_mut(), Operation::Read("REST GET"), status)?
             } else {
                 Value::Null
             };
@@ -1786,7 +1941,11 @@ impl NotificationsReader {
         let (etag, poll_interval) = (header("etag"), header("x-poll-interval"));
         let limits = Limits::of(response.headers());
         let body = match status {
-            200 => response_json(response.body_mut()).context("decode GET notifications")?,
+            200 => response_json(
+                response.body_mut(),
+                Operation::Read("GET notifications"),
+                status,
+            )?,
             // Only a refusal's body says whether it is a rate limit's.
             403 | 429 => response.body_mut().read_json().unwrap_or(Value::Null),
             _ => Value::Null,
@@ -2996,7 +3155,8 @@ mod tests {
             .header(TOKEN_EXPIRATION_HEADER, "2026-12-31 00:00:00 UTC")
             .body(vec![b' '; RESPONSE_BYTES + 1])
             .unwrap();
-        assert!(api.http.reply(response.into()).await.is_err());
+        let operation = Operation::graphql(true);
+        assert!(api.http.reply(response.into(), operation).await.is_err());
         assert_eq!(
             api.expiration.get().copied().flatten(),
             token_expiration("2026-12-31T00:00:00Z")
@@ -3004,7 +3164,7 @@ mod tests {
         let later = ureq::http::Response::builder()
             .body(Vec::<u8>::new())
             .unwrap();
-        api.http.reply(later.into()).await.unwrap();
+        api.http.reply(later.into(), operation).await.unwrap();
         assert_eq!(
             api.expiration.get().copied().flatten(),
             token_expiration("2026-12-31T00:00:00Z")
@@ -3036,7 +3196,7 @@ mod tests {
     }
 
     impl Http for Scripted {
-        async fn post(&self, _: &str, _: &[u8]) -> Result<Reply> {
+        async fn post(&self, _: &str, _: &[u8], operation: Operation) -> Result<Reply> {
             self.posts.set(self.posts.get() + 1);
             self.in_flight.set(self.in_flight.get() + 1);
             self.peak.set(self.peak.get().max(self.in_flight.get()));
@@ -3044,7 +3204,7 @@ mod tests {
             self.in_flight.set(self.in_flight.get() - 1);
             if self.disconnects.get() > 0 {
                 self.disconnects.set(self.disconnects.get() - 1);
-                return Err(TransientTransport.into());
+                return Err(transport_error(ureq::Error::ConnectionFailed, operation));
             }
             Ok(self.replies.borrow_mut().pop_front().unwrap_or(Reply {
                 status: 200,
@@ -3464,8 +3624,14 @@ mod tests {
                 assert_eq!(result.unwrap(), json!({"ok":true}));
             } else {
                 let error = result.unwrap_err();
-                assert!(error.is::<TransientTransport>(), "{error:#}");
+                assert!(is_transient_transport(&error), "{error:#}");
                 assert_eq!(error.is::<ReadTransportExhausted>(), exhausted, "{error:#}");
+                let expected = if graphql_read(document) {
+                    "GitHub GraphQL query transport failed (connect)"
+                } else {
+                    "GitHub GraphQL write transport failed (connect); write outcome unknown"
+                };
+                assert!(format!("{error:#}").ends_with(expected), "{error:#}");
             }
             assert_eq!(api.http.posts.get(), sends);
             assert_eq!(start.elapsed().as_secs(), waited + sends as u64);
@@ -3491,7 +3657,7 @@ mod tests {
                     } else if hard {
                         Err(AuthenticationRequired.into())
                     } else {
-                        Err(TransientTransport.into())
+                        Err(test_transport_failure())
                     }
                 },
                 |wait| waited.push(wait.as_secs()),
@@ -3612,17 +3778,36 @@ mod tests {
         use std::net::TcpListener;
         const TRUNCATED: &[u8] =
             b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{";
+        const TRUNCATED_REFUSAL: &[u8] =
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\nX-Test: header-detail\r\nConnection: close\r\n\r\nbody-detail";
         const MALFORMED: &[u8] =
             b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{";
         const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-        for (first, read, second) in [
-            (&b""[..], true, Some(OK)),
-            (TRUNCATED, true, Some(OK)),
-            (TRUNCATED, false, None),
-            (MALFORMED, true, None),
+        for (first, read, second, failure) in [
+            (&b""[..], true, Some(OK), None),
+            (TRUNCATED, true, Some(OK), None),
+            (
+                TRUNCATED,
+                false,
+                None,
+                Some((
+                    true,
+                    "GitHub GraphQL write transport failed (body); GitHub HTTP status 200; write outcome unknown",
+                )),
+            ),
+            (
+                TRUNCATED_REFUSAL,
+                true,
+                None,
+                Some((
+                    false,
+                    "GitHub GraphQL query transport failed (body); GitHub HTTP status 403",
+                )),
+            ),
+            (MALFORMED, true, None, None),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
+            let url = format!("http://{}/url-detail", listener.local_addr().unwrap());
             let served = std::thread::spawn(move || {
                 for reply in std::iter::once(first).chain(second) {
                     let (mut socket, _) = listener.accept().unwrap();
@@ -3648,7 +3833,15 @@ mod tests {
                 .unwrap();
             api.retry_read_transport = true;
             let result = api.post(&url, b"{}", read).await;
-            if read {
+            if let Some((transient, expected)) = failure {
+                let error = result.err().unwrap();
+                assert_eq!(format!("{error:#}"), expected);
+                assert_eq!(is_transient_transport(&error), transient);
+                assert!(!error.is::<ReadTransportExhausted>());
+                for detail in ["url-detail", "header-detail", "body-detail"] {
+                    assert!(!format!("{error:?}").contains(detail));
+                }
+            } else {
                 let (reply, _) = result.unwrap();
                 assert_eq!(
                     reply.body,
@@ -3658,8 +3851,6 @@ mod tests {
                         &b"{"[..]
                     }
                 );
-            } else {
-                assert!(result.err().unwrap().is::<TransientTransport>());
             }
             assert_eq!(
                 api.requests.load(std::sync::atomic::Ordering::Relaxed),
@@ -3862,24 +4053,29 @@ mod tests {
     }
 
     #[test]
-    fn transient_transport_error_table() {
+    fn transport_error_category_table() {
         use std::io::{Error, ErrorKind};
-        for (error, transient) in [
-            (ureq::Error::HostNotFound, true),
-            (ureq::Error::Io(ErrorKind::ConnectionReset.into()), true),
-            (ureq::Error::Io(ErrorKind::TimedOut.into()), true),
-            (ureq::Error::Io(ErrorKind::InvalidData.into()), false),
-            (ureq::Error::Tls("verification failed"), false),
-            (ureq::Error::StatusCode(503), false),
+        const DETAIL: &str = "internal transport details";
+        for (error, category, transient) in [
+            (ureq::Error::HostNotFound, "connect", true),
+            (
+                ureq::Error::Io(Error::new(ErrorKind::ConnectionReset, DETAIL)),
+                "reset",
+                true,
+            ),
+            (ureq::Error::Io(ErrorKind::TimedOut.into()), "timeout", true),
+            (ureq::Error::BadUri(DETAIL.into()), "other", false),
+            (ureq::Error::Tls(DETAIL), "tls", false),
+            (ureq::Error::BodyExceedsLimit(5), "body", false),
         ] {
-            let error = transport_error(error);
-            assert_eq!(error.is::<TransientTransport>(), transient, "{error:#}");
+            let error = transport_error(error, Operation::Read("REST GET"));
+            assert_eq!(
+                format!("{error:#}"),
+                format!("GitHub REST GET transport failed ({category})")
+            );
+            assert_eq!(is_transient_transport(&error), transient, "{error:#}");
+            assert!(!format!("{error:?}").contains(DETAIL));
         }
-        let reset = Error::new(ErrorKind::ConnectionReset, "internal transport details");
-        assert_eq!(
-            transport_error(ureq::Error::Io(reset)).to_string(),
-            "GitHub transport failed"
-        );
     }
 
     #[test]
@@ -3912,9 +4108,14 @@ mod tests {
                 .build()
                 .into();
             let mut response = agent.get(format!("http://{addr}")).call().unwrap();
-            let error = response_json(response.body_mut()).unwrap_err();
+            let error =
+                response_json(response.body_mut(), Operation::Read("REST GET"), 200).unwrap_err();
             serve.join().unwrap();
-            assert_eq!(error.is::<TransientTransport>(), transient, "{error:#}");
+            assert_eq!(is_transient_transport(&error), transient, "{error:#}");
+            assert_eq!(
+                error.to_string(),
+                "GitHub REST GET transport failed (body); GitHub HTTP status 200"
+            );
         }
     }
 
@@ -3950,9 +4151,18 @@ mod tests {
             );
         }
         for (status, authentication) in [(401, true), (403, false), (429, false), (500, false)] {
-            let error = transport_error(ureq::Error::StatusCode(status)).context("request");
+            let error =
+                transport_error(ureq::Error::StatusCode(status), Operation::Read("REST GET"))
+                    .context("request");
             assert_eq!(error.is::<AuthenticationRequired>(), authentication);
             assert_eq!(error.is::<HttpAuthenticationRejected>(), authentication);
+            assert!(!error.is::<TransportFailure>());
+            let expected = if status == 403 {
+                "GitHub denied access:".to_owned()
+            } else {
+                format!("GitHub HTTP status {status}")
+            };
+            assert!(format!("{error:#}").contains(&expected));
         }
         for (response, authentication) in [
             (

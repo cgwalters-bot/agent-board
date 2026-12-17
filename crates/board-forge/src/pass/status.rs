@@ -655,9 +655,14 @@ mod tests {
 
     #[test]
     fn promotion_handoff_transport_exhaustion_defers_only_with_retry_enabled() {
-        use crate::github::{ReadTransportExhausted, TransientTransport};
+        use crate::github::{
+            ReadTransportExhausted, is_transient_transport, test_transport_failure,
+        };
 
         const REPO: &str = "cgwalters-forge/composefs-rs";
+        let diagnostic = format!(
+            "promotion handoff deferred: {REPO}#33: reading handoff API: {ReadTransportExhausted}: GitHub REST GET transport failed (connect)"
+        );
         let (mut replay, mut config) = crate::promote::tests::handoff_scenario();
         replay.requests.push(json!({
             "request": {"get": format!("{API_ROOT}repos/{REPO}/issues/30/timeline?per_page=100&page=1")},
@@ -676,7 +681,7 @@ mod tests {
             fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
                 if url.ends_with("/pulls/33") {
                     self.reads.set(self.reads.get() + 1);
-                    let error = anyhow::Error::from(TransientTransport);
+                    let error = test_transport_failure();
                     return Err(if self.retried {
                         error.context(ReadTransportExhausted)
                     } else {
@@ -722,10 +727,8 @@ mod tests {
             let result = enrich(&mut items);
             if enabled {
                 assert_eq!(
-                    result.unwrap(),
-                    [format!(
-                        "promotion handoff deferred: {REPO}#33: {ReadTransportExhausted}"
-                    )]
+                    result.unwrap().as_slice(),
+                    std::slice::from_ref(&diagnostic)
                 );
                 assert!(enrich(&mut recheck).unwrap().is_empty());
                 let mut cached = BoardRead {
@@ -770,7 +773,7 @@ mod tests {
                     ));
                 }
             } else {
-                assert!(result.unwrap_err().is::<TransientTransport>());
+                assert!(is_transient_transport(&result.unwrap_err()));
             }
             assert_eq!(client.reads.get(), 1);
 
@@ -792,7 +795,7 @@ mod tests {
                     crate::promote::handoff::enrich(&budgeted, &config, &mut items).unwrap(),
                     [
                         "promotion handoff deferred: budget".into(),
-                        format!("promotion handoff deferred: {REPO}#33: {ReadTransportExhausted}"),
+                        diagnostic.clone(),
                     ]
                 );
             }

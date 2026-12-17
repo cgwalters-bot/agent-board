@@ -194,7 +194,7 @@ fn assess(
             Err(error) if pass::budget_spent(&error) => return Err(error),
             // A deferred candidate is not a policy verdict for the next PR.
             Err(error)
-                if error.is::<crate::github::TransientTransport>() && policies.defer_transport =>
+                if crate::github::is_transient_transport(&error) && policies.defer_transport =>
             {
                 return Err(error);
             }
