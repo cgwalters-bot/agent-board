@@ -5,7 +5,7 @@ use crate::pass::{ClosingPull, Facts, Promotion};
 use serde::{Deserialize, Serialize};
 
 pub(super) const SCHEMA: &str = "agent-board/promoted/v1";
-pub(super) const FENCE: &str = "agent-board-promoted";
+pub(crate) const FENCE: &str = "agent-board-promoted";
 pub(crate) const STATUS: &str = "<!-- agent-board-promote-status -->";
 
 /// Marks the bot's comment saying on fork PR `repo#n`'s source issue, which

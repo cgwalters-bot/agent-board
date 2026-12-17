@@ -170,6 +170,108 @@ ambiguous comment write stays charged under the existing accounting rules.
 The [poll alone admits and dispatches](pass/reviews.md#refreshing-stale-changes-requested-reviews)
 the review. Leave the cap off until the separately reviewed caller pilot passes.
 
+### Lost runners
+
+A dispatch run whose runner GitHub lost leaves its plan recorded as
+dispatched, so the pass never starts it again without a person. A rerun would
+replay the old run's inputs under the admission of the day it started; this
+request instead gives the plan back to the pass. `agent.dailyCaps.redispatch_lost`
+defaults to zero. A request names `repository`, `item` and `run`, the dispatch
+run's ID, and nothing else.
+
+The run must be the configured dispatch workflow's, on the item, ended on
+attempt 1, and its agent's step must have failed. Any other run is the
+pass's own to rerun and release with `starts`, as it reads
+[whether the agent started](pass/start-failures.md#start-failures): one
+whose agent's step GitHub left in progress counts as not started, so this
+request does not take it, and without `starts` it waits for a person. A failed run is taken only where `agent.passConfig`
+names the pass's configuration and it does not set `reruns`, with which the
+pass reruns a failed run once itself. No job that
+publishes outputs may have started a step. In agentic-job's workflows only
+`run / apply / apply` and `run / submit` hold the write scopes that do; the
+agent job reads only, and the status comment jobs write nothing of the
+agent's. A job of any other name refuses, as it may publish, and every job
+but the agent's must have succeeded or been skipped. The evidence of a loss
+takes one of two shapes. A run that failed carries only GitHub's failure
+annotation that the runner `… lost communication with the server` or
+`received a shutdown signal` on the agent job; all of its annotations are
+read, up to 1,000, and a longer list refuses. A run that was cancelled has
+the agent step's one failure annotation `Process completed with exit code
+143.`, and the job's log has the runner's `##[error]The runner has received a
+shutdown signal` line. A cancel by a person or a bot (`The run was canceled
+by @…`, or `The operation was canceled`) refuses. The agent's own output can
+print GitHub's words, so an agent could fake a loss; the most that gains is
+one more dispatch of its own plan, under today's admission and caps. The
+item's newest plan, from the operator
+or the bot, must be a hosted implement plan for that item, as the pass
+releases only those, with exactly one dispatch record, the bot's own and
+edited by no one else, naming that run. A batch's primary record reads as a
+single dispatch's, so the run's own task, its one artifact named
+`WORKFLOW-KIND-task` that its target job uploads before the agent runs, is
+read too: a run whose task says `Batched run:` refuses, as releasing the
+primary alone would leave its other issues recorded as dispatched. So does a
+run whose task has expired, after the caller's artifact retention (a day in
+tracker's). Its kind must still be
+one of `agent.kinds`. A newer plan, another run, a second record or missing
+evidence refuses. The supervisor's own dispatch admission must pass as it
+does today: an open, unheld issue with no supervisor note, an approved epic
+parent, no run in flight, and not a bug the supervisor filed, whose
+implementation is the pass's own from its triage plan (so such a plan is not
+recovered here). One recovery per item per batch, and none beside a dispatch
+of it.
+
+The executor reads all of it again before writing, then edits the bot's
+record: its first line becomes `<!-- agent-board-redispatched: PLAN-ID -->`
+and its text says the run lost its runner. Without the dispatch marker the
+plan is undispatched, as when the pass releases a run that failed before its
+agent started, and the pass starts it on a later pass within its own caps,
+WIP, pools and leases. The marker is the plan's one recovery: a plan with one
+is refused again, so a run lost after it waits for a person or a new plan.
+Nothing is rerun, and no workflow input is copied.
+
+### Operator decisions
+
+`record_decision` puts the operator's decision on a pull request of the bot's,
+so that a later run or reviewer reading it sees it. The agent names only
+`repository`, `item` (the pull request) and `source`, the URL of the
+operator's comment (`https://github.com/OWNER/REPO/issues/N#issuecomment-ID`,
+or `/pull/N`). The executor reads the comment and quotes it: an injected agent
+cannot put words in the operator's mouth or point at someone else's.
+`agent.dailyCaps.record_decision` defaults to zero.
+
+The comment must be the configured operator's, a user account, unedited by
+GitHub's edit record as well as its timestamps, and in the pull request's
+repository, which must be public. Only the operator's own comment ties the
+decision to the pull request: it is on the pull request itself, or its text
+names the pull request as a word, `#N` or
+`https://github.com/OWNER/REPO/pull/N`, so `#14` does not name #1460. The
+bot's runs write the description's `Closes` and `Part of` lines, so those tie
+nothing; a decision not tied this way stays with a person. The URL's route,
+`issues` or `pull`, says which of the two GitHub's edit record is read from.
+The pull request must be open and the bot's, in our space
+(`dispatchRepo`'s owner or the bot's). A quote with a code fence, an HTML
+comment marker, a supervisor note, promotion's receipt name or another
+decision's marker is refused. The executor writes a hidden
+`<!-- agent-board-decision: COMMENT-ID -->` line, `Quoted from`, the
+operator's login and the source URL, then the quote with each line after
+`> ` in a `text` code block, so that it links, mentions and renders nothing.
+It does not call the quote a decision: a comment that only names the pull
+request in passing reads as what it is.
+
+The executor posts the decision as one comment on the pull request, signed as
+its other comments are, and never edits the description, which runs and
+promotion write and whose closing keywords merge acts on. The pull request is
+in a followed repository that is not a fork, or is a draft in an admitted
+midstream fork (promotion's own check: a fork with `origin: fork` and the
+`bot-midstream` topic), where the comment stays out of what promotion
+publishes upstream. The poll does not quote it into fix briefs; runs and
+reviewers that read the conversation see it. Nothing is written upstream. A
+decision already recorded (its marker in a bot comment on the pull request)
+is skipped before and again at the write, and a skip is not charged.
+
+A release enables neither: a caller sets the request's cap in its supervisor
+file.
+
 ### Triggering the agent
 
 `supervise trigger` decides whether the agent
@@ -781,6 +883,8 @@ A complete supervisor file:
       "clear_needs_human": 4,
       "release_listed": 10,
       "refresh_review": 0,
+      "redispatch_lost": 0,
+      "record_decision": 0,
       "replace_state": 4,
       "status_update": 1
     },
@@ -932,6 +1036,8 @@ The examples below show all fields for each action; none accepts extra fields.
 {"type":"supervisor_action","action":"clear_needs_human","repository":"OWNER/repo","item":5,"evidence":"operator_comment","comment":901}
 {"type":"supervisor_action","action":"clear_needs_human","repository":"OWNER/repo","item":6,"evidence":"closed"}
 {"type":"supervisor_action","action":"release_listed","repository":"OWNER/repo","item":7}
+{"type":"supervisor_action","action":"redispatch_lost","repository":"OWNER/repo","item":1,"run":456}
+{"type":"supervisor_action","action":"record_decision","repository":"OWNER/repo","item":8,"source":"https://github.com/OWNER/repo/issues/1#issuecomment-901"}
 {"type":"supervisor_action","action":"replace_state","body":"Arbitrary memory, including structured state."}
 {"type":"supervisor_action","action":"status_update","status":"on-track","summary":"What it means.","notes":{"OWNER/repo#1":"Why it matters."}}
 ```
@@ -1144,7 +1250,8 @@ Epics and the requests, log and state issues are never ordinary request targets;
 only the text-free `plan_epic` may request an epic's planning.
 Only `replace_state` can edit state. The executor never merges, enqueues,
 changes variables, reads secrets, edits other issue bodies, or closes pull
-requests. The existing first-attempt gate and stop-on-first-write-failure apply
+requests; `redispatch_lost` only edits the bot's dispatch record. The
+existing first-attempt gate and stop-on-first-write-failure apply
 to every kind. A failed or interrupted write consumes its reserved cap, because
 it may have reached GitHub.
 

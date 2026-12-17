@@ -9,6 +9,9 @@ mod judgment_tests;
 #[path = "handback_tests.rs"]
 mod handback_tests;
 
+#[path = "request_tests.rs"]
+mod request_tests;
+
 fn pools() -> Value {
     json!({"large": {"agent": "a", "model": "m", "budget": "1"}, "small": {}})
 }
@@ -384,6 +387,10 @@ impl Api for Fake {
         }
         let n = variables["number"].as_u64().unwrap();
         if query.contains("pullRequest(number:") {
+            // A pull request's comments, where a test sets them.
+            if let Some(pull) = self.objects.get(&format!("pull request {n}")) {
+                return Ok(json!({"repository": {"pullRequest": pull}}));
+            }
             let late = self.objects.get("late conflict").filter(|_| {
                 self.calls.borrow().iter().any(|(m, path, _)| {
                     m == "POST" && path == "/repos/example/operator/issues/7/comments"
@@ -396,8 +403,18 @@ impl Api for Fake {
         Ok(json!({"repository": {"issue": self.issues.get(&n).cloned().unwrap_or(Value::Null)}}))
     }
 
-    fn download(&self, _: &str, _: u64) -> Result<Vec<u8>> {
-        panic!("the executor downloads nothing")
+    fn download(&self, path: &str, _: u64) -> Result<Vec<u8>> {
+        // A log as text, or an archive as its bytes.
+        let found = self.objects.get(path);
+        if let Some(bytes) = found.and_then(Value::as_array) {
+            return Ok(bytes
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|b| b as u8)
+                .collect());
+        }
+        let log = found.and_then(Value::as_str);
+        Ok(log.with_context(|| format!("no log at {path}"))?.into())
     }
 
     fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value> {

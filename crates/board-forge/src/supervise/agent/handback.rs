@@ -212,8 +212,7 @@ impl Ledger {
         }
         self.entries.retain(|e| {
             !(e.line.ends_with(": not attempted")
-                || e.action == crate::poll::review_refresh::ACTION
-                    && e.line.starts_with("skipped "))
+                || super::judgment::skips_alone(&e.action) && e.line.starts_with("skipped "))
         });
     }
 }
