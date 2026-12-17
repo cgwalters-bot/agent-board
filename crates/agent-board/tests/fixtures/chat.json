@@ -1,0 +1,11 @@
+{
+  "repository": "example-org/automation",
+  "workflow": "supervisor.yml",
+  "gitRef": "main",
+  "supervisor": true,
+  "pool": "standard",
+  "idleMinutes": 10,
+  "issue": 42,
+  "publisher": "github-actions[bot]",
+  "tailnetDomain": "example.ts.net"
+}

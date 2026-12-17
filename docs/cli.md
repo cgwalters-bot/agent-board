@@ -26,6 +26,7 @@ Commands:
 - [`run`](#agent-board-run): Propose run field updates, or write them with --apply
 - [`request`](#agent-board-request): Prepare an operator-approved workflow dispatch (no network writes)
 - [`dispatch`](#agent-board-dispatch): Start the job an issue's newest accepted plan comment proposes, once (--dry-run prints the request)
+- [`chat`](#agent-board-chat): Start an interactive hosted session and attach with agentic-job (preview unless --apply)
 - [`pools`](#agent-board-pools): Resolve deployment-owned pool settings (offline; no inference or writes)
 - [`eval`](#agent-board-eval): Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md)
 - [`overlap`](#agent-board-overlap): The open pull requests of -R, of any author, and the implement runs in flight that share a path with a change, with their age and last activity and which drafts are stale, as the dispatch overlap check reads them (read-only; docs/job-plans.md#the-overlap-command)
@@ -599,6 +600,24 @@ Examples:
   Start that job and record it on the issue:
     agent-board dispatch -R example-org/widgets 42 --caller example-org/automation --workflow dispatch.yml --operator example-maintainer --apply
 ```
+
+## agent-board chat
+
+Start an interactive hosted session and attach with agentic-job (preview unless --apply)
+
+```text
+agent-board chat [OPTIONS] --config <FILE>
+```
+
+Options:
+
+- `--config <FILE>`: Trusted JSON chat settings (docs/operator.md)
+- `--workflow <WORKFLOW>`: Override the session workflow filename
+- `--pool <POOL>`: Override the inference pool
+- `--idle-minutes <IDLE_MINUTES>`: Override the idle timeout (1–60 minutes)
+- `--session-issue <ISSUE>`: Override the publication issue number in the caller repository
+- `--wait-seconds <WAIT_SECONDS>`: Seconds to wait for the address after dispatch (1–1200) (default: `1200`)
+- `--apply`: Start the workflow and attach; by default only preview it
 
 ## agent-board pools
 
