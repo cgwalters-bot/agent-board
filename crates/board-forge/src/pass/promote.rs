@@ -286,10 +286,12 @@ pub struct Holds {
 
 impl Holds {
     pub(super) fn unevaluated(config: &Config) -> Option<Self> {
-        (config.pull.is_none() && crate::promote::enabled(config)).then(|| Self {
-            incomplete: true,
-            ..Self::default()
-        })
+        (config.pull.is_none() && config.thread.is_none() && crate::promote::enabled(config)).then(
+            || Self {
+                incomplete: true,
+                ..Self::default()
+            },
+        )
     }
 
     pub(super) fn note(

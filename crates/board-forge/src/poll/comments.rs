@@ -80,6 +80,12 @@ const DISPATCH_TRIES: usize = 3;
 /// the dispatch, which asks again without `return_run_details` where that is
 /// refused, and one for the write.
 const DISPATCH_RECORDED_REQUESTS: usize = 3;
+
+/// The claim write and the fresh comment pages, including the new claim.
+fn claim_requests(comments: usize) -> usize {
+    1 + (comments + 1).div_ceil(100)
+}
+
 /// Minimum for a round: claim and read-back, marker, dispatch and record,
 /// two event reads, removal and restoration. Pagination may need more; each
 /// read separately protects the writes still needed to finish or recover.
@@ -282,7 +288,13 @@ pub(super) fn tracking_title(repo: &str, number: u64) -> String {
 /// Match the exact GitHub API prefix and the whole case-insensitive repository
 /// name, not a transferred issue or a lookalike URL.
 pub(super) fn is_tracking_issue(issue: &Value, tracker: &str, bot: &str, title: &str) -> bool {
-    tracking_issue_identity(issue, tracker, bot) && text(issue, "/title") == title
+    tracking_issue_identity(issue, tracker, bot)
+        && text(issue, "/title")
+            .split_once('#')
+            .zip(title.split_once('#'))
+            .is_some_and(|((repo, suffix), (expected, expected_suffix))| {
+                repo.eq_ignore_ascii_case(expected) && suffix == expected_suffix
+            })
 }
 
 fn tracking_issue_identity(issue: &Value, tracker: &str, bot: &str) -> bool {
@@ -744,7 +756,13 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         // Keep the admission window of the saved update while a thread waits.
         let floor = timestamp(waiting.get(key).map(String::as_str))
             .map(|at| at - Duration::seconds(LOOKBACK_SECONDS));
-        let (result, need) = self.searched_direction(repo, number, read_budget, floor, defer_large);
+        let (result, need) = self.searched_direction(
+            repo,
+            number,
+            read_budget,
+            super::notify::SearchAdmission::Discovered(floor),
+            defer_large,
+        );
         match result {
             Ok((done, line, fork)) => {
                 outcome.activity += 1;
@@ -932,8 +950,13 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                         // listing and save the threads that need retries.
                         let listing = self.remaining.min(pages);
                         self.remaining -= listing;
-                        let (found, _) =
-                            self.searched_direction(&repo, number, self.remaining, None, false);
+                        let (found, _) = self.searched_direction(
+                            &repo,
+                            number,
+                            self.remaining,
+                            super::notify::SearchAdmission::Discovered(None),
+                            false,
+                        );
                         self.remaining += listing;
                         let (done, line, fork) = match found {
                             Ok(found) => {
@@ -1757,8 +1780,10 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         };
         // Only a pull request the bot opened, in its fork or upstream: anyone
         // may open one in the fork, whose code a fix round would build on.
+        // A `--thread` preview holds what its apply would, rather than
+        // promise a start the caps refuse.
         if directed
-            && self.apply.is_some()
+            && (self.apply.is_some() || self.selected)
             && let Some(caps) = self.caps
             && let Some(held) = caps
                 .check_many(Kind::Write, super::notify::INTAKE_WRITES)
@@ -1982,7 +2007,37 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         );
         let state =
             json!({"from": claim_from(&marker), "round": round, "sha": head, "comments": keys});
-        let claim = match self.claim(repo, number, &marker, read, (state, &of))? {
+        let reserve = DISPATCH_RECORDED_REQUESTS + 1; // Write the round marker before dispatch.
+        if self.intaking {
+            self.check_comment_start_budget(read.len(), reserve)?;
+        }
+        let reserve = if self.intaking { reserve } else { 0 };
+        let claimed =
+            self.claim_reserved(repo, number, &marker, read, (state.clone(), &of, reserve));
+        if let Err(error) = &claimed
+            && let Some(super::walk::ClaimReadBudget(id)) = error.downcast_ref()
+        {
+            // As a triage claim's: no dispatch was attempted, so one of the
+            // reserved writes settles it for a retry. It claims nothing
+            // more, so it holds off no later claim, and is not a marker,
+            // which could hide a round another pass won meanwhile.
+            let mut settled = state;
+            if let Some(settled) = settled.as_object_mut() {
+                settled.remove("from");
+                if let Some(keys) = settled.remove("comments") {
+                    settled.insert("refused".into(), keys);
+                }
+            }
+            self.rewrite(
+                repo,
+                *id,
+                format!(
+                    "<!-- {CLAIM}: {settled} -->\n{of}: not started; read-back budget spent.\n\n{}",
+                    self.config.policy.footer
+                ),
+            )?;
+        }
+        let claim = match claimed? {
             Ok(claim) => claim,
             // A claim that won and was never followed by the marker's write:
             // its pass died before the marker, so before its run. A marker
@@ -2142,22 +2197,27 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             return Ok((true, why));
         }
         let Some(apply) = &self.apply else {
-            if self.config.policy.pass_triage_pools.is_some() {
+            let triage_pools = self.config.policy.pass_triage_pools.is_some();
+            if triage_pools || self.selected {
                 if let Err(why) = self.admits() {
                     return Ok((false, format!("not started: {why}")));
                 }
                 let pools = self.config.policy.kind_pool_choices(kind);
                 let pool = match self.paced(pools.first().cloned(), &pools) {
-                    Ok(Some(pool)) => pool,
-                    Ok(None) => return Ok((false, "not started: no intake pool".into())),
+                    Ok(pool) => pool,
                     Err(why) => return Ok((false, format!("not started: {why}"))),
                 };
+                if pool.is_none() && triage_pools {
+                    return Ok((false, "not started: no intake pool".into()));
+                }
                 self.dispatched += 1;
                 if pull {
                     self.repair_started(repo, number, None);
                 }
-                self.rest.preview_pool_start(&pool);
-                return Ok((true, format!("{kind} pool={pool}")));
+                if let Some(pool) = pool {
+                    self.rest.preview_pool_start(&pool);
+                    return Ok((true, format!("{kind} pool={pool}")));
+                }
             }
             return Ok((
                 true,
@@ -2210,7 +2270,37 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             None => (repo.to_owned(), number, read.to_vec()),
         };
         let marker = find_marker(&read, &self.config.bot);
-        let claim = match self.claim(&at, on, &marker, &read, (state.clone(), &of))? {
+        let reserve = if self.intaking {
+            // A direct PR claim still needs to read or open its tracking
+            // issue, quote there if necessary, and record the link.
+            let tracking = if tracked.is_none() && pull { 3 } else { 0 };
+            let reserve = DISPATCH_RECORDED_REQUESTS + tracking;
+            // An existing tracking issue may already have one new quote
+            // that was not in the history we read before staging it.
+            self.check_comment_start_budget(read.len() + usize::from(tracked.is_some()), reserve)?;
+            reserve
+        } else {
+            0
+        };
+        let mut state = state;
+        let footer = self.config.policy.footer.clone();
+        let claim_body = |state: &Value, text: &str| {
+            format!("<!-- {CLAIM}: {state} -->\n{of}: {text}\n\n{footer}")
+        };
+        let claimed = self.claim_reserved(&at, on, &marker, &read, (state.clone(), &of, reserve));
+        if let Err(error) = &claimed
+            && let Some(super::walk::ClaimReadBudget(id)) = error.downcast_ref()
+        {
+            // The list can gain a page after preflight. No dispatch was
+            // attempted; use one of the reserved writes to allow retry.
+            settle(&mut state, "refused");
+            self.rewrite(
+                &at,
+                *id,
+                claim_body(&state, "not started; read-back budget spent."),
+            )?;
+        }
+        let claim = match claimed? {
             Ok(claim) => claim,
             Err((id, _)) => {
                 return Ok((
@@ -2223,11 +2313,6 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         if pull {
             self.repair_started(repo, number, None);
         }
-        let mut state = state;
-        let footer = self.config.policy.footer.clone();
-        let claim_body = |state: &Value, text: &str| {
-            format!("<!-- {CLAIM}: {state} -->\n{of}: {text}\n\n{footer}")
-        };
         // Someone else's pull request: the run's item is its tracking issue,
         // recorded on the claim, which is also the link to it from here. It
         // is recorded before the dispatch, still pending: where the write of
@@ -2571,6 +2656,21 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             .and_then(|routes| routes.get(&repo.to_ascii_lowercase()))
     }
 
+    /// Do not leave a pending claim on a comment whose run cannot be started
+    /// and recorded within the requests left. Directed intake never retries
+    /// an ambiguous pending claim, even after the run timeout.
+    fn check_comment_start_budget(&self, comments: usize, reserve: usize) -> Result<()> {
+        let needed = claim_requests(comments) + reserve;
+        ensure!(
+            self.remaining >= needed,
+            crate::pass::ShareSpent(format!(
+                "operator direction needs {needed} requests for its claim and start; {} left",
+                self.remaining
+            ))
+        );
+        Ok(())
+    }
+
     /// [`Pass::dispatch`], not started unless the request budget leaves the
     /// write that records its run: a run whose record could not be paid for
     /// would be read as pending, and started again ([`handled`]).
@@ -2725,6 +2825,8 @@ pub(super) mod tests {
         pub(in crate::poll) broken_claim: RefCell<bool>,
         /// The status a POST of a claim answers, where not a success.
         pub(in crate::poll) claim_status: RefCell<Option<u16>>,
+        /// A human comment that arrives as the next claim is posted.
+        pub(in crate::poll) comment_during_claim: RefCell<Option<Value>>,
         pub(in crate::poll) links: RefCell<BTreeMap<String, String>>,
         /// URLs that answer with this `Last-Modified`, and 304 to it.
         pub(in crate::poll) modified: RefCell<BTreeMap<String, String>>,
@@ -2869,7 +2971,7 @@ pub(super) mod tests {
                     true => Vec::new(),
                     false => tracker(repository)
                         .into_iter()
-                        .filter(|v| v["title"] == title)
+                        .filter(|v| text(v, "/title").eq_ignore_ascii_case(title))
                         .collect(),
                 };
                 json!({"total_count": items.len(), "incomplete_results": false, "items": items})
@@ -3034,11 +3136,24 @@ pub(super) mod tests {
             if method == "POST" && url.ends_with("/comments") {
                 let list = format!("{url}?per_page=100");
                 let mut rest = self.rest.borrow_mut();
-                let comments = rest.get_mut(&list).context("no thread")?;
-                comments
+                let comments = rest
+                    .get_mut(&list)
+                    .context("no thread")?
                     .as_array_mut()
-                    .unwrap()
-                    .push(json!({"id": id, "user": {"login": BOT}, "body": body["body"], "created_at": "2026-10-16T12:00:00Z", "updated_at": "2026-10-16T12:00:00Z"}));
+                    .unwrap();
+                let arrives = self.comment_during_claim.take();
+                if let Some(comment) = &arrives {
+                    comments.push(comment.clone());
+                }
+                comments.push(json!({"id": id, "user": {"login": BOT}, "body": body["body"], "created_at": "2026-10-16T12:00:00Z", "updated_at": "2026-10-16T12:00:00Z"}));
+                if arrives.is_some() && comments.len() > 100 {
+                    let rest_of_list = comments.split_off(100);
+                    let next = format!("{list}&page=2");
+                    self.links
+                        .borrow_mut()
+                        .insert(list, format!("<{next}>; rel=\"next\""));
+                    rest.insert(next, json!(rest_of_list));
+                }
             }
             // A notification thread marked read leaves the unread listings.
             if method == "PATCH" && url.starts_with(&format!("{API_ROOT}notifications/threads/")) {
@@ -4886,6 +5001,7 @@ pub(super) mod tests {
                 followed: BTreeSet::new(),
                 caps: None,
                 intaking: false,
+                selected: false,
                 intake_refused: Vec::new(),
                 operator_direction: direction::Direction::default(),
                 intake_skip: BTreeSet::new(),
@@ -4954,7 +5070,11 @@ pub(super) mod tests {
                 continue;
             }
             if outcome == "claimed" {
-                assert!(result.is_err());
+                // The pull request walk reports the interrupted write as a
+                // failure, not as a deferral of an unspent share.
+                let error = result.unwrap_err();
+                assert!(error.is::<super::super::reads::PageReserve>(), "{error:#}");
+                assert!(!crate::pass::budget_spent(&error), "{error:#}");
                 assert_eq!(newest.id, stop.id);
                 assert_eq!(fake.writes.borrow().len(), 1);
                 // Another pass may own the claim: an incomplete read must

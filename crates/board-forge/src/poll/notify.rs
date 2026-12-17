@@ -250,6 +250,7 @@ pub(crate) fn subject(thread: &Value) -> Option<(String, u64)> {
 
 /// A complete searched thread, before admitting any direction or writes.
 struct SearchedHistory {
+    repository: String,
     issue: Value,
     comments: Vec<Value>,
     said: Vec<Said>,
@@ -257,6 +258,14 @@ struct SearchedHistory {
 
 /// Whether the thread is done, its diagnostic, and whether it waits for a fork.
 type SearchDirection = (bool, String, bool);
+
+pub(super) enum SearchAdmission {
+    /// Discovery can catch up from an old cursor. Mentions need no extra
+    /// age check; unmentioned direction uses the saved window, if any.
+    Discovered(Option<OffsetDateTime>),
+    /// Without discovery, even mentions must be inside the admission window.
+    Selected(OffsetDateTime),
+}
 
 impl<R: Rest, G: Transport> Pass<'_, R, G> {
     /// Search is discovery only: load the thread and its complete comments
@@ -268,7 +277,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         repo: &str,
         number: u64,
         read_budget: usize,
-        admission_floor: Option<OffsetDateTime>,
+        admission: SearchAdmission,
         defer_large: bool,
     ) -> (Result<SearchDirection>, Option<usize>) {
         // The history slice doesn't include the requests to settle a claim
@@ -277,13 +286,21 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         self.remaining -= reserve;
         let mut need = None;
         let defer_above = defer_large.then_some(read_budget);
-        let history = self.searched_history(repo, number, defer_above, &mut need);
+        let (floor, since) = match admission {
+            SearchAdmission::Discovered(floor) => (
+                floor.unwrap_or(self.now - Duration::seconds(comments::LOOKBACK_SECONDS)),
+                None,
+            ),
+            SearchAdmission::Selected(floor) => (floor, Some(floor)),
+        };
+        let history = self.searched_history(repo, number, defer_above, &mut need, since);
         let slice_spent = (self.remaining == 0 && reserve > 0)
             || defer_above
                 .zip(need)
                 .is_some_and(|(slice, need)| need > slice);
         self.remaining += reserve;
         let SearchedHistory {
+            repository,
             issue,
             comments,
             said,
@@ -300,11 +317,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 return (Err(error), need.filter(|_| slice_spent));
             }
         };
-        let floor =
-            admission_floor.unwrap_or(self.now - Duration::seconds(comments::LOOKBACK_SECONDS));
         let result = self
-            .notification_direction_said(repo, &issue, &comments, said, None, floor)
-            .map(|(done, line)| (done, line, !done && self.awaits_fork(repo)));
+            .notification_direction_said(&repository, &issue, &comments, said, since, floor)
+            .map(|(done, line)| (done, line, !done && self.awaits_fork(&repository)));
         (result, None)
     }
 
@@ -317,6 +332,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         number: u64,
         defer_above: Option<usize>,
         need: &mut Option<usize>,
+        since: Option<OffsetDateTime>,
     ) -> Result<Result<SearchedHistory, String>> {
         ensure!(number > 0, "search hit has no number");
         let issue = match self.get(&format!("repos/{repo}/issues/{number}")) {
@@ -330,14 +346,20 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         // operator's comments direct, not one GitHub answers for it after a
         // transfer: that is left to a person, as reading it again would be
         // the same.
-        if issue["number"].as_u64() != Some(number)
-            || text(&issue, "/repository_url") != format!("{API_ROOT}repos/{repo}")
-        {
+        let Some(canonical) = text(&issue, "/repository_url")
+            .strip_prefix(&format!("{API_ROOT}repos/"))
+            .filter(|name| {
+                name.eq_ignore_ascii_case(repo) && issue["number"].as_u64() == Some(number)
+            })
+        else {
             return Ok(Err(format!(
                 "left to a person: GitHub answers {} for the thread the search named",
                 text(&issue, "/html_url")
             )));
-        }
+        };
+        // Scheduled intake keeps the discovery spelling used by its saved
+        // direction receipts. Selection never writes that state.
+        let repo = if since.is_some() { canonical } else { repo };
         let pull = issue.get("pull_request").is_some_and(|p| !p.is_null());
         if pull && self.config.policy.handed_over(repo) {
             return Ok(Err("the repository has its own PR maintainer".into()));
@@ -363,8 +385,15 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             .into());
         }
         let comments = self.thread_comments(repo, number)?;
-        let said = self.said(repo, number, &comments, pull, OffsetDateTime::UNIX_EPOCH)?;
+        let said = self.said(
+            repo,
+            number,
+            &comments,
+            pull,
+            since.unwrap_or(OffsetDateTime::UNIX_EPOCH),
+        )?;
         Ok(Ok(SearchedHistory {
+            repository: repo.to_owned(),
             issue,
             comments,
             said,
@@ -791,8 +820,12 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         // claims below.
         let answered = answered_by_hand(comments, &bot);
         let (skip, said): (Vec<_>, Vec<_>) = said.into_iter().partition(|s| {
+            let refusal = format!("{thread}/{}", s.key);
             answered.is_some_and(|reply| before((&s.key, s.at), reply))
-                || (self.intake_refused).contains(&format!("{thread}/{}", s.key))
+                || self
+                    .intake_refused
+                    .iter()
+                    .any(|entry| entry.eq_ignore_ascii_case(&refusal))
         });
         if said.is_empty() {
             let why = match skip
@@ -1258,6 +1291,310 @@ mod tests {
             .filter(|(_, body)| text(body, "/body").contains(INTAKE_REPLY))
             .map(|(_, body)| body.clone())
             .collect()
+    }
+
+    /// `pass --thread`'s turn on `repo#2`: its outcome and requests.
+    fn thread_turn(fake: &Fake, config: &Config, repo: &str, apply: bool) -> (Outcome, usize) {
+        let (outcome, intake, _) = run_thread_capped(
+            fake,
+            fake,
+            config,
+            &State::default(),
+            &[],
+            apply.then(|| Apply {
+                dispatcher: fake,
+                workflow: "dispatch.yml".into(),
+                pools: vec![],
+                git_ref: None,
+            }),
+            &crate::caps::Caps::default(),
+            now(),
+            &format!("{repo}#2").parse().unwrap(),
+            (POLL_REQUEST_LIMIT, POLL_REQUEST_LIMIT),
+        )
+        .unwrap();
+        (outcome, intake)
+    }
+
+    /// A thread run and the pass's search intake, in either order, or two
+    /// thread runs, answer the operator's comment once: the same claims.
+    /// A preview writes nothing; without the intake, nothing is read.
+    #[test]
+    fn a_thread_run_shares_the_intake_claims() {
+        let repo = "upstream/app";
+        for runs in [
+            &["thread", "pass"][..],
+            &["pass", "thread"],
+            &["thread", "thread"],
+            &["preview"],
+            &["off"],
+        ] {
+            let fake = intake_github(repo, false, "mention", OPERATOR);
+            let mut config = search_intake(&fake, repo);
+            let mut spent = Vec::new();
+            for run in runs {
+                match *run {
+                    "pass" => {
+                        let outcome = pass(&fake, &config, State::default(), true);
+                        assert_eq!(outcome.errors, 0, "{runs:?}: {:?}", outcome.lines);
+                    }
+                    "off" => {
+                        config.policy.notification_intake = None;
+                        let caps = crate::caps::Caps::default();
+                        let thread = format!("{repo}#2").parse().unwrap();
+                        let refused = run_thread_capped(
+                            &fake,
+                            &fake,
+                            &config,
+                            &State::default(),
+                            &[],
+                            None,
+                            &caps,
+                            now(),
+                            &thread,
+                            (POLL_REQUEST_LIMIT, POLL_REQUEST_LIMIT),
+                        );
+                        assert!(refused.is_err(), "{runs:?}");
+                    }
+                    run => {
+                        let (outcome, requests) =
+                            thread_turn(&fake, &config, repo, run == "thread");
+                        assert_eq!(outcome.errors, 0, "{runs:?}: {:?}", outcome.lines);
+                        assert!(
+                            outcome
+                                .lines
+                                .iter()
+                                .all(|l| l.starts_with(&format!("{repo}#2 "))),
+                            "{runs:?}: {:?}",
+                            outcome.lines
+                        );
+                        assert!(outcome.state.intake_waiting.is_empty(), "{runs:?}");
+                        spent.push(requests);
+                    }
+                }
+            }
+            let (starts, writes) = match runs[0] {
+                "preview" | "off" => (0, false),
+                _ => (1, true),
+            };
+            assert_eq!(dispatches(&fake).len(), starts, "{runs:?}");
+            assert_eq!(!fake.writes.borrow().is_empty(), writes, "{runs:?}");
+            // The thread's own reads and, where it starts a run, the
+            // claim's writes and rereads; nothing else.
+            let expected: &[usize] = match runs {
+                ["thread", "pass"] => &[7],
+                ["pass", "thread"] => &[3],
+                ["thread", "thread"] => &[7, 3],
+                ["preview"] => &[3],
+                _ => &[],
+            };
+            assert_eq!(spent, expected, "{runs:?}");
+        }
+    }
+
+    /// A thread's preview holds a start its apply's caps would hold, rather
+    /// than promise it.
+    #[test]
+    fn thread_preview_holds_what_its_apply_would() {
+        let repo = "upstream/app";
+        for apply in [false, true] {
+            let fake = intake_github(repo, false, "mention", OPERATOR);
+            let config = search_intake(&fake, repo);
+            let caps = crate::caps::Caps::new(crate::caps::Limits {
+                writes: Some(INTAKE_WRITES - 1),
+                ..Default::default()
+            });
+            let (outcome, _, _) = run_thread_capped(
+                &fake,
+                &fake,
+                &config,
+                &State::default(),
+                &[],
+                apply.then(|| Apply {
+                    dispatcher: &fake,
+                    workflow: "dispatch.yml".into(),
+                    pools: vec![],
+                    git_ref: None,
+                }),
+                &caps,
+                now(),
+                &format!("{repo}#2").parse().unwrap(),
+                (POLL_REQUEST_LIMIT, POLL_REQUEST_LIMIT),
+            )
+            .unwrap();
+            assert_eq!(outcome.errors, 0, "{apply}: {:?}", outcome.lines);
+            assert_eq!(
+                outcome.lines,
+                [format!("{repo}#2 notification: held by --max-writes")],
+                "{apply}"
+            );
+            assert!(fake.writes.borrow().is_empty(), "{apply}");
+        }
+    }
+
+    #[test]
+    fn thread_review_census_does_not_spend_the_intake_share() {
+        let repo = "upstream/app";
+        let fake = intake_github(repo, false, "mention", OPERATOR);
+        let mut config = search_intake(&fake, repo);
+        config.review_workflow = Some("review.yml".into());
+        config.policy.wip = Some(Wip {
+            wip: 1,
+            ..Wip::default()
+        });
+        config.policy.review_pools = vec!["claude".into()];
+        let follow: Vec<_> = (0..50).map(|n| format!("upstream/repo-{n}")).collect();
+        let since = (now() - Duration::days(1)).date();
+        let reservations = stamp(now() - Duration::seconds(REVIEW_START_SECONDS)).unwrap();
+        for name in &follow {
+            fake.page(
+                &format!("repos/{name}/actions/workflows/review.yml/runs?event={DISPATCH_EVENT}&created=%3E%3D{since}&per_page={REVIEW_DISPATCH_READS}"),
+                json!({"workflow_runs": []}),
+            );
+            fake.page(
+                &format!("repos/{name}/issues/comments?since={reservations}&per_page={REVIEW_RESERVATION_READS}"),
+                json!([]),
+            );
+        }
+        let (outcome, spent, share) = run_thread_capped(
+            &fake,
+            &fake,
+            &config,
+            &State::default(),
+            &follow,
+            None,
+            &crate::caps::Caps::default(),
+            now(),
+            &format!("{repo}#2").parse().unwrap(),
+            (200, 100),
+        )
+        .unwrap();
+        assert_eq!(outcome.errors, 0, "{:?}", outcome.lines);
+        assert_eq!((spent, share), (3, 100));
+        assert!(fake.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn searched_thread_keeps_receipt_when_issue_response_changes_case() {
+        let repo = "upstream/app";
+        let fake = intake_github(repo, false, "mention", OPERATOR);
+        let config = search_intake(&fake, repo);
+        let first = pass(&fake, &config, State::default(), true);
+        assert_eq!(first.errors, 0, "{:?}", first.lines);
+        assert_eq!(first.state.operator_direction.requests.len(), 1);
+        let mut state = first.state;
+        state.operator_cursor = None;
+        let path = format!("{API_ROOT}repos/{repo}/issues/2");
+        let canonical = repo.to_ascii_uppercase();
+        let thread = format!("{path}/comments?per_page=100");
+        let mut rest = fake.rest.borrow_mut();
+        rest.get_mut(&path).unwrap()["repository_url"] =
+            format!("{API_ROOT}repos/{canonical}").into();
+        let comments = rest.get_mut(&thread).unwrap().as_array_mut().unwrap();
+        comments.push(said(
+            100,
+            BOT,
+            "2026-10-16T11:59:00Z",
+            "Here is the answer.",
+        ));
+        let comments = json!(comments);
+        rest.insert(
+            format!("{API_ROOT}repos/{canonical}/issues/2/comments?per_page=100"),
+            comments,
+        );
+        drop(rest);
+        let next = pass(&fake, &config, state, true);
+        assert_eq!(next.errors, 0, "{:?}", next.lines);
+        let requests = &next.state.operator_direction.requests;
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert!(requests.values().next().unwrap().reply.is_some());
+        assert_eq!(dispatches(&fake).len(), 1);
+    }
+
+    /// A claim whose read-back gains a page past the kept reserve settles,
+    /// a triage's as a fix round's on the bot's own pull request: the run is
+    /// not started, and a retry starts it.
+    #[test]
+    fn thread_retries_when_its_claim_read_gains_a_page() {
+        let repo = "upstream/app";
+        // Whether the thread is the bot's own pull request, with the
+        // operator's changes-requested review, and the requests the turn has:
+        // a claim's 99 comments fill a page, which the claim spills over.
+        for (fix, available) in [(false, 8), (true, 19)] {
+            let fake = intake_github(repo, fix, "mention", OPERATOR);
+            let path = format!("{API_ROOT}repos/{repo}/issues/2/comments?per_page=100");
+            let mut config = search_intake(&fake, repo);
+            let mut direction = "issuecomment-11".to_owned();
+            if fix {
+                let issue = format!("{API_ROOT}repos/{repo}/issues/2");
+                fake.rest.borrow_mut().get_mut(&issue).unwrap()["user"]["login"] = BOT.into();
+                fake.rest.borrow_mut().insert(path.clone(), json!([]));
+                let mut review = said(5862878257, OPERATOR, UPDATED, "Please fix this typo.");
+                review["state"] = "CHANGES_REQUESTED".into();
+                fake.page(
+                    &format!("repos/{repo}/pulls/2/reviews?per_page=100"),
+                    json!([review]),
+                );
+                fake.page(
+                    &format!("repos/{repo}/pulls/2"),
+                    json!({"state": "open", "user": {"login": BOT},
+                        "head": {"sha": "abcdef0123456789"}, "labels": []}),
+                );
+                config = search_intake(&fake, repo);
+                config.policy.operator_review_fixes = true;
+                direction = "pullrequestreview-5862878257".into();
+            }
+            fake.rest
+                .borrow_mut()
+                .get_mut(&path)
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .extend(
+                    (20..118 + u64::from(fix))
+                        .map(|id| said(id, "visitor", UPDATED, "Not operator direction.")),
+                );
+            fake.comment_during_claim
+                .replace(Some(said(120, "visitor", UPDATED, "One more.")));
+            let (outcome, _, _) = run_thread_capped(
+                &fake,
+                &fake,
+                &config,
+                &State::default(),
+                &[],
+                Some(Apply {
+                    dispatcher: &fake,
+                    workflow: "dispatch.yml".into(),
+                    pools: vec![],
+                    git_ref: None,
+                }),
+                &crate::caps::Caps::default(),
+                now(),
+                &format!("{repo}#2").parse().unwrap(),
+                (available, 100),
+            )
+            .unwrap();
+            assert_eq!(outcome.errors, 1, "{fix}: {:?}", outcome.lines);
+            assert!(
+                outcome
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("pagination reached the poll's reserved requests")),
+                "{fix}: {:?}",
+                outcome.lines
+            );
+            assert!(dispatches(&fake).is_empty(), "{fix}");
+            let claim = parse_marker(
+                CLAIM,
+                text(&fake.rest.borrow()[&format!("{path}&page=2")][0], "/body"),
+            )
+            .unwrap();
+            assert!(claim["pending"].is_null(), "{fix}: {claim}");
+            assert_eq!(claim["refused"], json!([direction]), "{fix}: {claim}");
+            let (retry, _) = thread_turn(&fake, &config, repo, true);
+            assert_eq!(retry.errors, 0, "{fix}: {:?}", retry.lines);
+            assert_eq!(dispatches(&fake).len(), 1, "{fix}");
+        }
     }
 
     /// The source's claims are also its acknowledgements. Tracking receipts
@@ -2760,6 +3097,13 @@ mod tests {
         assert_retried(&first);
         assert!(marked(&fake).is_empty());
         *fake.broken_notification_reply.borrow_mut() = false;
+        // A case-only change in GitHub's source spelling must not hide a
+        // tracking issue created under its previous spelling.
+        for issue in fake.rest.borrow_mut().values_mut() {
+            if issue["title"] == comments::tracking_title(OTHER, 2) {
+                issue["title"] = comments::tracking_title(&OTHER.to_ascii_uppercase(), 2).into();
+            }
+        }
         // Recovery must still find an older tracking issue through search,
         // even with no dispatch capacity and just enough writes for reply/read.
         *fake.hidden_from_newest.borrow_mut() = true;
@@ -4728,6 +5072,7 @@ mod tests {
                 followed: BTreeSet::new(),
                 caps: None,
                 intaking: false,
+                selected: false,
                 intake_refused: Vec::new(),
                 operator_direction: direction::Direction::default(),
                 intake_skip: BTreeSet::new(),

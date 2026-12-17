@@ -32,6 +32,9 @@ pub struct Pass {
     /// Decide only this open GitHub PR through stage 2, skipping all other scheduling and publication. Preview by default; --apply retains pacing, holds, overlap, leases, WIP, bounds and caps. The repository must be followed by the trusted config. Example: agent-board pass --pull 'OWNER/REPO#123'; apply locally with --apply --max-dispatch 1 --max-writes 3.
     #[arg(long, value_name = "OWNER/REPO#N", conflicts_with = "check_config")]
     pub pull: Option<board_forge::poll::PullSelector>,
+    /// Run only the operator-comment intake (config notifications) for this GitHub issue or PR, with the pass's claims, admission and caps, and nothing else. Preview by default; --apply may answer or start one run, and needs config controllerLease, which it holds as any applying pass does. The repository must be followed by the trusted config. Saves no pass state, store or cache. Prints text lines only; --json is unsupported. Example: agent-board pass --thread 'OWNER/REPO#123'; apply locally with --apply --max-dispatch 1 --max-writes 8.
+    #[arg(long, value_name = "OWNER/REPO#N", conflicts_with_all = ["check_config", "pull", "record", "cache", "passes_out"])]
+    pub thread: Option<board_forge::poll::PullSelector>,
     /// The caller's agentic-job bounds file for its `fix` kind (such as .github/agentic-job/fix.toml), from the same trusted checkout, never a dispatched head or workflow input: a pull request whose repository is outside its `repos` (unless push_to_pull_request_branch's `own_author` is the pull request's author), or whose head branch is outside its push_to_pull_request_branch `branches`, gets no fix, rebase or continuation round and is left to the operator. Repeatable: a pull request is inside where any one file admits both its repository and its head branch. With `pr.ownerBranches`, that file's `own-branch-repos` accepts the listed head repositories' own branches without their default branch's acceptance file. The policy step stays the boundary.
     #[arg(long, value_name = "FILE")]
     pub fix_bounds: Vec<PathBuf>,
@@ -496,19 +499,33 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
     let default_path = PathBuf::from(".github/pass.json");
     let path = args.config.as_ref().unwrap_or(&default_path);
     let mut config = parse_config(path)?;
-    ensure!(
-        args.pull.is_none() || config.forgejo_board().is_none(),
-        "unsupported_capability: --pull: GitHub-only"
-    );
+    for (option, selected) in [
+        ("--pull", args.pull.is_some()),
+        ("--thread", args.thread.is_some()),
+    ] {
+        ensure!(
+            !selected || config.forgejo_board().is_none(),
+            "unsupported_capability: {option}: GitHub-only"
+        );
+    }
     ensure!(
         !config.public_state || !args.apply || args.pull.is_none(),
         "publicState cannot be used with --apply --pull"
+    );
+    // The lease keeps it from writing beside the scheduled pass or another
+    // --thread, whose intake claims could otherwise both win.
+    ensure!(
+        !args.apply || args.thread.is_none() || config.controller_lease.is_some(),
+        "--thread --apply needs controllerLease, so that it never writes beside another applying pass"
     );
     ensure!(
         !config.public_state || args.cache.is_none(),
         "publicState cannot be used with --cache, which keeps private responses"
     );
     config.pull = args.pull.clone();
+    config.thread = args.thread.clone();
+    // A thread run leaves the scheduled pass's state, store and cache alone.
+    let saves = args.apply && args.thread.is_none();
     if !args.check_config {
         eprintln!("{}", config.off_feature_summary());
     }
@@ -653,7 +670,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
     let own = args.apply.then(|| apply_mode(limits)).transpose()?;
     // Refuse before forge writes if the configured state cannot be saved
     // afterward because its directory is missing or is not a directory.
-    if let (Some(None), Some(state)) = (&own, &config.state) {
+    if let (true, Some(None), Some(state)) = (saves, &own, &config.state) {
         let parent = Path::new(state)
             .parent()
             .with_context(|| format!("state file {state} has no parent directory"))?;
@@ -879,7 +896,8 @@ fn load_state(path: &str, public_follow: Option<&[String]>) -> State {
 /// Saves what an applying pass leaves for the next: its state or public
 /// state, store, stage 2's steps and response cache. A skipped pass
 /// ([`Report::skipped`]) saves none of them, as the controller that holds
-/// the lease may be writing them.
+/// the lease may be writing them, and a `--thread` pass leaves them to the
+/// scheduled pass.
 fn save_pass(
     args: &Pass,
     config: &Config,
@@ -888,7 +906,7 @@ fn save_pass(
     mut report: Report,
     now: time::OffsetDateTime,
 ) -> Result<Report> {
-    if report.skipped {
+    if report.skipped || args.thread.is_some() {
         return Ok(report);
     }
     let mut cache = None;

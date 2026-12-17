@@ -3525,6 +3525,86 @@ fn pass_replay_previews_a_daily_session() {
     );
 }
 
+/// A `--thread` preview on the recorded board shows the start its apply
+/// would make, or why not: a held pool holds it even without `poolHeadroom`.
+#[test]
+fn pass_thread_replay_previews_the_apply_decision() {
+    const THREAD: &str = "cgwalters-forge/agent-board#1";
+    const API: &str = "https://api.github.com/repos/cgwalters-forge/agent-board/issues/1";
+    const AT: &str = "2026-10-23T15:00:00Z";
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let mut recording: Value =
+        serde_json::from_str(include_str!("../../../fixtures/pass/board-2026-10-23.json")).unwrap();
+    for (url, body) in [
+        (
+            API.to_owned(),
+            serde_json::json!({"number": 1, "state": "open", "user": {"login": "cgwalters-bot"},
+                "repository_url": "https://api.github.com/repos/cgwalters-forge/agent-board",
+                "html_url": "https://github.com/cgwalters-forge/agent-board/issues/1",
+                "comments": 1, "updated_at": AT}),
+        ),
+        (
+            format!("{API}/comments?per_page=100"),
+            serde_json::json!([{"id": 87601, "user": {"login": "cgwalters"},
+                "created_at": AT, "updated_at": AT,
+                "body": "@cgwalters-bot Please plan the fix."}]),
+        ),
+    ] {
+        recording["requests"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"request": {"get": url},
+                "answer": {"status": 200, "link": null, "body": body}}));
+    }
+    let replay = std::env::temp_dir().join(format!(
+        "agent-board-thread-replay-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(&replay, recording.to_string()).unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "agent-board-thread-config-{}.json",
+        std::process::id()
+    ));
+    let hold = serde_json::json!({"overrides": [{"pool": "claude", "mode": "hold",
+        "until": "2026-10-25T00:00:00Z", "reason": "test hold"}]});
+    for (pace, line) in [
+        (None, "triage pool=claude"),
+        (
+            Some(hold),
+            "not started: every pool is held (claude until 2026-10-25T00:00Z)",
+        ),
+    ] {
+        let mut config: Value =
+            serde_json::from_str(include_str!("../../../fixtures/pass/config.json")).unwrap();
+        config["follow"] = serde_json::json!(["cgwalters-forge/agent-board"]);
+        config["notifications"] = true.into();
+        config["triagePools"] = serde_json::json!(["claude"]);
+        config["pr"] = serde_json::json!({"fixPools": ["claude"]});
+        if let Some(pace) = pace {
+            config["pace"] = pace;
+        }
+        std::fs::write(&path, config.to_string()).unwrap();
+        let output = command()
+            .args(["pass", "--thread", THREAD, "--config"])
+            .arg(&path)
+            .arg("--replay")
+            .arg(&replay)
+            .current_dir(root)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env("PATH", "")
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let expected = format!("{THREAD} operator comments issuecomment-87601: {line}\n");
+        assert!(text.contains(&expected), "{text}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&replay).unwrap();
+}
+
 /// The recorded pass of 23 October previews offline, a line per decision,
 /// and refuses what would leave preview or mix sources.
 #[test]
@@ -3852,16 +3932,43 @@ fn pass_checkout_defaults_match_explicit_flags() {
 
 #[test]
 fn pass_without_environment_tokens_or_gh_reports_authentication_required() {
-    let result = command()
-        .args(["pass", "--config", "fixtures/pass/config.json"])
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .env("PATH", "")
-        .assert()
-        .code(4);
-    let error = String::from_utf8_lossy(&result.get_output().stderr);
-    assert!(error.contains("gh auth login for github.com"), "{error}");
+    const THREAD: &str = "cgwalters-forge/agent-board#1";
+    // A --thread preview needs no controller lease; an apply is refused
+    // without one before any credential is read.
+    for (extra, code, error) in [
+        (&[][..], 4, "gh auth login for github.com"),
+        (&["--thread", THREAD][..], 4, "gh auth login for github.com"),
+        (
+            &[
+                "--thread",
+                THREAD,
+                "--apply",
+                "--max-dispatch",
+                "1",
+                "--max-writes",
+                "8",
+            ][..],
+            1,
+            "--thread --apply needs controllerLease",
+        ),
+        (
+            &["--thread", THREAD, "--json"][..],
+            1,
+            "pass prints lines; --json is unsupported",
+        ),
+    ] {
+        let result = command()
+            .args(["pass", "--config", "fixtures/pass/config.json"])
+            .args(extra)
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env("PATH", "")
+            .assert()
+            .code(code);
+        let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(stderr.contains(error), "{extra:?}: {stderr}");
+    }
 }
 
 #[test]

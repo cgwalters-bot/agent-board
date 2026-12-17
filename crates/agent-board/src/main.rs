@@ -195,7 +195,7 @@ enum Command {
     #[command(after_long_help = "Examples:
   Preview a pass using the caller's trusted configuration:
     agent-board pass --config .github/pass.json")]
-    Pass(pass::Pass),
+    Pass(Box<pass::Pass>),
     /// Take a lease on a free slot for a run before any inference, reaping an ended or expired lease to take its slot, or report the one the run holds already; refused, with the reason, when wip, pacing of its pool or the budget leave none (docs/pass/leases.md#leases).
     Admit(lease::Admit),
     /// Free a run's lease, as its last step.
@@ -1333,8 +1333,11 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         }
         Command::Pass(args) => {
             ensure!(
-                cli.json.is_none()
-                    && cli.repo.is_none()
+                cli.json.is_none(),
+                "pass prints lines; --json is unsupported"
+            );
+            ensure!(
+                cli.repo.is_none()
                     && cli.snapshot.is_none()
                     && cli.owner.is_none()
                     && cli.project.is_none()

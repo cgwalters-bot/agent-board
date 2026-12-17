@@ -12,6 +12,20 @@ pub(super) fn optional_run_evidence(error: &anyhow::Error) -> bool {
         && !error.is::<crate::github::AuthenticationRequired>()
 }
 
+/// A paginated read stopped before the requests reserved for recovery. It is
+/// a failure, not [`crate::pass::ShareSpent`]: it can interrupt a write under
+/// way, as a claim's read-back ([`super::walk::ClaimReadBudget`]).
+#[derive(Debug)]
+pub(super) struct PageReserve;
+
+impl std::fmt::Display for PageReserve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pagination reached the poll's reserved requests")
+    }
+}
+
+impl std::error::Error for PageReserve {}
+
 impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// One conditional GET, or a plain one where `fresh`; `slim` is applied to
     /// a fresh body before it is kept.
@@ -91,10 +105,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let mut url = Some(format!("{API_ROOT}{path}"));
         let mut all = Vec::new();
         while let Some(page) = url {
-            ensure!(
-                reserve == 0 || self.remaining > reserve,
-                "pagination reached the poll's reserved requests"
-            );
+            ensure!(reserve == 0 || self.remaining > reserve, PageReserve);
             ensure!(
                 page.starts_with(API_ROOT),
                 "pagination left the API: {page}"
