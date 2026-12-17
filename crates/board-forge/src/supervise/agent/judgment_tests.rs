@@ -56,7 +56,7 @@ fn resolved_profile_commit_is_published_in_state_and_run_log() {
 
     // Provenance does not allow a state body to exceed its existing bound.
     let mut requests = judgment::parse_batch(&text, &p).unwrap();
-    if let judgment::Checked::Write(judgment::Write::ReplaceState { body }) = &mut requests[0] {
+    if let judgment::Checked::Write(judgment::Write::ReplaceState { body, .. }) = &mut requests[0] {
         *body = "x".repeat(60_000);
     } else {
         panic!("expected replace_state");
@@ -1089,6 +1089,93 @@ fn every_judgment_kind_is_off_by_default_and_obeys_its_daily_cap() {
     ] {
         cfg["agent"]["dailyCaps"] = caps;
         assert!(Settings::from_json(&board(), &cfg, None).is_err());
+    }
+}
+
+#[test]
+fn state_is_not_replaced_over_an_edit_made_since_the_agent_read_it() {
+    let s = configured();
+    let state = "/repos/example/control/issues/8";
+    let read = "2026-10-16T09:00:00Z";
+    let changed = json!("2026-10-16T10:00:00Z");
+    let comment = action(
+        "comment",
+        json!({"repository": "example/project", "item": 3, "body": "Investigated."}),
+    );
+    for (sent, live, late, replace) in [
+        (Some(json!(read)), json!(read), None, true),
+        (
+            Some(json!(read)),
+            json!("2026-10-16T09:00:00.000Z"),
+            None,
+            true,
+        ),
+        (Some(json!(read)), changed.clone(), None, false),
+        (Some(json!(read)), Value::Null, None, false),
+        (Some(json!(read)), json!(read), Some(changed.clone()), false),
+        (None, changed.clone(), None, true),
+        (Some(Value::Null), changed, None, true),
+    ] {
+        let mut r = action("replace_state", json!({"body": "Memory"}));
+        if let Some(sent) = &sent {
+            r["updated_at"] = sent.clone();
+        }
+        let mut fake = Fake::new(&block(&[r, comment.clone()]));
+        evidence(&mut fake);
+        fake.objects.get_mut(state).unwrap()["updated_at"] = live.clone();
+        if let Some(late) = &late {
+            let mut issue = fake.objects[state].clone();
+            issue["updated_at"] = late.clone();
+            // The edit also made the state issue ineligible for writes.
+            issue["labels"] = json!([{"name": "epic"}]);
+            fake.objects.insert(format!("late {state}"), issue);
+        }
+        let out = run(&fake, &s, RESULT_URL, 1);
+        assert!(out.ok, "{sent:?}, {live}, {late:?}: {out:?}");
+        let writes = fake.writes();
+        assert_eq!(writes.iter().any(|(_, path, _)| path == state), replace);
+        assert!(
+            writes
+                .iter()
+                .any(|(_, path, _)| path == "/repos/example/project/issues/3/comments")
+        );
+        assert!(
+            out.lines
+                .iter()
+                .any(|line| line.contains("`comment`") && line.contains(": done,"))
+        );
+        if !replace {
+            let skipped = out
+                .lines
+                .iter()
+                .find(|line| {
+                    line.contains("`replace_state`")
+                        && line.contains("skipped")
+                        && line.contains("The state issue changed after the agent read it")
+                })
+                .unwrap_or_else(|| panic!("No skip reason: {out:?}"));
+            record(&fake, &policy(&s), &ctx(RESULT_URL), &out).unwrap();
+            assert!(
+                fake.writes().last().unwrap().2["body"]
+                    .as_str()
+                    .unwrap()
+                    .contains(skipped)
+            );
+        }
+    }
+    for malformed in [json!("yesterday"), json!(17)] {
+        let r = action(
+            "replace_state",
+            json!({"body": "Memory", "updated_at": malformed}),
+        );
+        let mut fake = Fake::new(&block(&[comment.clone(), r]));
+        evidence(&mut fake);
+        let out = run(&fake, &s, RESULT_URL, 1);
+        assert!(
+            !out.ok && out.lines[0].contains("refused the whole batch"),
+            "{out:?}"
+        );
+        assert!(fake.writes().is_empty());
     }
 }
 

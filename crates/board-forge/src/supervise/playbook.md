@@ -142,7 +142,10 @@ use exactly these fields in addition to `type` and `action`:
   executor quotes the comment itself and links it, in one comment on the pull
   request; you write no text. Use it only where {{operator}} decided
   something about that pull request.
-- `replace_state`: `body`; only the configured state issue body is replaced.
+- `replace_state`: `body`, and `updated_at`, the state issue's `updated_at`
+  as you read it; only the configured state issue body is replaced, and not
+  once anyone has changed the issue since you read it (best effort: an edit
+  in the moment before the write can still be lost).
 - `status_update`: `status` (`on-track`, `at-risk`, `off-track`), `summary`,
   optional `notes`; only the configured project, at most once per rolling day.
   When the cap is positive, the daily pass sends one unless one went out in
