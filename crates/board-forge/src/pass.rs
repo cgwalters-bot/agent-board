@@ -2819,6 +2819,41 @@ fn pulls(refs: &Value) -> Result<Pulls> {
     Ok((open, read as u64, total))
 }
 
+/// Re-read an incomplete list of closing pull requests in bounded pages so
+/// that many visitor PRs do not hold the issue. Returns whether another page
+/// remained at the limit; missing references can also leave the list incomplete.
+fn complete_pulls(client: &impl Transport, facts: &mut Facts) -> Result<bool> {
+    let issue = &facts.issue;
+    let (owner, name) = issue.repository.split_once('/').context("repository")?;
+    let mut cursor = Value::Null;
+    let mut open = Vec::new();
+    let mut read = 0;
+    for _ in 0..PULL_PAGES {
+        let data = client.graphql(
+            PULLS_QUERY,
+            json!({"owner": owner, "name": name, "number": issue.number, "cursor": cursor}),
+        )?;
+        let refs = data
+            .pointer("/repository/issue/closedByPullRequestsReferences")
+            .filter(|r| r.is_object())
+            .with_context(|| format!("{} is not an issue", issue.display()))?;
+        let (page, n, total) = pulls(refs)?;
+        open.extend(page);
+        read += n;
+        match refs["pageInfo"]["hasNextPage"].as_bool() {
+            Some(false) => {
+                facts.pulls = open;
+                facts.pulls_complete = read == total;
+                return Ok(false);
+            }
+            Some(true) => cursor = refs["pageInfo"]["endCursor"].clone(),
+            None => bail!("pull request references have no pageInfo"),
+        }
+    }
+    facts.pulls = open;
+    Ok(true)
+}
+
 impl Facts {
     fn from_node(node: &Value) -> Result<Self> {
         let issue = issue_ref(node)?;
@@ -9585,45 +9620,12 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         self.handoff(facts)
     }
 
-    /// Reads the closing pull requests of `facts` past the ten the board
-    /// read, so that only trusted ones hold it, not a visitor's many.
+    /// Complete the issue's pull requests and keep the result for this pass.
     fn complete_pulls(&self, facts: &mut Facts) -> Result<()> {
         if facts.pulls_complete {
             return Ok(());
         }
-        let issue = &facts.issue;
-        let (owner, name) = issue.repository.split_once('/').context("repository")?;
-        let mut cursor = Value::Null;
-        let mut open = Vec::new();
-        let mut read = 0;
-        for _ in 0..PULL_PAGES {
-            let data = self.client.graphql(
-                PULLS_QUERY,
-                json!({"owner": owner, "name": name, "number": issue.number, "cursor": cursor}),
-            )?;
-            let refs = data
-                .pointer("/repository/issue/closedByPullRequestsReferences")
-                .filter(|r| r.is_object())
-                .with_context(|| format!("{} is not an issue", issue.display()))?;
-            let (page, n, total) = pulls(refs)?;
-            open.extend(page);
-            read += n;
-            match refs["pageInfo"]["hasNextPage"].as_bool() {
-                Some(false) => {
-                    facts.pulls = open;
-                    facts.pulls_complete = read == total;
-                    self.read_pulls.borrow_mut().insert(
-                        key(&facts.issue),
-                        (facts.pulls.clone(), facts.pulls_complete),
-                    );
-                    return Ok(());
-                }
-                Some(true) => cursor = refs["pageInfo"]["endCursor"].clone(),
-                None => bail!("pull request references have no pageInfo"),
-            }
-        }
-        // Still incomplete, which holds, unless a trusted one read holds it.
-        facts.pulls = open;
+        complete_pulls(&self.client, facts)?;
         self.read_pulls.borrow_mut().insert(
             key(&facts.issue),
             (facts.pulls.clone(), facts.pulls_complete),
@@ -12908,6 +12910,7 @@ pub mod mix;
 pub mod needs;
 pub mod next;
 pub mod outcome;
+pub mod outside;
 mod pat;
 pub(crate) mod pressure;
 pub mod promote;

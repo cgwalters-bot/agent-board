@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use board_core::{Item, ItemRef, Snapshot, Status, Turn};
 use board_forge::github::{GitHub, Transport};
 use board_forge::overlap::{self, Decision};
-use board_forge::pass::lease;
+use board_forge::pass::{Config, lease, outside};
 use board_forge::poll::Rest;
 use board_forge::{
     batch, input, is_github_login, parse_github_item, plan, validate_github_project,
@@ -73,7 +73,7 @@ pub struct FromPlan {
     #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(plan::PLAN_KINDS), requires = "pool", conflicts_with = "dispatch_routing")]
     kind: Option<String>,
     /// Read the brief from FILE, or from stdin with '-'. Preview by default; --apply posts the plan as the token's own and dispatches it like a hand-written plan.
-    #[arg(long, value_name = "FILE", requires_all = ["kind", "pool"], conflicts_with_all = ["task", "task_from_body", "config"])]
+    #[arg(long, value_name = "FILE", requires_all = ["kind", "pool"], conflicts_with_all = ["task", "task_from_body"])]
     brief: Option<std::path::PathBuf>,
     /// With --brief and --kind fix, required: the number of the issue in the pull request's repository that gets the plan and its record.
     #[arg(long = "issue", value_name = "N", requires = "brief")]
@@ -92,19 +92,53 @@ pub struct FromPlan {
     /// With --kind, the inference pool: one of --config's pools when using --task or --task-from-body.
     #[arg(long, value_name = "POOL", requires = "kind")]
     pool: Option<String>,
-    /// With --task or --task-from-body, the trusted pass configuration (docs/pass.md): its leases, which must be on, admit the run under the pass's wip and pacing.
-    #[arg(long, value_name = "FILE", requires = "kind")]
+    /// The trusted pass configuration (docs/pass.md), from a default-branch checkout: before anything is posted or sent, refuse a start the pass would not make now, at wip, held by pacing, replacing a queued run, or beside work under way on the issue (docs/job-plans.md#the-boards-limits); with its leases on, the start takes a slot. Required, with leases on, with --task or --task-from-body.
+    #[arg(long, value_name = "FILE", conflicts_with = "dispatch_routing")]
     config: Option<std::path::PathBuf>,
 }
 
-/// What `--kind` asks for: the kind, its pool, the pass configuration and
-/// the task, where it was given; none without `--kind`.
-type Planless<'a> = (&'a str, &'a str, board_forge::pass::Config, Option<&'a str>);
+/// What `--kind` asks for: the kind, its pool and the task, where it was
+/// given; none without `--kind`.
+type Planless<'a> = (&'a str, &'a str, Option<&'a str>);
+
+/// The dispatcher: with `--config`, one that takes the run's lease at the
+/// send where the configuration's leases are on ([`lease::Dispatch`]).
+enum Starter<'a, T> {
+    Plain(&'a T),
+    Leased(Box<lease::Dispatch<'a, T, T>>),
+}
+
+impl<T: Rest> Rest for Starter<'_, T> {
+    fn check_request_admission(&self) -> Result<()> {
+        match self {
+            Self::Plain(d) => d.check_request_admission(),
+            Self::Leased(d) => d.check_request_admission(),
+        }
+    }
+
+    fn get(
+        &self,
+        url: &str,
+        condition: Option<(&str, &str)>,
+    ) -> Result<board_forge::poll::RestResponse> {
+        match self {
+            Self::Plain(d) => d.get(url, condition),
+            Self::Leased(d) => d.get(url, condition),
+        }
+    }
+
+    fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        match self {
+            Self::Plain(d) => d.send(method, url, body),
+            Self::Leased(d) => d.send(method, url, body),
+        }
+    }
+}
 
 impl FromPlan {
     /// Checks the planless options before anything is read: one task, no
     /// batch, and a configuration whose leases admit the start.
-    fn planless(&self) -> Result<Option<Planless<'_>>> {
+    fn planless<'a>(&'a self, config: Option<&Config>) -> Result<Option<Planless<'a>>> {
         let Some(kind) = &self.kind else {
             return Ok(None);
         };
@@ -123,17 +157,16 @@ impl FromPlan {
             self.batch == 0,
             "a planless dispatch runs the issue alone; --batch is unsupported"
         );
-        let (Some(pool), Some(path)) = (&self.pool, &self.config) else {
+        let (Some(pool), Some(config)) = (&self.pool, config) else {
             anyhow::bail!("--kind needs --pool and --config");
         };
-        let config = crate::lease::config(path)?;
         let target = plan::Target {
             caller: self.caller.clone(),
             workflow: self.workflow.clone(),
             git_ref: self.git_ref.clone(),
         };
-        board_forge::pass::lease::check_outside(&config, &target, pool)?;
-        Ok(Some((kind, pool, config, self.task.as_deref())))
+        lease::check_outside(config, &target, pool)?;
+        Ok(Some((kind, pool, self.task.as_deref())))
     }
 }
 
@@ -533,7 +566,8 @@ pub fn from_plan<T: Transport + Rest>(
             anyhow::Ok(routing)
         })
         .transpose()?;
-    let planless = args.planless()?;
+    let config = args.config.as_ref().map(crate::lease::config).transpose()?;
+    let planless = args.planless(config.as_ref())?;
     let direct = args
         .brief
         .as_deref()
@@ -565,26 +599,105 @@ pub fn from_plan<T: Transport + Rest>(
         Some(task) => Ok(task.to_owned()),
         None => plan::body_brief(&client, &issue, &writers),
     };
+    let now = time::OffsetDateTime::now_utc();
+    let planned_issue = |plan: &plan::JobPlan| {
+        (plan.kind != "fix").then(|| {
+            let source = ItemRef {
+                repository: plan.repo.clone(),
+                number: plan.item,
+                ..issue.clone()
+            };
+            (source, plan.target_repo.is_some())
+        })
+    };
+    // With --config, the pass's own admission, before anything is posted or sent.
+    let admit = |(item, kind, pool): (&ItemRef, &str, &str),
+                 source: Option<&(ItemRef, bool)>|
+     -> Result<()> {
+        let Some(config) = &config else {
+            return Ok(());
+        };
+        ensure!(
+            !pool.is_empty(),
+            "--config weighs a start on one of its pools, and the plan names none"
+        );
+        lease::check_target(config, &target, pool)?;
+        // A staged plan's source is the issue; its work repository need not
+        // have issues. Ordinary cross-issue plans also check their linked issue.
+        let (issue, linked_issue) = match source {
+            Some((source, true)) => (source, None),
+            Some((source, false)) if *source != issue => (&issue, Some(source)),
+            _ => (&issue, None),
+        };
+        let start = outside::Start {
+            issue,
+            linked_issue,
+            item,
+            kind,
+            pool,
+        };
+        let refusal = outside::refusal(&client, config, &target, &start, now).context(
+            "the board's limits could not be read, so it may have no room; nothing was posted or sent",
+        )?;
+        match refusal {
+            Some(why) => anyhow::bail!(
+                "the board has no room for a {kind} run of {}: {why}; nothing was posted or sent",
+                item.display()
+            ),
+            None => Ok(()),
+        }
+    };
     if args.apply {
         let dispatcher = dispatcher();
         let dispatcher = dispatcher.as_ref().unwrap_or(&client);
+        // The run's item, kind and pool, read before anything is written,
+        // and the plan weighed, which alone may then be dispatched.
+        let mut weighed = None;
+        let start = match (&direct, &planless) {
+            (Some((job, _)), _) => Some((item.clone(), job.kind.clone(), job.pool.clone(), None)),
+            (None, Some((kind, pool, _))) => {
+                Some((issue.clone(), kind.to_string(), pool.to_string(), None))
+            }
+            (None, None) if config.is_some() => {
+                let comments = plan::issue_comments(&client, &issue)?;
+                let (plan, from) = plan::newest_plan(&comments, &writers)?;
+                weighed = Some(plan::plan_id(from)?);
+                let dest = ItemRef {
+                    repository: plan.work_repository().into(),
+                    number: plan.item,
+                    ..issue.clone()
+                };
+                let source = planned_issue(&plan);
+                Some((dest, plan.kind, plan.pool, source))
+            }
+            (None, None) => None,
+        };
+        let starter = match (&config, &start) {
+            (Some(config), Some((at, kind, pool, source))) => {
+                admit((at, kind, pool), source.as_ref())?;
+                Starter::Leased(Box::new(lease::Dispatch::new(
+                    (&client, dispatcher),
+                    config,
+                    (at, pool),
+                    now,
+                )))
+            }
+            _ => Starter::Plain(dispatcher),
+        };
         let done = match (&direct, &planless) {
             (Some((job, block)), _) => plan::dispatch_brief(
                 &client,
-                dispatcher,
+                &starter,
                 (&issue, &item, job, block),
                 &writers,
                 &target,
                 (args.bot.as_deref(), collaborators),
             )?,
-            (None, Some((kind, pool, config, task))) => {
+            (None, Some((kind, pool, task))) => {
                 let brief = brief(*task)?;
-                let now = time::OffsetDateTime::now_utc();
-                let admitted =
-                    lease::Dispatch::new((&client, dispatcher), config, (&issue, pool), now);
                 plan::dispatch_planless(
                     &client,
-                    &admitted,
+                    &starter,
                     (&issue, kind, pool, &brief),
                     &writers,
                     &target,
@@ -593,7 +706,7 @@ pub fn from_plan<T: Transport + Rest>(
             }
             (None, None) => plan::dispatch_with(
                 &client,
-                dispatcher,
+                &starter,
                 &issue,
                 &writers,
                 &target,
@@ -603,6 +716,7 @@ pub fn from_plan<T: Transport + Rest>(
                     collaborators,
                     plan::Scheduled {
                         routing: routing.as_ref(),
+                        plan: weighed.as_deref(),
                         ..Default::default()
                     },
                 ),
@@ -633,6 +747,7 @@ pub fn from_plan<T: Transport + Rest>(
         return Ok(());
     }
     if let Some((job, block)) = &direct {
+        admit((&item, &job.kind, &job.pool), None)?;
         let decision = plan::check_brief(
             &client,
             (&issue, &item, job, block),
@@ -657,9 +772,10 @@ pub fn from_plan<T: Transport + Rest>(
         return Ok(());
     }
     let comments = plan::issue_comments(&client, &issue)?;
-    if let Some((kind, pool, _, task)) = &planless {
+    if let Some((kind, pool, task)) = &planless {
         let (job, _) = plan::planless(&issue, kind, pool, &brief(*task)?)?;
         plan::planless_check(&comments, &writers)?;
+        admit((&issue, kind, pool), None)?;
         if let Some(rule) = collaborators {
             plan::check_inputs(&client, &issue, &issue, &[], rule)?;
         }
@@ -718,6 +834,10 @@ pub fn from_plan<T: Transport + Rest>(
         number: plan.item,
         ..issue.clone()
     };
+    admit(
+        (&dest, &plan.kind, &plan.pool),
+        planned_issue(&plan).as_ref(),
+    )?;
     let (plan, base, stacked) = match plan::stack(&client, &dest, plan, args.bot.as_deref())? {
         Ok(stack) => stack,
         Err(wait) => {
@@ -2029,14 +2149,8 @@ mod tests {
             ..args(issue, true, tracker, None)
         };
         // Arguments, comment author, reads made, then output inputs or error.
+        // A planless dry run that gets this far is weighed by --config, below.
         for (args, author, reads, expected) in [
-            // A visitor's plan does not count: the issue is planless.
-            (
-                planless(&leased_path, Some("Fix it.")),
-                "visitor",
-                1,
-                Ok(("implement", "540", "claude")),
-            ),
             (
                 planless(&leased_path, Some("Fix it.")),
                 "cgwalters",
@@ -2230,6 +2344,516 @@ mod tests {
             assert_eq!(transport.reads.get(), 1, "{mode}");
             assert!(out.is_empty(), "{mode}");
         }
+    }
+
+    const LIMITS_TRACKER: &str = "cgwalters-forge/tracker";
+    const LIMITS_ISSUE: &str = "https://github.com/cgwalters-forge/tracker/issues/540";
+    const LIMITS_RUN_ID: u64 = 11;
+    const LIMITS_RUN: &str = "https://github.com/cgwalters-forge/tracker/actions/runs/11";
+    const LIMITS_CONFIG: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/pass/config.json"
+    );
+
+    /// A board for `--config`'s admission. Writes panic unless a test
+    /// enables the fake lease slot to exercise a successful start.
+    struct Limits {
+        comment: Value,
+        runs: Vec<Value>,
+        pulls: Vec<Value>,
+        pulls_on: u64,
+        usage: Option<Value>,
+        slot: Option<LeaseSlot>,
+    }
+
+    #[derive(Default)]
+    struct LeaseSlot {
+        commits: std::cell::RefCell<Vec<Value>>,
+        head: std::cell::Cell<Option<usize>>,
+    }
+
+    impl LeaseSlot {
+        fn lease(&self) -> lease::Lease {
+            let commits = self.commits.borrow();
+            let commit = &commits[self.head.get().unwrap()];
+            serde_json::from_str(commit["message"].as_str().unwrap()).unwrap()
+        }
+    }
+
+    impl Limits {
+        fn args<'a>(path: &'a str, mode: impl IntoIterator<Item = &'a str>) -> FromPlan {
+            use clap::Parser as _;
+
+            let cli = crate::Cli::try_parse_from(
+                [
+                    "agent-board",
+                    "dispatch",
+                    LIMITS_ISSUE,
+                    "--caller",
+                    LIMITS_TRACKER,
+                    "--workflow",
+                    "dispatch.yml",
+                    "--operator",
+                    "cgwalters",
+                    "--config",
+                    path,
+                ]
+                .into_iter()
+                .chain(mode),
+            )
+            .unwrap();
+            let crate::Command::Dispatch(args) = cli.command else {
+                panic!("expected dispatch command");
+            };
+            args
+        }
+
+        fn usage(now: time::OffsetDateTime, hold: bool) -> Value {
+            use time::format_description::well_known::Rfc3339;
+
+            json!({"schema": "bot-usage/v1", "updated_at": now.format(&Rfc3339).unwrap(), "pools": {"claude": {
+                "observed_at": now.format(&Rfc3339).unwrap(), "hold": hold, "used_percent": 10.0,
+                "window_minutes": 300, "resets_at": (now + time::Duration::hours(1)).format(&Rfc3339).unwrap(),
+                "pace_adjusted": true, "allowed_percent": 50.0}}})
+        }
+
+        fn comment(author: &str, kind: &str, item: u64, target: Option<&str>) -> Value {
+            let mut plan = json!({"schema": plan::JOB_PLAN_SCHEMA, "repo": LIMITS_TRACKER, "item": item,
+                "kind": kind, "runner": "hosted", "pool": "claude", "brief": "Fix the test."});
+            if let Some(target) = target {
+                plan["target_repo"] = target.into();
+            }
+            json!({"url": format!("{LIMITS_ISSUE}#issuecomment-7"),
+                "body": format!("```{}\n{plan}\n```", plan::PLAN_FENCE),
+                "createdAt": "2026-10-13T10:00:00Z", "lastEditedAt": null,
+                "author": {"login": author}, "editor": null})
+        }
+    }
+
+    impl Transport for &Limits {
+        fn graphql(&self, query: &str, vars: Value) -> Result<Value> {
+            if query.contains("viewer") && self.slot.is_some() {
+                return Ok(json!({"viewer": {"login": "cgwalters"}}));
+            }
+            if query.contains("fragment Facts") {
+                if vars["name"] != "tracker" {
+                    return Ok(json!({"repository": {"issue": null}}));
+                }
+                let pulls = if vars["number"] == self.pulls_on {
+                    &self.pulls[..]
+                } else {
+                    &[]
+                };
+                return Ok(json!({"repository": {"issue": {
+                    "number": vars["number"], "state": "OPEN", "createdAt": "2026-10-13T10:00:00Z",
+                    "repository": {"nameWithOwner": "cgwalters-forge/tracker"},
+                    "author": {"login": "cgwalters"},
+                    "labels": {"nodes": [], "totalCount": 0},
+                    "issueDependenciesSummary": {"blockedBy": 0},
+                    "closedByPullRequestsReferences": {
+                        "nodes": &pulls[..10.min(pulls.len())], "totalCount": pulls.len()},
+                    "parent": null}}}));
+            }
+            if query.contains("closedByPullRequestsReferences(") {
+                let start = vars["cursor"].as_str().map_or(0, |s| s.parse().unwrap());
+                let end = (start + 100).min(self.pulls.len());
+                return Ok(
+                    json!({"repository": {"issue": {"closedByPullRequestsReferences": {
+                        "nodes": &self.pulls[start..end], "totalCount": self.pulls.len(),
+                        "pageInfo": {"hasNextPage": end < self.pulls.len(), "endCursor": end.to_string()}
+                    }}}}),
+                );
+            }
+            Ok(
+                json!({"repository": {"issue": {"comments": {"nodes": [self.comment],
+                "pageInfo": {"hasNextPage": false, "endCursor": null}}}}}),
+            )
+        }
+    }
+
+    impl Rest for &Limits {
+        fn get(
+            &self,
+            url: &str,
+            _: Option<(&str, &str)>,
+        ) -> Result<board_forge::poll::RestResponse> {
+            let path = url.strip_prefix("https://api.github.com/repos/").unwrap();
+            let runs = "cgwalters-forge/tracker/actions/workflows/dispatch.yml/runs?status=";
+            let (status, body) = if path.starts_with("cgwalters-forge/bot-ops/issues/1/comments") {
+                match &self.usage {
+                    Some(usage) => {
+                        let body = format!("<!-- bot-usage v1 -->\n\n```json\n{usage}\n```\n");
+                        (
+                            200,
+                            json!([{"user": {"login": "cgwalters-bot"}, "body": body}]),
+                        )
+                    }
+                    None => (502, json!({"message": "Bad Gateway"})),
+                }
+            } else if path == format!("{LIMITS_TRACKER}/git/matching-refs/{}/", lease::LEASE_REFS) {
+                let head = self.slot.as_ref().and_then(|slot| slot.head.get());
+                (
+                    200,
+                    match head {
+                        None => json!([]),
+                        Some(head) => json!([{"ref": format!("refs/{}/0", lease::LEASE_REFS),
+                        "object": {"sha": head.to_string()}}]),
+                    },
+                )
+            } else if let Some(slot) = &self.slot
+                && let Some(sha) = path.strip_prefix("cgwalters-forge/tracker/git/commits/")
+            {
+                let index = sha.parse::<usize>().unwrap();
+                (200, slot.commits.borrow()[index].clone())
+            } else if path == LIMITS_TRACKER && self.slot.is_some() {
+                (200, json!({"private": true}))
+            } else if path == "cgwalters-forge/tracker/issues/540" {
+                (200, json!({"number": 540}))
+            } else if let Some(query) = path.strip_prefix(runs) {
+                let status = query.split('&').next().unwrap();
+                let runs: Vec<&Value> = (self.runs.iter())
+                    .filter(|r| r["status"] == status)
+                    .collect();
+                (
+                    200,
+                    json!({"workflow_runs": runs, "total_count": runs.len()}),
+                )
+            } else {
+                panic!("unexpected GET {url}")
+            };
+            Ok(board_forge::poll::RestResponse {
+                status,
+                etag: None,
+                last_modified: None,
+                link: None,
+                body,
+            })
+        }
+
+        fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+            let Some(slot) = &self.slot else {
+                panic!("unexpected {method} {url}");
+            };
+            let path = url
+                .strip_prefix("https://api.github.com/repos/cgwalters-forge/tracker/")
+                .unwrap();
+            let slot_ref = format!("{}/0", lease::LEASE_REFS);
+            let response = match (method, path) {
+                ("POST", "issues/540/comments") => {
+                    json!({"id": 8, "html_url": format!("{LIMITS_ISSUE}#issuecomment-8")})
+                }
+                ("PATCH", "issues/comments/8") => json!({}),
+                ("POST", "git/trees") => json!({"sha": "tree"}),
+                ("POST", "git/commits") => {
+                    let head = slot.head.get().map(|head| head.to_string());
+                    assert_eq!(body["parents"], json!(head.into_iter().collect::<Vec<_>>()));
+                    let mut commits = slot.commits.borrow_mut();
+                    let sha = commits.len().to_string();
+                    commits.push(body.clone());
+                    json!({"sha": sha})
+                }
+                ("POST", "git/refs") => {
+                    assert_eq!(body["ref"], format!("refs/{slot_ref}"));
+                    assert_eq!(body["sha"], "0");
+                    assert_eq!(slot.head.replace(Some(0)), None);
+                    json!({})
+                }
+                ("POST", "actions/workflows/dispatch.yml/dispatches") => {
+                    let lease = slot.lease();
+                    assert_eq!(lease.run, 0);
+                    assert_eq!(lease.item, format!("{LIMITS_TRACKER}#540"));
+                    assert_eq!(lease.pool, "claude");
+                    json!({"workflow_run_id": LIMITS_RUN_ID, "html_url": LIMITS_RUN})
+                }
+                ("PATCH", path) if path == format!("git/refs/{slot_ref}") => {
+                    assert_eq!(body["sha"], "1");
+                    assert_eq!(body["force"], false);
+                    assert_eq!(slot.head.replace(Some(1)), Some(0));
+                    json!({})
+                }
+                _ => panic!("unexpected {method} {url}"),
+            };
+            Ok((200, response))
+        }
+    }
+
+    #[test]
+    fn dispatch_config_refuses_what_the_pass_would_not_start() {
+        use time::format_description::well_known::Rfc3339;
+
+        use self::{LIMITS_RUN as RUN, LIMITS_TRACKER as TRACKER};
+
+        const PULL: &str = "https://github.com/cgwalters-forge/tracker/pull/542";
+        let now = time::OffsetDateTime::now_utc();
+        let at = |t: time::OffsetDateTime| t.format(&Rfc3339).unwrap();
+        let usage = |hold| Limits::usage(now, hold);
+        let run = |status: &str, title: &str| {
+            json!({"id": 11, "status": status, "display_title": title, "html_url": RUN,
+                "created_at": at(now), "run_started_at": at(now)})
+        };
+        let bot_pull = json!({"number": 542, "state": "OPEN", "updatedAt": at(now),
+            "repository": {"nameWithOwner": TRACKER}, "author": {"login": "cgwalters-bot"}});
+        let visitor_pulls = |count| {
+            (1..=count)
+                .map(|number| {
+                    json!({"number": number, "state": "OPEN",
+                "repository": {"nameWithOwner": TRACKER}, "author": {"login": "visitor"}})
+                })
+                .collect::<Vec<_>>()
+        };
+        let dir = std::env::temp_dir().join(format!("dispatch-limits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = LIMITS_CONFIG;
+        let base: Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+        let config = |name: &str, key: &str, value: Value| {
+            let mut config = base.clone();
+            config[key] = value;
+            let path = dir.join(format!("{name}.json"));
+            std::fs::write(&path, config.to_string()).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let (wip, leased) = (
+            config("wip", "wip", 1.into()),
+            config("leased", "leases", true.into()),
+        );
+        let brief = dir.join("brief.md");
+        std::fs::write(&brief, "Fix the test.").unwrap();
+        let brief = ["--kind", "implement", "--pool", "claude", "--brief"]
+            .into_iter()
+            .chain([brief.to_str().unwrap()]);
+        let planless = [
+            "--kind",
+            "implement",
+            "--pool",
+            "claude",
+            "--task",
+            "Fix it.",
+            "--dry-run",
+        ];
+        let none = Vec::new;
+        let ran = |r: Value| vec![r];
+        // Mode and configuration, the plan's author, kind and item, the
+        // caller's runs, the issue's pull requests, the usage snapshot, then
+        // the item requested or what the refusal names.
+        for (case, (mode, path), (author, kind, item), runs, pulls, usage, expected) in [
+            (
+                "room",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 540),
+                none(),
+                none(),
+                Some(usage(false)),
+                Ok("540"),
+            ),
+            (
+                "room with leases on",
+                (vec!["--dry-run"], leased.as_str()),
+                ("cgwalters", "implement", 540),
+                none(),
+                none(),
+                Some(usage(false)),
+                Ok("540"),
+            ),
+            (
+                // A visitor's plan does not count: the issue is planless.
+                "planless",
+                (planless.to_vec(), leased.as_str()),
+                ("visitor", "implement", 540),
+                none(),
+                visitor_pulls(11),
+                Some(usage(false)),
+                Ok("540"),
+            ),
+            (
+                "a fix of the bot's pull request",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "fix", 542),
+                none(),
+                vec![bot_pull.clone()],
+                Some(usage(false)),
+                Ok("542"),
+            ),
+            (
+                "wip",
+                (vec!["--dry-run"], wip.as_str()),
+                ("cgwalters", "implement", 540),
+                ran(run(
+                    "in_progress",
+                    "research cgwalters-forge/tracker#9 (claude)",
+                )),
+                none(),
+                Some(usage(false)),
+                Err("1 of 1"),
+            ),
+            (
+                "pacing",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 540),
+                none(),
+                none(),
+                Some(usage(true)),
+                Err("claude"),
+            ),
+            (
+                "queued with an experiment's prefix",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 540),
+                ran(run(
+                    "queued",
+                    "[acp-experiment] implement cgwalters-forge/tracker#540 (claude)",
+                )),
+                none(),
+                Some(usage(false)),
+                Err(RUN),
+            ),
+            (
+                "pending fix of the same pull request",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "fix", 542),
+                ran(run("pending", "fix cgwalters-forge/tracker#542 (claude)")),
+                vec![bot_pull.clone()],
+                Some(usage(false)),
+                Err(RUN),
+            ),
+            (
+                "an implement run in flight with an experiment's prefix",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 540),
+                ran(run(
+                    "in_progress",
+                    "[acp-experiment] implement cgwalters-forge/tracker#540 (claude)",
+                )),
+                none(),
+                Some(usage(false)),
+                Err(RUN),
+            ),
+            (
+                "the bot's open pull request",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 540),
+                none(),
+                vec![bot_pull.clone()],
+                Some(usage(false)),
+                Err(PULL),
+            ),
+            (
+                "the bot's open pull request, at apply",
+                (vec!["--apply"], fixture),
+                ("cgwalters", "implement", 540),
+                none(),
+                vec![bot_pull.clone()],
+                Some(usage(false)),
+                Err(PULL),
+            ),
+            (
+                "a brief's preview",
+                (brief.clone().collect(), wip.as_str()),
+                ("cgwalters", "implement", 540),
+                ran(run(
+                    "in_progress",
+                    "research cgwalters-forge/tracker#9 (claude)",
+                )),
+                none(),
+                Some(usage(false)),
+                Err("1 of 1"),
+            ),
+            (
+                "the usage snapshot unread",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 540),
+                none(),
+                none(),
+                None,
+                Err("502"),
+            ),
+            (
+                "staged plan for an issues-off work repo",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 540),
+                none(),
+                none(),
+                Some(usage(false)),
+                Ok("540"),
+            ),
+            (
+                "the bot's open pull request on page two",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 540),
+                none(),
+                visitor_pulls(100)
+                    .into_iter()
+                    .chain([bot_pull.clone()])
+                    .collect(),
+                Some(usage(false)),
+                Err(PULL),
+            ),
+            (
+                "the bot's open pull request on a linked issue",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "implement", 541),
+                none(),
+                vec![bot_pull],
+                Some(usage(false)),
+                Err(PULL),
+            ),
+        ] {
+            let args = Limits::args(path, mode);
+            let board = Limits {
+                comment: Limits::comment(
+                    author,
+                    kind,
+                    item,
+                    (case == "staged plan for an issues-off work repo").then_some("example/work"),
+                ),
+                runs,
+                pulls,
+                pulls_on: if item == 541 { 541 } else { 540 },
+                usage,
+                slot: None,
+            };
+            let mut out = Vec::new();
+            let result = from_plan(&args, None, "github.com", || Ok(&board), || None, &mut out);
+            match (result, expected) {
+                (Ok(()), Ok(item)) => {
+                    let request: Value = serde_json::from_slice(&out).unwrap();
+                    assert_eq!(request["body"]["inputs"]["item"], item, "{case}");
+                }
+                (Err(error), Err(named)) => {
+                    assert!(format!("{error:#}").contains(named), "{case}: {error:#}");
+                    assert!(out.is_empty(), "{case}");
+                }
+                (result, expected) => panic!("{case}: {result:?} != {expected:?}"),
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dispatch_config_apply_reserves_and_binds_the_run_lease() {
+        let mut config: Value =
+            serde_json::from_str(include_str!("../../../fixtures/pass/config.json")).unwrap();
+        config["leases"] = true.into();
+        let path =
+            std::env::temp_dir().join(format!("dispatch-config-apply-{}.json", std::process::id()));
+        std::fs::write(&path, config.to_string()).unwrap();
+        let args = Limits::args(path.to_str().unwrap(), ["--apply"]);
+        let board = Limits {
+            comment: Limits::comment("cgwalters", "implement", 540, None),
+            runs: Vec::new(),
+            pulls: Vec::new(),
+            pulls_on: 540,
+            usage: Some(Limits::usage(time::OffsetDateTime::now_utc(), false)),
+            slot: Some(LeaseSlot::default()),
+        };
+        let mut out = Vec::new();
+        let result = from_plan(&args, None, "github.com", || Ok(&board), || None, &mut out);
+        std::fs::remove_file(path).unwrap();
+        result.unwrap();
+        let slot = board.slot.unwrap();
+        let mut expected: lease::Lease =
+            serde_json::from_str(slot.commits.borrow()[0]["message"].as_str().unwrap()).unwrap();
+        expected.run = LIMITS_RUN_ID;
+        assert_eq!(slot.lease(), expected);
     }
 
     #[test]
