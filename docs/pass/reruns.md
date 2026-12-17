@@ -6,11 +6,10 @@ To avoid enabling failed agent/review recovery and stacked-retarget branch
 updates merely to retry CI, set `pr.checkReruns: true` (absent or `false` is
 off). It enables only the existing pre-fix failed-check retry and its recovery
 wait below, within the same receipts, one retry per head/check and write caps.
-It does not enable review-job, fix/rebase/continuation, triage or implement
-reruns, or stacked-retarget updates. A completed second check failure follows
-the normal fix/stop path. Legacy `reruns: true` retains all its effects,
-including check retries even when `pr.checkReruns` is absent or false. Neither
-setting classifies infrastructure failures or starts fresh CI. Forgejo refuses
+It does not enable the separate review, fix/rebase/continuation, triage or
+implement retries, or stacked-retarget updates. Legacy `reruns: true` retains
+all its effects, including check retries even when `pr.checkReruns` is absent
+or false. Neither setting starts fresh CI. Forgejo refuses
 `pr.checkReruns`, like the other stage 2 options.
 
 A run that failed for a reason outside the work waited for a person: a
@@ -21,19 +20,19 @@ unless set), the pass asks GitHub to run a failed run's failed jobs once
 more (`POST …/actions/runs/ID/rerun-failed-jobs`): the same run, inputs and
 event. The review job's rerun below runs all its jobs once more instead
 (`POST …/actions/runs/ID/rerun`), so its registration job mints a fresh
-single-use key (#1296); a required-check retry of a review run reruns only
-its failed jobs, so it does not replay a successful review or its
-publication. It does not tell an outage from the agent's own failure, so it
-does this once, on the run's first attempt (`run_attempt` 1). For agent and review
-runs a second failure is a person's; the attempt number on the forge records
-their rerun. Required-check reruns also record the head in the PR's
+single-use key (#1296). A required-check retry also runs all jobs if the
+configured review workflow's agent job failed and has not published a review
+of the head. Other failed checks still rerun only failed jobs, so they do not
+replay a successful review or publication. Normally only the run's first
+attempt (`run_attempt` 1) is eligible. Required-check reruns also record the head in the PR's
 `tracker-poll` marker, as described below. Only
 a run created in the last day, and so ended in it, is re-run: switching
 `reruns` on re-runs no old failure, a refused rerun (`-> not re-run: GitHub
 HTTP status 403: …`, such as for a run too old) is not asked for again after
 that day, and the workflow a rerun runs, as its first event had it, is at
 most a day old. A run created earlier that failed only now, after waiting for
-a runner, is a person's. A second failure is a person's at any age.
+a runner, is a person's. A second failure normally goes to a person or fix
+round, except for the pre-agent failures below.
 An agent run is re-run only on the conclusion `failure`: cancelling a run is
 how a person stops one. The review job, which pushes nothing, is re-run when
 cancelled too.
@@ -52,7 +51,10 @@ cancelled too.
   already, it is `needs-human: the review job's run URL ended (failure) again
   after a rerun, …`, and where ten were read, so that an older one re-run may
   have been left out, `needs-human: … which has more runs than the 10 read
-  for an earlier rerun; …`. A repository whose runs read answers 404 has no
+  for an earlier rerun; …`. A rerun that failed before starting the agent can
+  get attempt 3 if no other review run for that head was rerun and neither
+  attempt ran a review publisher. A repository
+  whose runs read answers 404 has no
   such workflow: the head waits for the operator's review, and the pass says
   `OWNER/REPO: no WORKFLOW workflow (404), so only the operator's review
   counts` once, with no error (agent-board#1088). A misnamed
@@ -79,9 +81,21 @@ cancelled too.
   interrupted pass or refused request cannot buy another retry; authenticated
   older markers also prevent a reset, fresh run ID or return to that head buying one
   for the same check. Legacy head-only receipts reserve the whole head.
+  A first-attempt review agent failure reruns registration along with the
+  agent only if the run history allows a full restart and a complete jobs
+  read rules out publication. Otherwise it still retries the failed jobs.
   Subsequent polls read those runs: stale attempt 1 results and in-progress
   retries wait rather than spending a fix round or stopping. A completed
-  second failure spends a fix round or stops as before; successful retries
+  second failure spends a fix round or stops as before, except for a failed
+  check in a configured review run with no review of the head that cites it,
+  where a complete read of attempt 2's jobs shows the agent job skipped (as
+  after a registration failure), or its agent step skipped or reporting it
+   could not start. Which check failed does not matter, but neither attempt
+   can have run a review publisher (including the advisory prose review).
+   The poll reserves attempt 3 for
+  that same run and reruns all jobs under the same write cap. It waits for
+  attempt 3 to become visible without repeating the request, and a third
+  failure does not get another retry. Successful retries
   wait for the check rollup to catch up, then use the normal approval and
   merge gates. A request still on attempt 1 after ten minutes, or an orphaned
   claim older than ten minutes (or without a readable time), stops for a
@@ -94,7 +108,10 @@ cancelled too.
   label it `needs-human`:
   `run rerun OWNER/REPO#N SHA: fix round 1's run URL ended (failure) and
   pushed no new head for SHA, so its failed jobs run once more (why) ->
-  re-run`. That is a dispatch within `--max-dispatch` and `wip`, so it
+  re-run`. Only failed jobs: a full rerun evaluates policy again and could
+  pin a newer head than the round's instructions were written for, so it
+  waits until the run carries its head (cgwalters-forge/tracker#2191).
+  That is a dispatch within `--max-dispatch` and `wip`, so it
   takes a WIP slot from stages 3 and 4. A round a broker outage
   failed is still given back first; one that failed again is counted and the
   next round starts while the budget has room, as any

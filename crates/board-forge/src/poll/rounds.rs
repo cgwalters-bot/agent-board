@@ -281,6 +281,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             rebasing,
             checks_rerun: marker.checks_rerun.clone(),
             checks_runs: marker.checks_runs.clone(),
+            checks_recovery: marker.checks_recovery.clone(),
             checks_at: marker.checks_at.clone(),
             checks_keys: marker.checks_keys.clone(),
             checks_from: marker.checks_from.clone(),
@@ -764,7 +765,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         pull: &Value,
         checks: &Checks,
         comments: &[Value],
-    ) -> Result<BTreeMap<u64, BTreeMap<String, String>>> {
+    ) -> Result<BTreeMap<u64, CheckRerun>> {
         let head = text(pull, "/headRefOid");
         let receipts: Vec<Value> = comments
             .iter()
@@ -777,7 +778,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         if receipts.iter().any(|m| nodes(m, "/checks_keys").is_empty()) {
             return Ok(BTreeMap::new());
         }
-        let mut runs: BTreeMap<u64, BTreeMap<String, String>> = BTreeMap::new();
+        let mut runs: BTreeMap<u64, CheckRerun> = BTreeMap::new();
         let mut run_data = BTreeMap::new();
         for (name, url) in &checks.failed {
             let Some(id) = url.as_deref().and_then(|url| job_id(repo, url)) else {
@@ -808,25 +809,85 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 .to_string()
                 .replace('<', "\\u003c")
                 .replace('>', "\\u003e");
-            if receipts
+            let matching: Vec<_> = receipts
                 .iter()
-                .any(|m| nodes(m, "/checks_keys").contains(&json!(key)))
-            {
-                // A second failure goes to a fix round, even if other checks
-                // failing alongside it have not yet used their chance.
-                return Ok(BTreeMap::new());
-            }
-            if text(data, "/repository/full_name") == repo
-                && text(data, "/head_sha") == text(pull, "/headRefOid")
+                .filter(|m| nodes(m, "/checks_keys").contains(&json!(key)))
+                .collect();
+            let eligible = text(data, "/repository/full_name") == repo
+                && text(data, "/head_sha") == head
                 && data["status"] == "completed"
                 && data["conclusion"] == RERUN_CONCLUSION
-                && data["run_attempt"].as_u64() == Some(1)
-                && rerun_window(self.now, data)
-            {
-                runs.entry(run).or_default().insert(key, plain(name));
+                && rerun_window(self.now, data);
+            let first = data["run_attempt"] == 1;
+            // Attempt 2 can fail at registration, changing the check shown
+            // in the rollup. Read the agent's outcome for the run, not just
+            // the currently failing check.
+            let recoverable = data["run_attempt"] == 2
+                && matching
+                    .iter()
+                    .all(|m| nodes(m, "/checks_runs").contains(&json!(run)))
+                && !receipts
+                    .iter()
+                    .any(|m| nodes(m, "/checks_recovery").contains(&json!(run)));
+            // History and publication evidence govern only a full restart,
+            // not the ordinary failed-job retry on attempt 1.
+            let restart = eligible
+                && (recoverable
+                    || (first && matching.is_empty() && review_starts::review_agent_failed(&job)))
+                && self.review_run_can_restart(repo, pull, data, run)
+                && self.check_review_restart_allowed(repo, pull, run, data, &receipts)?
+                && if first {
+                    self.unpublished_review_attempt(repo, run, 1)?.is_some()
+                } else {
+                    self.rerun_before_agent(repo, run)?
+                };
+            let recovery = restart && recoverable;
+            if !matching.is_empty() && !recovery {
+                // Recovery was decided for the run, not just this check.
+                // Let the fix/stop proceed without depending on later jobs.
+                return Ok(BTreeMap::new());
+            }
+            if eligible && (first || recovery) {
+                let retry = runs.entry(run).or_insert_with(|| CheckRerun {
+                    jobs: RerunJobs::Failed,
+                    recovery,
+                    checks: BTreeMap::new(),
+                });
+                if restart {
+                    retry.jobs = RerunJobs::All;
+                }
+                retry.recovery |= recovery;
+                retry.checks.insert(key, plain(name));
             }
         }
         Ok(runs)
+    }
+
+    /// Dedicated review reruns and failed checks share one full restart per
+    /// head. Without complete history, don't upgrade a failed-job retry.
+    fn check_review_restart_allowed(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        id: u64,
+        run: &Value,
+        receipts: &[Value],
+    ) -> Result<bool> {
+        let history = match self.review_head_runs(repo, pull) {
+            Ok(Some((history, true))) => history,
+            Ok(_) => return Ok(false),
+            Err(error) if reads::optional_run_evidence(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        Ok(history.first().is_some_and(|r| {
+            r["id"].as_u64() == Some(id) && r["run_attempt"] == run["run_attempt"]
+        }) && !history.iter().skip(1).any(|r| {
+            reviews_head(pull, r, self.config)
+                && (r["run_attempt"] != 1
+                    || receipts
+                        .iter()
+                        .any(|m| nodes(m, "/checks_runs").contains(&r["id"])))
+        }))
     }
 
     /// Reconcile the durable reservation, not the possibly stale check rollup.
@@ -912,7 +973,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     "check rerun no longer matches its repository and head",
                 )));
             }
-            if data["run_attempt"].as_u64().unwrap_or(0) < 2 {
+            let expected = if nodes(&receipt, "/checks_recovery").contains(&json!(run)) {
+                3
+            } else {
+                2
+            };
+            if data["run_attempt"].as_u64().unwrap_or(0) < expected {
                 unstarted = true;
                 waiting = true;
             } else if data["status"] != "completed" {
@@ -951,7 +1017,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         pull: &Value,
         marker: &Marker,
         read: &[Value],
-        runs: &BTreeMap<u64, BTreeMap<String, String>>,
+        runs: &BTreeMap<u64, CheckRerun>,
     ) -> Result<String> {
         let number = pull["number"]
             .as_u64()
@@ -977,10 +1043,14 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let mut recorded = Marker {
             checks_rerun: Some(head.to_owned()),
             checks_runs: runs.keys().copied().collect(),
+            checks_recovery: runs
+                .iter()
+                .filter_map(|(&id, retry)| retry.recovery.then_some(id))
+                .collect(),
             checks_at: Some(self.now.format(&Rfc3339)?),
             checks_keys: runs
                 .values()
-                .flat_map(|checks| checks.keys().cloned())
+                .flat_map(|retry| retry.checks.keys().cloned())
                 .collect(),
             checks_from: Some(from),
             ..marker.clone()
@@ -993,11 +1063,11 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             (marker, read),
         )?;
         let rest = self.rest;
-        for run in runs.keys() {
+        for (run, retry) in runs {
             self.send(
                 rest,
                 "POST",
-                &format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs"),
+                &format!("repos/{repo}/actions/runs/{run}/{}", retry.jobs.endpoint()),
                 json!({}),
                 0,
             )?;

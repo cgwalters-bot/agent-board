@@ -753,6 +753,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             rounds: marker.rounds,
             checks_rerun: marker.checks_rerun.clone(),
             checks_runs: marker.checks_runs.clone(),
+            checks_recovery: marker.checks_recovery.clone(),
             checks_at: marker.checks_at.clone(),
             checks_keys: marker.checks_keys.clone(),
             checks_from: marker.checks_from.clone(),

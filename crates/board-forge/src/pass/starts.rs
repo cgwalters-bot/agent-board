@@ -126,7 +126,7 @@ fn ended_with(message: &str, state: u8) -> bool {
 
 /// Whether an annotation is agentic-job's saying the agent session did not
 /// start: it begins `the run did not start`, or says exit state 4.
-fn not_started(message: &str) -> bool {
+pub(crate) fn not_started(message: &str) -> bool {
     let lower = message.trim_start().to_ascii_lowercase();
     lower.starts_with(NOT_STARTED) || ended_with(message, NOT_STARTED_STATE)
 }

@@ -2,7 +2,143 @@
 
 use super::*;
 
+const REVIEW_AGENT_JOB: &str = "agent / agent";
+
+fn review_agent_job(job: &Value) -> bool {
+    text(job, "/name")
+        .strip_suffix(REVIEW_AGENT_JOB)
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(" / "))
+}
+
+pub(super) fn review_agent_failed(job: &Value) -> bool {
+    job["conclusion"] == RERUN_CONCLUSION && review_agent_job(job)
+}
+
+/// A publisher that ran may have written even if its job later failed.
+/// Match the wrapper's job names through reusable-workflow prefixes.
+fn review_publisher_ran(job: &Value) -> bool {
+    job["conclusion"] != "skipped"
+        && text(job, "/name").split(" / ").any(|part| {
+            matches!(part, "submit" | "apply" | "prose-apply" | "refusal")
+                || part == drafts::RESULT_JOB
+        })
+}
+
+fn review_cites_run(pull: &Value, repo: &str, id: u64) -> bool {
+    let head = text(pull, "/headRefOid");
+    nodes(pull, "/reviews/nodes").iter().any(|r| {
+        text(r, "/commit/oid") == head
+            && cited_run(text(r, "/body")).is_some_and(|(at, cited)| at == repo && cited == id)
+    })
+}
+
 impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
+    /// Only the configured base-owned review workflow can expand a
+    /// failed-job retry, even if branch CI names a job like the review agent.
+    pub(super) fn review_run_can_restart(
+        &self,
+        repo: &str,
+        pull: &Value,
+        run: &Value,
+        id: u64,
+    ) -> bool {
+        reviews_head(pull, run, self.config)
+            && created_since_base(pull, run)
+            && !review_cites_run(pull, repo, id)
+    }
+
+    /// Return the jobs only if the attempt was read completely and no
+    /// publisher may have written.
+    pub(super) fn unpublished_review_attempt(
+        &mut self,
+        repo: &str,
+        id: u64,
+        attempt: u8,
+    ) -> Result<Option<Value>> {
+        let limit = drafts::MAX_REVIEW_JOBS;
+        let (page, next) = match self.get_url(
+            &format!(
+                "{API_ROOT}repos/{repo}/actions/runs/{id}/attempts/{attempt}/jobs?per_page={limit}"
+            ),
+            Value::clone,
+            false,
+        ) {
+            Ok(page) => page,
+            Err(error) if reads::optional_run_evidence(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let jobs = nodes(&page, "/jobs");
+        Ok((next.is_none()
+            && !jobs.is_empty()
+            && jobs.len() <= limit
+            && page["total_count"].as_u64() == Some(jobs.len() as u64)
+            && !jobs.iter().any(review_publisher_ran))
+        .then_some(page))
+    }
+
+    /// The rollup can still link the first attempt's job. Read the failed
+    /// rerun's jobs for positive evidence that the agent was skipped or refused
+    /// to start, and rule out publication in either attempt before replaying.
+    pub(super) fn rerun_before_agent(&mut self, repo: &str, id: u64) -> Result<bool> {
+        let Some(page) = self.unpublished_review_attempt(repo, id, 2)? else {
+            return Ok(false);
+        };
+        // A failed-jobs rerun need not include a publisher that ran earlier.
+        Ok(
+            self.review_agent_never_started(repo, id, nodes(&page, "/jobs"))?
+                && self.unpublished_review_attempt(repo, id, 1)?.is_some(),
+        )
+    }
+
+    fn review_agent_never_started(&mut self, repo: &str, id: u64, jobs: &[Value]) -> Result<bool> {
+        use crate::pass::starts::{AGENT_STEP, not_started};
+
+        let mut agents = jobs.iter().filter(|job| review_agent_job(job));
+        let Some(job) = agents
+            .next()
+            .filter(|job| job["run_id"].as_u64() == Some(id) && job["run_attempt"] == 2)
+        else {
+            return Ok(false);
+        };
+        if agents.next().is_some() {
+            return Ok(false);
+        }
+        if job["conclusion"] == "skipped" {
+            return Ok(true);
+        }
+        if job["conclusion"] != RERUN_CONCLUSION {
+            return Ok(false);
+        }
+        let agent = nodes(job, "/steps")
+            .iter()
+            .find(|step| step["name"] == AGENT_STEP);
+        match agent.map(|step| text(step, "/conclusion")) {
+            Some("skipped") => Ok(true),
+            Some(RERUN_CONCLUSION) => {
+                let Some(check) = check_run_id(repo, job) else {
+                    return Ok(false);
+                };
+                let limit = 100;
+                let (notes, next) = match self.get_url(
+                    &format!(
+                        "{API_ROOT}repos/{repo}/check-runs/{check}/annotations?per_page={limit}"
+                    ),
+                    Value::clone,
+                    false,
+                ) {
+                    Ok(page) => page,
+                    Err(error) if reads::optional_run_evidence(&error) => return Ok(false),
+                    Err(error) => return Err(error),
+                };
+                Ok(next.is_none()
+                    && nodes(&notes, "").iter().any(|note| {
+                        note["annotation_level"] == "failure" && not_started(text(note, "/message"))
+                    }))
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// With [`PollPolicy::reruns`], for the bot's `pull` that waits for a
     /// review ([`NO_REVIEW`]): the step for the review job's newest run on
     /// `pull_request_target` for its head, where that ended in failure or
@@ -18,6 +154,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         &mut self,
         repo: &str,
         pull: &Value,
+        comments: &[Value],
     ) -> Result<Option<(Decision, u64)>> {
         let Some((runs, whole)) = self.review_head_runs(repo, pull)? else {
             return Ok(None);
@@ -31,7 +168,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             // A wait: the run is not re-run ([`REVIEW_RERUN`] alone takes it).
             return Ok(Some((stop, id)));
         }
-        self.review_rerun_of(repo, pull, &runs, whole)
+        self.review_rerun_of(repo, pull, &runs, whole, comments)
     }
 
     /// With [`PollPolicy::expire_queued_reviews`], the step for a head that
@@ -121,6 +258,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         repo: &str,
         pull: &Value,
         checks: &Checks,
+        comments: &[Value],
     ) -> Result<Option<(Decision, Option<u64>)>> {
         let Some((runs, whole)) = self.review_head_runs(repo, pull)? else {
             return Ok(None);
@@ -149,36 +287,34 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             )));
         }
         Ok(self
-            .review_rerun_of(repo, pull, &runs, whole)?
+            .review_rerun_of(repo, pull, &runs, whole, comments)?
             .map(|(step, run)| (step, Some(run))))
     }
 
     /// [`Pass::review_rerun`] of the head's runs `runs`, newest first, all
     /// of them where `whole`.
     pub(super) fn review_rerun_of(
-        &self,
+        &mut self,
         repo: &str,
         pull: &Value,
         runs: &[Value],
         whole: bool,
+        comments: &[Value],
     ) -> Result<Option<(Decision, u64)>> {
         let head = text(pull, "/headRefOid");
         let Some(run) = runs.first() else {
             return Ok(None);
         };
-        let rerun_before = runs
+        let reruns = runs
             .iter()
-            .any(|r| reviews_head(pull, r, self.config) && r["run_attempt"].as_u64() != Some(1));
+            .filter(|r| reviews_head(pull, r, self.config) && r["run_attempt"].as_u64() != Some(1))
+            .count();
         let conclusion = text(run, "/conclusion");
         let id = run["id"].as_u64().context("review run has no id")?;
-        let cited = nodes(pull, "/reviews/nodes").iter().any(|r| {
-            text(r, "/commit/oid") == head
-                && cited_run(text(r, "/body")).is_some_and(|(at, cited)| at == repo && cited == id)
-        });
         if run["status"] != "completed"
             || !REVIEW_RERUN_CONCLUSIONS.contains(&conclusion)
             || !reviews_head(pull, run, self.config)
-            || cited
+            || review_cites_run(pull, repo, id)
             || !created_since_base(pull, run)
         {
             return Ok(None);
@@ -187,7 +323,26 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         let ended = format!("the review job's run {url} ended ({conclusion})");
         let unread = !whole;
         let window = rerun_window(self.now, run);
-        let decision = if rerun_before {
+        // The check path owns a reserved run, including while its POST
+        // is not yet visible. Do not send the same rerun here too.
+        let reserved = comments.iter().any(|comment| {
+            text(comment, "/user/login") == self.config.bot
+                && parse_marker(MARKER, text(comment, "/body")).is_some_and(|m| {
+                    m["checks_rerun"] == head
+                        && runs.iter().any(|r| {
+                            reviews_head(pull, r, self.config)
+                                && nodes(&m, "/checks_runs").contains(&r["id"])
+                        })
+                })
+        });
+        let recover = !reserved
+            && whole
+            && window
+            && reruns == 1
+            && conclusion == RERUN_CONCLUSION
+            && run["run_attempt"] == 2
+            && self.rerun_before_agent(repo, id)?;
+        let decision = if (reruns > 0 || reserved) && !recover {
             step(
                 "needs-human",
                 format!(
@@ -293,7 +448,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             .filter(|p| !p.is_empty())
             .map(str::to_owned);
         let retry = self
-            .review_rerun_of(repo, pull, &mine, true)?
+            .review_rerun_of(repo, pull, &mine, true, comments)?
             .map(|(step, id)| (step, Some((id, pool))));
         Ok(retry.or_else(|| {
             ordinary_reviews(self.config, repo).then(|| {
