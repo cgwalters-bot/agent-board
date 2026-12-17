@@ -665,13 +665,24 @@ impl<C: Rest, D: Rest> Dispatch<'_, C, D> {
                 &request,
                 self.now,
                 &mut Vec::new(),
-            )?
+            )
+            // Refused at the controller fence, nothing is sent.
+            .map_err(|error| match error.is::<controller::Lost>() {
+                true => error.context(controller::Unsent),
+                false => error,
+            })?
             // Nothing was sent, so the plan's records are released.
             .map_err(|why| plan::Refused(format!("lease admission: {why}")))?;
             *self.reserved.borrow_mut() = Some(held);
         }
         self.sent.set(true);
         let answer = match self.dispatcher.send(method, url, body) {
+            // Refused at the controller fence, it was not sent; its slot,
+            // which no write may free now, expires.
+            Err(error) if error.is::<controller::Lost>() => {
+                self.sent.set(false);
+                return Err(error.context(controller::Unsent));
+            }
             Err(error) if error.is::<Degradation>() => {
                 self.sent.set(false);
                 self.status.set(None);

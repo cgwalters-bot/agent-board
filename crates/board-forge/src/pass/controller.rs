@@ -20,7 +20,12 @@
 //! once [`RENEW_SECONDS`] have passed since it was taken or last renewed, it
 //! renews it from the commit it holds. Once it is lost, unreadable, or not
 //! renewed [`STOP_SECONDS`] before it expires, no further write is sent, and
-//! the pass fails saying how many were.
+//! the pass fails saying how many were. A start whose send is refused after
+//! its dispatch record was posted fails naming the record, which still
+//! holds its plan until the plan is posted again; its run slot, where one
+//! was reserved, expires. A pass that finds the lease held writes nothing to
+//! the board, is skipped without saving any local file, and succeeds
+//! ([`Held`]).
 //!
 //! Clocks: the holder measures its deadline on its own monotonic clock from
 //! before the request that took or renewed the lease, and starts no write
@@ -52,6 +57,12 @@ const _: () = assert!(STOP_SECONDS > SEND_SECONDS && RENEW_SECONDS < LEASE_SECON
 /// The requests of one [`lease::write_commit`]: the repository's
 /// visibility, a tree, a commit and the ref.
 const WRITE_REQUESTS: usize = 4;
+/// The requests a pass keeps of its budget for the lease: two reads and a
+/// write to take it, a write to release it, and one to renew it every
+/// [`RENEW_SECONDS`] of the pass's time bound. Its read before each write is
+/// not among them; the release line counts it.
+pub const RESERVED_REQUESTS: usize =
+    2 + WRITE_REQUESTS * (2 + (PASS_SECONDS_LIMIT / RENEW_SECONDS) as usize);
 /// The message of a released lease's commit, before its holder.
 const RELEASED: &str = "released by ";
 /// The holder id's length in hex digits, and the most a lease may name.
@@ -115,6 +126,38 @@ impl std::fmt::Display for Lost {
 }
 
 impl std::error::Error for Lost {}
+
+/// Why a take found the lease held or changed by another writer: nothing was
+/// written to the board, and a pass ends successfully, as there is no
+/// fault. A take whose write lost the race may leave unused Git objects in
+/// the lease's repository.
+#[derive(Debug)]
+pub struct Held(pub String);
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "controller lease: {}; nothing was written to the board",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Held {}
+
+/// A start's run slot admission or send that the fence refused: certainly
+/// not sent, unlike a lease lost once it was, as while binding its slot.
+#[derive(Debug)]
+pub struct Unsent;
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the start was not sent")
+    }
+}
+
+impl std::error::Error for Unsent {}
 
 /// A fresh random holder id.
 pub fn holder() -> Result<String> {
@@ -232,7 +275,8 @@ pub struct Controller {
 
 impl Controller {
     /// Takes the lease as `holder`, where it is free, released or expired
-    /// [`SKEW_SECONDS`] ago; an error says who holds it until when. A
+    /// [`SKEW_SECONDS`] ago; a [`Held`] error says who holds it until when,
+    /// or that another writer changed it first, which may have deleted it. A
     /// writer other than the pass takes it here, sends its requests through
     /// [`Fenced`], and gives it back with [`Controller::release`].
     pub fn take(client: &impl Rest, setting: &Setting, holder: &str) -> Result<Self> {
@@ -248,12 +292,10 @@ impl Controller {
         if let Some(held) = &held {
             let expires = OffsetDateTime::parse(&held.expires_at, &Rfc3339)
                 .context("the controller lease's expiry is not a time")?;
-            ensure!(
-                expires + seconds(SKEW_SECONDS) <= now,
-                "the controller lease is held by {} until {}; nothing was written",
-                held.holder,
-                held.expires_at
-            );
+            if expires + seconds(SKEW_SECONDS) > now {
+                let why = format!("held by {} until {}", held.holder, held.expires_at);
+                return Err(Held(why).into());
+            }
             line.push_str(&format!(
                 ", over {}'s lease that expired {}",
                 held.holder, held.expires_at
@@ -267,7 +309,7 @@ impl Controller {
         let message = serde_json::to_string(&lease)?;
         let written = write(client, setting, sha.as_deref(), &message, &requests)
             .context("taking the controller lease")?
-            .context("another controller took the controller lease first; nothing was written")?;
+            .ok_or_else(|| Held("another writer changed it first".into()))?;
         Ok(Self {
             setting: setting.clone(),
             lease: RefCell::new(lease),
@@ -375,7 +417,9 @@ impl Controller {
         }
     }
 
-    /// Gives it back unless lost: what that did.
+    /// Gives it back unless lost: what that did. Another writer that moved it
+    /// since its last check, as a takeover does, is an error: it no longer
+    /// held what it thought it did.
     pub fn release(&self, client: &impl Rest) -> Result<String> {
         let holder = self.lease.borrow().holder.clone();
         if self.lost.borrow().is_some() {
@@ -396,12 +440,11 @@ impl Controller {
         .is_none();
         let (admitted, requests) = (self.admitted.get(), self.requests.get());
         let after = format!("after {admitted} write(s) and {requests} lease request(s)");
-        Ok(match moved {
-            false => format!("controller lease: released by {holder} {after}"),
-            true => format!(
-                "controller lease: another writer moved it before {holder} released it, {after}"
-            ),
-        })
+        ensure!(
+            !moved,
+            "controller lease: another writer moved it before {holder} released it, {after}"
+        );
+        Ok(format!("controller lease: released by {holder} {after}"))
     }
 
     /// The pass's report with what the lease did: taken, released, and,

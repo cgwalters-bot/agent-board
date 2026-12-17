@@ -713,28 +713,6 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                 }
                 (None, Some(path)) => record_pass(runtime, &client, &config, (path, limits), now)?,
                 (_, None) => {
-                    let lost = config.stateless_losses();
-                    if !lost.is_empty() {
-                        eprintln!(
-                            "warning: no state in {}, so this pass keeps nothing for the next: {}",
-                            path.display(),
-                            lost.join("; ")
-                        );
-                    }
-                    // Only an applying pass writes state; a preview reads it.
-                    let mut state = match config.state.as_deref() {
-                        Some(path) if config.public_state => public_start(path, &config.follow),
-                        Some(path) => load_state(path, None),
-                        None => State::default(),
-                    };
-                    let public = state.public;
-                    let cache_bytes = args.cache_bytes.unwrap_or(ResponseCache::DEFAULT_BYTES);
-                    if let Some(path) = &args.cache {
-                        ResponseCache::restore(path, cache_bytes, &mut state);
-                    }
-                    if let (true, Some(path)) = (config.change_sweep_hours > 0, &config.store) {
-                        state.changes = load_changes(path);
-                    }
                     let mode = match &own {
                         None => Mode::Preview,
                         Some(Some(own)) => Mode::Actions(own),
@@ -746,103 +724,16 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
                             .retry_read_transport(config.retry_transport)
                     });
                     let dispatcher = dispatcher.as_ref().unwrap_or(&client);
-                    let ran = runtime.block_on(pass::run_with_response_cache(
-                        &client,
-                        dispatcher,
+                    let report = run_saved(
+                        (args, runtime),
                         &config,
-                        state,
+                        (path, &bounds),
+                        (&client, dispatcher),
                         (mode, limits),
                         now,
-                        args.cache.as_ref().map(|_| cache_bytes),
-                    ));
-                    let outcome = args.passes_out.as_ref().and_then(|out| {
-                        let document = pass::outcome::document(
-                            mode,
-                            run_attempt(),
-                            (now, time::OffsetDateTime::now_utc()),
-                            ran.as_ref(),
-                        )?;
-                        Some((out, document))
-                    });
-                    let saved = ran.and_then(|mut report| {
-                        let mut cache = None;
-                        if let (true, Some(state_path), Some(public)) =
-                            (args.apply, &config.state, public)
-                        {
-                            save_public_state(state_path, public, &report)?;
-                        } else if let (true, Some(state_path), Some(state)) =
-                            (args.apply, &config.state, &mut report.state)
-                        {
-                            cache = args.cache.as_ref().and_then(|_| ResponseCache::take(state));
-                            let bytes = serde_json::to_vec(&state.to_json())?;
-                            ensure!(
-                                bytes.len() as u64 <= pass::STATE_BYTES,
-                                "pass state exceeds {} bytes",
-                                pass::STATE_BYTES
-                            );
-                            std::fs::write(state_path, bytes)
-                                .with_context(|| format!("write {state_path}"))?;
-                        }
-                        let stored = match (args.apply, &config.store) {
-                            (true, Some(path)) => save_store(path, &report, now),
-                            _ => true,
-                        };
-                        if let (Some(cache_path), Some(cache)) = (&args.cache, cache) {
-                            // The files could not be compared by identity until
-                            // state and store existed (e.g. case-folded aliases),
-                            // so skip the write if the store was not saved.
-                            let saved = if stored {
-                                check_cache_path(cache_path, path, &config, &bounds)
-                                    .and_then(|()| cache.save(cache_path))
-                            } else {
-                                Err(anyhow::anyhow!("the store was not saved"))
-                            };
-                            if let Err(error) = saved {
-                                eprintln!(
-                                    "warning: could not save pass response cache {}: {error:#}",
-                                    cache_path.display()
-                                );
-                            }
-                        }
-                        if args.apply
-                            && stored
-                            && let Some(store) = &config.store
-                            && let Some(steps) = &report.records.borrow().steps
-                        {
-                            let others: Vec<_> =
-                                [args.cache.as_deref(), args.passes_out.as_deref()]
-                                    .into_iter()
-                                    .flatten()
-                                    .collect();
-                            match check_steps_path(
-                                Path::new(store),
-                                path,
-                                &config,
-                                &bounds,
-                                &others,
-                            ) {
-                                Ok(()) => save_steps(store, steps, now),
-                                Err(error) => eprintln!(
-                                    "warning: stage 2 steps not recorded: {}",
-                                    board_forge::why::clean(&format!("{error:#}"))
-                                ),
-                            }
-                        }
-                        Ok(report)
-                    });
-                    // Last, once every file the pass writes exists: an alias
-                    // of one that no path check could see before it existed
-                    // (e.g. case folding) then makes the new file's creation
-                    // fail instead of a later write replacing the outcome.
-                    // Only a failed pass has an outcome, and the command fails
-                    // with it, so a write error only warns.
-                    if let Some((out, document)) = outcome
-                        && let Err(error) = write_new(out, &document)
-                    {
-                        eprintln!("warning: pass outcome not written: {error:#}");
-                    }
-                    let report = saved?;
+                    )?;
                     if args.apply
+                        && !report.skipped
                         && let (Ok(own), Some(attempt)) = (own_run(), run_attempt())
                     {
                         use board_forge::supervise::health::measure::{LOG_PREFIX, pass_log};
@@ -858,6 +749,71 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
         }
     };
     print_report(&report, out, args.verbose)
+}
+
+/// The pass from the state its configuration names, with `client` and
+/// `dispatcher`, saving what it leaves for the next where it applies.
+fn run_saved<C: Rest + Transport + GraphQl + pass::Broker>(
+    (args, runtime): (&Pass, &Runtime),
+    config: &Config,
+    (path, bounds): (&Path, &[PathBuf]),
+    (client, dispatcher): (&C, &C),
+    (mode, limits): (Mode<'_>, Limits),
+    now: time::OffsetDateTime,
+) -> Result<Report> {
+    let lost = config.stateless_losses();
+    if !lost.is_empty() {
+        eprintln!(
+            "warning: no state in {}, so this pass keeps nothing for the next: {}",
+            path.display(),
+            lost.join("; ")
+        );
+    }
+    // Only an applying pass writes state; a preview reads it.
+    let mut state = match config.state.as_deref() {
+        Some(path) if config.public_state => public_start(path, &config.follow),
+        Some(path) => load_state(path, None),
+        None => State::default(),
+    };
+    let public = state.public;
+    let cache_bytes = args.cache_bytes.unwrap_or(ResponseCache::DEFAULT_BYTES);
+    if let Some(path) = &args.cache {
+        ResponseCache::restore(path, cache_bytes, &mut state);
+    }
+    if let (true, Some(path)) = (config.change_sweep_hours > 0, &config.store) {
+        state.changes = load_changes(path);
+    }
+    let ran = runtime.block_on(pass::run_with_response_cache(
+        client,
+        dispatcher,
+        config,
+        state,
+        (mode, limits),
+        now,
+        args.cache.as_ref().map(|_| cache_bytes),
+    ));
+    let outcome = args.passes_out.as_ref().and_then(|out| {
+        let document = pass::outcome::document(
+            mode,
+            run_attempt(),
+            (now, time::OffsetDateTime::now_utc()),
+            ran.as_ref(),
+        )?;
+        Some((out, document))
+    });
+    let saved = ran.and_then(|report| save_pass(args, config, (path, bounds), public, report, now));
+    // Last, once every file the pass writes exists: an alias
+    // of one that no path check could see before it existed
+    // (e.g. case folding) then makes the new file's creation
+    // fail instead of a later write replacing the outcome.
+    // Only a failed pass has an outcome, and the command fails
+    // with it, so a write error only warns.
+    if let Some((out, document)) = outcome
+        && let Err(error) = write_new(out, &document)
+    {
+        eprintln!("warning: pass outcome not written: {error:#}");
+    }
+    saved
 }
 
 /// The pass's client, and `changes`'s (docs/pass/credentials.md#local-github-credentials).
@@ -918,6 +874,76 @@ fn load_state(path: &str, public_follow: Option<&[String]>) -> State {
             State::default()
         }
     }
+}
+
+/// Saves what an applying pass leaves for the next: its state or public
+/// state, store, stage 2's steps and response cache. A skipped pass
+/// ([`Report::skipped`]) saves none of them, as the controller that holds
+/// the lease may be writing them.
+fn save_pass(
+    args: &Pass,
+    config: &Config,
+    (path, bounds): (&Path, &[PathBuf]),
+    public: Option<pass::public_state::Position>,
+    mut report: Report,
+    now: time::OffsetDateTime,
+) -> Result<Report> {
+    if report.skipped {
+        return Ok(report);
+    }
+    let mut cache = None;
+    if let (true, Some(state_path), Some(public)) = (args.apply, &config.state, public) {
+        save_public_state(state_path, public, &report)?;
+    } else if let (true, Some(state_path), Some(state)) =
+        (args.apply, &config.state, &mut report.state)
+    {
+        cache = args.cache.as_ref().and_then(|_| ResponseCache::take(state));
+        let bytes = serde_json::to_vec(&state.to_json())?;
+        ensure!(
+            bytes.len() as u64 <= pass::STATE_BYTES,
+            "pass state exceeds {} bytes",
+            pass::STATE_BYTES
+        );
+        std::fs::write(state_path, bytes).with_context(|| format!("write {state_path}"))?;
+    }
+    let stored = match (args.apply, &config.store) {
+        (true, Some(store)) => save_store(store, &report, now),
+        _ => true,
+    };
+    if let (Some(cache_path), Some(cache)) = (&args.cache, cache) {
+        // The files could not be compared by identity until
+        // state and store existed (e.g. case-folded aliases),
+        // so skip the write if the store was not saved.
+        let saved = if stored {
+            check_cache_path(cache_path, path, config, bounds).and_then(|()| cache.save(cache_path))
+        } else {
+            Err(anyhow::anyhow!("the store was not saved"))
+        };
+        if let Err(error) = saved {
+            eprintln!(
+                "warning: could not save pass response cache {}: {error:#}",
+                cache_path.display()
+            );
+        }
+    }
+    if args.apply
+        && stored
+        && let Some(store) = &config.store
+        && let Some(steps) = &report.records.borrow().steps
+    {
+        let others: Vec<_> = [args.cache.as_deref(), args.passes_out.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        match check_steps_path(Path::new(store), path, config, bounds, &others) {
+            Ok(()) => save_steps(store, steps, now),
+            Err(error) => eprintln!(
+                "warning: stage 2 steps not recorded: {}",
+                board_forge::why::clean(&format!("{error:#}"))
+            ),
+        }
+    }
+    Ok(report)
 }
 
 /// Where a `publicState` pass starts, from the first position where the file
@@ -1283,6 +1309,90 @@ mod next_tests {
             error.to_string(),
             "--passes-out must not use a SQLite companion suffix when store is configured"
         );
+    }
+
+    /// With `controllerLease` set, an applying pass that does not take the
+    /// lease, as another controller holds it or its budget leaves nothing
+    /// for it, saves no file, as the holder may be writing them: its state,
+    /// its store and the journal beside it stay as they were, and no steps
+    /// are recorded. It still prints and succeeds.
+    #[test]
+    fn a_pass_without_the_lease_saves_nothing() {
+        use board_forge::github::API_ROOT;
+        use serde_json::{Value, json};
+        use time::format_description::well_known::Rfc3339;
+
+        #[derive(Parser)]
+        struct Args {
+            #[command(flatten)]
+            pass: Pass,
+        }
+        let (repo, name) = ("cgwalters-forge/tracker", "agent-board/controller");
+        let now = time::OffsetDateTime::now_utc();
+        let stamp = |at: time::OffsetDateTime| at.format(&Rfc3339).unwrap();
+        let get = |url: String, body: Value| json!({"request": {"get": url}, "answer": {"status": 200, "link": null, "body": body}});
+        let held = json!({"holder": "rival1", "taken_at": stamp(now),
+            "expires_at": stamp(now + time::Duration::minutes(5))});
+        let lease = vec![
+            get(
+                format!("{API_ROOT}repos/{repo}/git/ref/{name}"),
+                json!({"object": {"sha": "abc"}}),
+            ),
+            get(
+                format!("{API_ROOT}repos/{repo}/git/commits/abc"),
+                json!({"message": held.to_string()}),
+            ),
+        ];
+        let pool = json!({"limit": 5000, "remaining": 0, "reset": 1700000000});
+        let drained = vec![get(
+            format!("{API_ROOT}rate_limit"),
+            json!({"resources": {"core": pool, "graphql": pool}}),
+        )];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let args = Args::try_parse_from(["pass", "--apply"]).unwrap().pass;
+        for (case, share, requests) in [("held", None, lease), ("no budget", Some(50), drained)] {
+            let dir = std::env::temp_dir().join(format!(
+                "agent-board-unleased-pass-{}-{}",
+                std::process::id(),
+                case.replace(' ', "-")
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (state, store) = (dir.join("state.json"), dir.join("pass.db"));
+            let journal = board_forge::store::companion_paths(&store)[0].clone();
+            board_forge::store::save(&store, &Report::default().records.borrow(), now).unwrap();
+            std::fs::write(&journal, "its journal").unwrap();
+            std::fs::write(&state, State::default().to_json().to_string()).unwrap();
+            let files = [&state, &store, &journal].map(|file| std::fs::read(file).unwrap());
+            let mut config: Value =
+                serde_json::from_str(include_str!("../../../fixtures/pass/config.json")).unwrap();
+            config["controllerLease"] = json!({"repository": repo, "ref": name});
+            if let Some(share) = share {
+                config["requestShare"] = json!(share);
+            }
+            let mut config = Config::parse_sources(&config.to_string()).unwrap();
+            config.state = Some(state.to_str().unwrap().into());
+            config.store = Some(store.to_str().unwrap().into());
+            let replay = Replay { now, requests };
+            let report = run_saved(
+                (&args, &runtime),
+                &config,
+                (&dir.join("pass.json"), &[]),
+                (&replay, &replay),
+                (Mode::Local, Limits::default()),
+                now,
+            )
+            .unwrap();
+            assert!(report.skipped, "{case}: {:#?}", report.lines);
+            let after = [&state, &store, &journal].map(|file| std::fs::read(file).unwrap());
+            assert_eq!(after, files, "{case}");
+            assert!(!board_forge::store::steps_path(&store).exists(), "{case}");
+            print_report(&report, &mut Vec::new(), false).unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

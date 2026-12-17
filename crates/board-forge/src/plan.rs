@@ -10,6 +10,7 @@ pub use crate::dispatch::Target;
 use crate::dispatch::{GitHub, Start, StartOutcome};
 use crate::github::{API_ROOT, Transport, is_github_login};
 use crate::overlap::{self, Decision, owner_name};
+use crate::pass::controller::{Lost, Unsent};
 use crate::poll::Rest;
 use crate::poll::pace::is_tier;
 use anyhow::{Context, Result, bail, ensure};
@@ -1546,6 +1547,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
     // Extras left out, by index into `chosen.extras`, why, and whether their
     // record is released (the read-back failed rather than found a conflict).
     let mut dropped: Vec<(usize, String, bool)> = Vec::new();
+    let sent = std::cell::Cell::new(false);
     let started = (|| -> Result<Option<String>> {
         for extra in &chosen.extras {
             records.push(post(
@@ -1581,7 +1583,6 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
             run_details: true,
         };
         let mut admission_failed = false;
-        let mut sent = false;
         let outcome = github.start_routed(
             &job.start(base),
             routing,
@@ -1596,7 +1597,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
                 Ok(())
             },
             |path, body| {
-                sent = true;
+                sent.set(true);
                 dispatcher.send("POST", &format!("{API_ROOT}{path}"), body)
             },
         );
@@ -1605,7 +1606,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
             StartOutcome::Unnamed => Ok(None),
             // Only a failed route check before any POST is definitely unsent.
             // A compatibility retry's check cannot release an earlier send's claim.
-            StartOutcome::NotStarted(error) if admission_failed && !sent => {
+            StartOutcome::NotStarted(error) if admission_failed && !sent.get() => {
                 Err(Refused(format!("{error:#}")).into())
             }
             StartOutcome::NotStarted(error) | StartOutcome::Ambiguous(error) => Err(error),
@@ -1616,6 +1617,21 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
         Err(error) => {
             let why: String = format!("{error:#}").chars().take(ERROR_LIMIT).collect();
             let refused = error.is::<Refused>() || error.is::<crate::pass::Degradation>();
+            // Refused at the controller fence before it was sent, here or by
+            // a dispatcher that says so ([`Unsent`]): every later write is
+            // refused too, so the records keep their plans, as the error says.
+            let unsent = |error: anyhow::Error| {
+                let held: Vec<_> = (records.iter())
+                    .map(|r| format!("{} still holds the plan in {}", r.url, r.plan_url))
+                    .collect();
+                let held = held.join("; ");
+                error.context(format!(
+                    "nothing was sent, but {held}: post the plan again to dispatch it"
+                ))
+            };
+            if error.is::<Lost>() && (!sent.get() || error.is::<Unsent>()) {
+                return Err(unsent(error));
+            }
             let mut noted = Ok(());
             for record in &records {
                 noted = noted.and(match refused {
@@ -1642,6 +1658,9 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
             }
             return Err(match noted {
                 Ok(()) => error,
+                Err(also) if refused && also.is::<Lost>() => {
+                    unsent(error.context(format!("its record was not updated: {also:#}")))
+                }
                 Err(also) => error.context(format!("its record was not updated: {also:#}")),
             });
         }

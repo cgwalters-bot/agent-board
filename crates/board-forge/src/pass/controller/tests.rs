@@ -1,6 +1,8 @@
 use super::*;
 use crate::pass::ci_repair::tests::{Forge as Git, Hook};
 use crate::pass::tests::{Forge, block, config, own};
+use crate::poll::text;
+use std::cell::Cell;
 use std::rc::Rc;
 
 const REPO: &str = "cgwalters-forge/tracker";
@@ -70,14 +72,17 @@ fn lease_at(git: &Git) -> Lease {
 
 /// Taking the lease, as a pass does before any request after it: a preview
 /// takes none, a free, released or expired one is taken and released at the
-/// end, and one held, or that cannot be read, or that a contender takes
-/// between the read and the write, stops the pass before any write.
+/// end. One held, or that a contender takes between the read and the write,
+/// ends the pass successfully before any write, saying so; one that cannot
+/// be read fails it.
 #[test]
 fn a_pass_writes_only_once_it_holds_the_lease() {
     type Setup = fn(&Git);
     let own = own();
     let actions = Mode::Actions(&own);
-    // Name, mode, separate dispatcher, the lease before, the error.
+    // Name, mode, separate dispatcher, the lease before, and the error, or
+    // where it starts "controller lease: ", the one line of a pass that
+    // found it held.
     let cases: [(&str, Mode<'_>, bool, Setup, Option<&str>); 10] = [
         ("free", Mode::Local, false, |_| {}, None),
         ("free, in Actions", actions, true, |_| {}, None),
@@ -107,14 +112,14 @@ fn a_pass_writes_only_once_it_holds_the_lease() {
             actions,
             false,
             |g| g.put_ref(REF, &lease_of(RIVAL, 300)),
-            Some("the controller lease is held by rival1 until "),
+            Some("controller lease: held by rival1 until "),
         ),
         (
             "within the clock margin",
             Mode::Local,
             false,
             |g| g.put_ref(REF, &lease_of(RIVAL, -(SKEW_SECONDS as i64) / 2)),
-            Some("the controller lease is held by rival1 until "),
+            Some("controller lease: held by rival1 until "),
         ),
         (
             "contender first",
@@ -124,7 +129,7 @@ fn a_pass_writes_only_once_it_holds_the_lease() {
                 let rival: Hook = Box::new(|g| g.put_ref(REF, &lease_of(RIVAL, 600)));
                 *g.hook.borrow_mut() = Some(rival);
             },
-            Some("another controller took the controller lease first"),
+            Some("controller lease: another writer changed it first; nothing was written"),
         ),
         (
             "not a lease",
@@ -151,9 +156,27 @@ fn a_pass_writes_only_once_it_holds_the_lease() {
         let writes = forge.writes.borrow().len()
             + dispatcher.as_ref().map_or(0, |d| d.writes.borrow().len());
         if let Some(refused) = refused {
-            let error = format!("{:#}", ran.err().unwrap());
-            assert!(error.contains(refused), "{name}: {error}");
-            assert!(!error.contains(REPO), "{name}: {error}");
+            let said = match refused.starts_with("controller lease: ") {
+                true => {
+                    let report = ran.unwrap();
+                    assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+                    assert!(report.state.is_none(), "{name}");
+                    assert!(report.skipped, "{name}");
+                    // After the budget's.
+                    let [kept, said] = &report.lines[..] else {
+                        panic!("{name}: {:#?}", report.lines);
+                    };
+                    assert!(kept.ends_with(" kept for it"), "{name}: {kept}");
+                    assert!(
+                        said.ends_with("; nothing was written to the board"),
+                        "{name}: {said}"
+                    );
+                    said.clone()
+                }
+                false => format!("{:#}", ran.err().unwrap()),
+            };
+            assert!(said.contains(refused), "{name}: {said}");
+            assert!(!said.contains(REPO), "{name}: {said}");
             assert_eq!(writes, 0, "{name}");
             if name != "contender first" {
                 assert_eq!(after, before, "{name}");
@@ -162,6 +185,7 @@ fn a_pass_writes_only_once_it_holds_the_lease() {
         }
         let report = ran.unwrap();
         assert_eq!(report.failures, 0, "{name}: {:#?}", report.lines);
+        assert!(!report.skipped, "{name}");
         let mentions = (report.lines.iter())
             .filter(|l| l.contains("controller lease"))
             .collect::<Vec<_>>();
@@ -175,8 +199,9 @@ fn a_pass_writes_only_once_it_holds_the_lease() {
             let dispatched = dispatcher.as_ref().unwrap().writes.borrow().len();
             assert!(dispatched > 0, "{name}: the dispatcher wrote nothing");
         }
-        assert_eq!(mentions.len(), 2, "{name}: {mentions:#?}");
+        assert_eq!(mentions.len(), 3, "{name}: {mentions:#?}");
         assert!(report.lines[0].starts_with("controller lease: taken as "));
+        assert!(mentions[1].ends_with(" request(s) of the budget kept for it"));
         assert_eq!(
             report.lines[0].contains(", over rival1's lease that expired "),
             name == "expired",
@@ -187,11 +212,11 @@ fn a_pass_writes_only_once_it_holds_the_lease() {
         let released =
             format!("controller lease: released by {holder} after {writes} write(s) and ");
         assert!(
-            mentions[1].starts_with(&released),
+            mentions[2].starts_with(&released),
             "{name}: {}",
-            mentions[1]
+            mentions[2]
         );
-        assert!(!mentions[1].contains(REPO), "{name}");
+        assert!(!mentions[2].contains(REPO), "{name}");
         assert_eq!(after, Some(format!("{RELEASED}{holder}")), "{name}");
     }
 }
@@ -251,7 +276,8 @@ fn a_lease_lost_mid_pass_stops_later_writes() {
 
 /// Past [`RENEW_SECONDS`], a read renews the lease from the commit it holds,
 /// so a pass that reads long before it writes keeps it; once lost, a
-/// GraphQL mutation is refused as a REST write is, and reads go on.
+/// GraphQL mutation sent through the pass's budget is counted as a write
+/// and refused as a REST write is, and reads go on.
 #[test]
 fn reads_renew_the_lease_and_mutations_are_fenced() {
     let git = live_git();
@@ -276,11 +302,54 @@ fn reads_renew_the_lease_and_mutations_are_fenced() {
     assert!(held.lost().is_none());
 
     git.put_ref(REF, &lease_of(RIVAL, 600));
-    let mutation = "mutation { addComment(input: {}) { clientMutationId } }";
-    let error = Transport::graphql(&fenced, mutation, json!({})).unwrap_err();
+    let bounds = Bounds::new(100, Instant::now() + Duration::from_secs(60));
+    let budget = Budget {
+        inner: &fenced,
+        bounds: &bounds,
+    };
+    let mutation = "# a comment\nmutation { addComment(input: {}) { clientMutationId } }";
+    let error = Transport::graphql(&budget, mutation, json!({})).unwrap_err();
     assert!(error.is::<Lost>(), "{error:#}");
+    assert_eq!(bounds.writes.get(), 1);
     assert!(forge.writes.borrow().is_empty());
+    let read = Transport::graphql(&budget, "query { viewer { login } }", json!({})).unwrap();
+    assert_eq!(read, json!({"viewer": {"login": "cgwalters-bot"}}));
+    assert_eq!(bounds.writes.get(), 1);
     fenced.get(&repo, None).unwrap();
+}
+
+/// Only a document that is positively one query reads; anything else is
+/// fenced and counted as a write.
+#[test]
+fn graphql_documents_write_unless_positively_a_query() {
+    for (query, write) in [
+        ("query { viewer { login } }", false),
+        ("  query Name($a: Int) { viewer { login } }", false),
+        ("{ viewer { login } }", false),
+        ("# a comment\n, query { viewer { login } }", false),
+        ("# no mutation here\nquery { viewer { login } }", true),
+        ("\u{feff}query { viewer { login } }", false),
+        (
+            "mutation { addComment(input: {}) { clientMutationId } }",
+            true,
+        ),
+        (
+            "# a comment\nmutation { addComment(input: {}) { clientMutationId } }",
+            true,
+        ),
+        ("#\r\nmutation { a }", true),
+        ("subscription { a }", true),
+        ("queryX { a }", true),
+        ("fragment F on Issue { id } query { a { ...F } }", true),
+        ("query A { a } mutation B { b }", true),
+        // GitHub runs neither, and neither writes.
+        ("query A { a } query B { b }", false),
+        ("query { a(text: \"mutation\") }", true),
+        ("", true),
+        ("# only a comment", true),
+    ] {
+        assert_eq!(is_mutation(query), write, "{query:?}");
+    }
 }
 
 fn ago(seconds: u64) -> Instant {
@@ -333,6 +402,143 @@ fn a_late_or_lost_renewal_stops_writes() {
         assert_eq!(held.lost().as_deref(), Some(why), "{name}");
         let line = held.release(&git).unwrap();
         assert!(line.ends_with(", as it was lost"), "{name}: {line}");
+    }
+}
+
+/// Lost once a start's record is posted and its run slot reserved, but
+/// before its send: the pass fails naming the record, which still holds the
+/// plan, and once the plan is posted again and the slot expired, the next
+/// pass starts it.
+#[test]
+fn a_start_refused_unsent_fails_naming_its_plan() {
+    let mut forge = forge();
+    let config = config(json!({"controllerLease": {"repository": REPO, "ref": REF},
+        "leases": true}));
+    // The take creates the lease's ref, the start its slot's; the lease's
+    // next read, before the start's send, fails.
+    let refs = format!("POST {API_ROOT}repos/{REPO}/git/refs");
+    let read = format!("GET {API_ROOT}repos/{REPO}/git/ref/{REF}");
+    let created = Rc::new(Cell::new(0));
+    forge.on_request = Some(Box::new({
+        let created = created.clone();
+        move |what| {
+            created.set(created.get() + usize::from(what == refs));
+            if created.get() == 2 && what == read {
+                created.set(3);
+                bail!("connection reset");
+            }
+            Ok(())
+        }
+    }));
+    let slot = "agent-board/leases/0";
+    let within = (Mode::Local, Limits::default());
+    let now = forge.replay.now;
+    let ran = block(run(&forge, &forge, &config, State::default(), within, now));
+    let report = ran.unwrap();
+    assert!(forge.dispatches().is_empty(), "{:#?}", report.lines);
+    let mut held: lease::Lease =
+        serde_json::from_str(&git(&forge).message_of(slot).unwrap()).unwrap();
+    assert_eq!(held.run, 0);
+    // The triage plan the pass posted, and its record, still dispatching.
+    let posted: Vec<String> = (forge.writes.borrow().iter())
+        .filter(|(m, url, _)| m == "POST" && url.ends_with("/issues/446/comments"))
+        .map(|(_, _, body)| text(body, "/body").to_owned())
+        .collect();
+    let [plan, record] = &posted[..] else {
+        panic!("{posted:#?}");
+    };
+    let plan_url = "https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-";
+    let (plan_url, record_url) = (
+        format!("{plan_url}9000000001"),
+        format!("{plan_url}9000000002"),
+    );
+    assert!(record.contains(&format!("\nDispatching the plan in {plan_url}.")));
+    let failed = format!(
+        "start triage cgwalters-forge/tracker#446 pool=claude failed: nothing was sent, but {record_url} still holds the plan in {plan_url}: post the plan again to dispatch it: the start was not sent: controller lease lost: "
+    );
+    assert!(
+        report.failed_operations[0].starts_with(&failed),
+        "{:#?}",
+        report.failed_operations
+    );
+    // Posted again, once the controller lease and the run slot expired.
+    let comments = format!("{API_ROOT}repos/{REPO}/issues/446/comments");
+    forge
+        .send("POST", &comments, &json!({"body": plan}))
+        .unwrap();
+    git(&forge).put_ref(REF, &lease_of(RIVAL, -2 * SKEW_SECONDS as i64));
+    held.expires_at = lease::stamp(now - time::Duration::hours(1)).unwrap();
+    git(&forge).put_ref(slot, &serde_json::to_string(&held).unwrap());
+    let ran = block(run(&forge, &forge, &config, State::default(), within, now));
+    let report = ran.unwrap();
+    assert_eq!(report.failures, 0, "{:#?}", report.lines);
+    let item = "cgwalters-forge/tracker#446".to_owned();
+    assert!(forge.dispatches().contains(&item), "{:#?}", report.lines);
+}
+
+/// A lease taken over after the pass's last write, so that its release is
+/// refused, fails the pass rather than ending it as a success.
+#[test]
+fn a_takeover_before_the_release_fails_the_pass() {
+    let git = live_git();
+    let held = Controller::take(&git, &setting(), HOLDER).unwrap();
+    held.check(&git).unwrap();
+    git.put_ref(REF, &lease_of(RIVAL, 600));
+    let report = held.finish(&git, Ok(Report::default())).unwrap();
+    let refused = format!(
+        "controller lease: another writer moved it before {HOLDER} released it, after 1 write(s) and "
+    );
+    assert_eq!(report.failures, 1, "{:#?}", report.lines);
+    assert!(
+        report.failed_operations[0].starts_with(&refused),
+        "{:#?}",
+        report.failed_operations
+    );
+    assert_eq!(lease_at(&git).holder, RIVAL);
+}
+
+/// The budget is sized before the lease is taken, less the lease's own
+/// requests: a pass left with none defers without reading or taking it,
+/// even where another holds it.
+#[test]
+fn a_pass_without_budget_takes_no_lease() {
+    for (remaining, takes) in [(2 * RESERVED_REQUESTS as u64 - 2, false), (1400, true)] {
+        let mut forge = forge();
+        forge
+            .replay
+            .requests
+            .push(json!({"request": {"get": format!("{API_ROOT}rate_limit")},
+            "answer": {"status": 200, "link": null, "body": {"resources": {
+                "core": {"limit": 5000, "remaining": remaining, "reset": 1700000000},
+                "graphql": {"limit": 5000, "remaining": remaining, "reset": 1700000000}}}}}));
+        let config = config(json!({"controllerLease": {"repository": REPO, "ref": REF},
+            "requestShare": 50}));
+        let held = lease_of(RIVAL, 300);
+        git(&forge).put_ref(REF, &held);
+        let within = (Mode::Local, Limits::default());
+        let ran = block(run(
+            &forge,
+            &forge,
+            &config,
+            State::default(),
+            within,
+            forge.replay.now,
+        ));
+        let report = ran.unwrap();
+        let kept =
+            format!("controller lease: {RESERVED_REQUESTS} request(s) of the budget kept for it");
+        assert!(
+            report.lines.contains(&kept),
+            "{remaining}: {:#?}",
+            report.lines
+        );
+        assert_eq!(report.zero_request_budget, !takes, "{remaining}");
+        // Taking it reads it, and finds it held.
+        let found =
+            (report.lines.iter()).any(|l| l.starts_with("controller lease: held by rival1"));
+        assert_eq!(found, takes, "{remaining}: {:#?}", report.lines);
+        assert_eq!(git(&forge).message_of(REF), Some(held), "{remaining}");
+        assert!(forge.writes.borrow().is_empty(), "{remaining}");
     }
 }
 
