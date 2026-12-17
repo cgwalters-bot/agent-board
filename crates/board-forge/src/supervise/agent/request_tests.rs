@@ -57,15 +57,18 @@ const JOBS_PATH: &str = "/repos/example/control/actions/runs/40/jobs?per_page=10
 const NOTES: &str = "/repos/example/control/check-runs/154236470849/annotations?per_page=100";
 const NOTES_PATH: &str =
     "/repos/example/control/check-runs/154236470849/annotations?per_page=100&page=1";
-const LOG_PATH: &str = "/repos/example/control/actions/jobs/154236470849/logs";
+const CANCELLED_NOTES: &str =
+    "/repos/example/control/check-runs/111/annotations?per_page=100&page=1";
+const LOG_PATH: &str = "/repos/example/control/actions/jobs/111/logs";
 const TASKS_PATH: &str = "/repos/example/control/actions/runs/40/artifacts?per_page=100";
 const TASK_ZIP: &str = "/repos/example/control/actions/artifacts/41/zip";
-const STOPPED_LOG: &str = "2026-12-17T05:01:33.9031769Z ##[error]Process completed with exit code 143.\n2026-12-17T05:01:33.9142435Z ##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.\n";
 
 /// GitHub's record of two runs whose hosted runner it lost once the agent
 /// had started, as `example/control`'s: tracker's dispatch run 50032401913,
 /// its jobs and its agent job's annotations, and the agent job of review's
-/// run 50039554551, attempt 4, and its annotations.
+/// run 50039554551, attempt 4, and its annotations. The cancelled replay
+/// uses the full dispatch job list, with the shutdown evidence from the
+/// cancelled runs below and a cancelled status-comment job.
 fn lost_runs() -> Value {
     let text = include_str!("../../../../../fixtures/supervise/lost-runs.json")
         .replace("cgwalters-forge/tracker", "example/control")
@@ -93,14 +96,15 @@ fn agent_step(fake: &mut Fake) -> &mut Value {
 /// Run 40 as tracker's runs 49979100107 and 50004210421 ended: cancelled
 /// after the runner stopped the agent's step, and logged its shutdown.
 fn stopped(fake: &mut Fake) {
-    fake.objects.get_mut(RUN_PATH).unwrap()["conclusion"] = json!("cancelled");
-    job(fake, "run / agent / agent")["conclusion"] = json!("cancelled");
-    fake.objects.insert(
-        NOTES_PATH.into(),
-        json!([{"annotation_level": "failure", "message": "Process completed with exit code 143."},
-            {"annotation_level": "warning", "message": "Input 'authkey' has been deprecated"}]),
-    );
-    fake.objects.insert(LOG_PATH.into(), json!(STOPPED_LOG));
+    let cancelled = &lost_runs()["cancelled"];
+    for (path, field) in [
+        (RUN_PATH, "run"),
+        (JOBS_PATH, "jobs"),
+        (CANCELLED_NOTES, "annotations"),
+        (LOG_PATH, "log"),
+    ] {
+        fake.objects.insert(path.into(), cancelled[field].clone());
+    }
 }
 
 /// Run 40 with review's lost agent job in place of tracker's, as dispatch
@@ -179,38 +183,155 @@ fn redispatch() -> Value {
         "repository": "example/project", "item": 3, "run": 40})
 }
 
+const NEXT_RUN: u64 = 44;
+const NEXT_RECORD: u64 = 52;
+const DISPATCH: &str = "/repos/example/control/actions/workflows/dispatch.yml/dispatches";
+
+/// Replay GitHub's dispatch and receipt responses against the same issue.
+struct PlanDispatch<'a>(&'a Fake);
+
+impl crate::github::Transport for PlanDispatch<'_> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        self.0.graphql(query, variables)
+    }
+}
+
+impl crate::poll::Rest for PlanDispatch<'_> {
+    fn get(&self, url: &str, _: Option<(&str, &str)>) -> Result<crate::poll::RestResponse> {
+        bail!("Unexpected dispatch read: {url}");
+    }
+
+    fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        let path = url.strip_prefix("https://api.github.com").unwrap();
+        self.0.send(method, path, body)?;
+        match (method, path) {
+            ("POST", "/repos/example/project/issues/3/comments") => Ok((
+                201,
+                json!({
+                    "id": NEXT_RECORD,
+                    "html_url": format!("https://github.com/example/project/issues/3#issuecomment-{NEXT_RECORD}"),
+                }),
+            )),
+            ("POST", DISPATCH) => Ok((200, json!({"workflow_run_id": NEXT_RUN}))),
+            ("PATCH", path)
+                if path == format!("/repos/example/project/issues/comments/{NEXT_RECORD}") =>
+            {
+                Ok((200, json!({"id": NEXT_RECORD})))
+            }
+            _ => bail!("Unexpected dispatch write: {method} {path}"),
+        }
+    }
+}
+
 #[test]
 fn a_lost_run_gives_its_plan_back_to_the_pass_once() {
-    type Shape = fn(&mut Fake);
     let s = enabled(&["implement"]);
-    let shapes: [(&str, Shape); 3] = [
-        ("tracker's run 50032401913", |_| ()),
-        ("review's agent job of run 50039554551", review_agent),
-        ("a cancelled run whose runner shut down", stopped),
-    ];
-    for (shape, change) in shapes {
-        let mut fake = lost(&[redispatch()]);
-        change(&mut fake);
-        let outcome = run(&fake, &s, RESULT_URL, 1);
-        assert!(outcome.ok, "{shape}: {outcome:?}");
-        let writes = fake.writes();
-        // The log's reservation first, then only the record's release:
-        // nothing is rerun, and the pass starts the plan as a new dispatch.
-        assert_eq!(writes.len(), 2, "{shape}: {writes:?}");
-        assert_eq!(writes[1].0, "PATCH");
-        assert_eq!(writes[1].1, RECORD);
-        let body = writes[1].2["body"].as_str().unwrap();
-        assert!(body.starts_with(&format!("<!-- agent-board-redispatched: {PLAN_ID} -->\nThe plan in {PLAN} was dispatched, but its [run]({RUN}) lost its runner.")), "{body}");
-        assert!(!body.contains("agent-board-dispatch:"), "{body}");
-        assert!(!writes.iter().any(|(_, path, _)| path.contains("/rerun")));
-        assert!(outcome.lines[0].starts_with("- `redispatch_lost` example/project #3: done"));
-        // The next passes find the plan undispatched and start it, once.
-        assert_eq!(
-            crate::pass::tests::released_468_dispatches(body),
-            1,
-            "{shape}"
+    let mut first = lost(&[redispatch()]);
+    stopped(&mut first);
+    let outcome = run(&first, &s, RESULT_URL, 1);
+    assert!(outcome.ok, "{outcome:?}");
+    let writes = first.writes();
+    // The reservation and the record's release, with no rerun.
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(
+        (writes[1].0.as_str(), writes[1].1.as_str()),
+        ("PATCH", RECORD)
+    );
+    let nodes = first.issues.get_mut(&3).unwrap()["comments"]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    nodes[1]["body"] = writes[1].2["body"].clone();
+    nodes[1]["lastEditedAt"] = json!(NOW);
+    nodes[1]["editor"] = json!({"login": "worker"});
+
+    first.calls.borrow_mut().clear();
+    let client = PlanDispatch(&first);
+    let started = crate::plan::dispatch_with(
+        &client,
+        &client,
+        &board_core::ItemRef {
+            host: "github.com".into(),
+            repository: "example/project".into(),
+            number: 3,
+        },
+        &["owner", "worker"],
+        &crate::plan::Target {
+            caller: "example/control".into(),
+            workflow: "dispatch.yml".into(),
+            git_ref: "main".into(),
+        },
+        (
+            0,
+            None,
+            None,
+            crate::plan::Scheduled {
+                plan: Some(PLAN_ID),
+                ..Default::default()
+            },
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        started.run,
+        Some(format!(
+            "https://github.com/example/control/actions/runs/{NEXT_RUN}"
+        ))
+    );
+    let writes = first.writes();
+    let [_, (post, dispatch, inputs), (patch, receipt, body)] = writes.as_slice() else {
+        panic!("Expected a claim, dispatch and receipt: {writes:?}");
+    };
+    assert_eq!((post.as_str(), dispatch.as_str()), ("POST", DISPATCH));
+    assert_eq!(inputs["inputs"]["item"], "3");
+    assert_eq!(
+        (patch.as_str(), receipt.as_str()),
+        ("PATCH", "/repos/example/project/issues/comments/52")
+    );
+
+    // The new run lost its runner too. Read the same plan, the edited old
+    // receipt and the new receipt produced by dispatch, not a second plan.
+    let mut request = redispatch();
+    request["run"] = json!(NEXT_RUN);
+    let mut second = lost(&[request]);
+    second.issues = first.issues;
+    let nodes = second.issues.get_mut(&3).unwrap()["comments"]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    let mut new_record = node(NEXT_RECORD, body["body"].as_str().unwrap(), NOW);
+    new_record["lastEditedAt"] = json!(NOW);
+    new_record["editor"] = json!({"login": "worker"});
+    nodes.push(new_record);
+    second.objects.get_mut(RUN_PATH).unwrap()["id"] = json!(NEXT_RUN);
+    for artifact in second.objects.get_mut(TASKS_PATH).unwrap()["artifacts"]
+        .as_array_mut()
+        .unwrap()
+    {
+        artifact["workflow_run"]["id"] = json!(NEXT_RUN);
+    }
+    task(&mut second, inputs["inputs"]["task"].as_str().unwrap());
+    for path in [RUN_PATH, JOBS_PATH, TASKS_PATH] {
+        let value = second.objects.remove(path).unwrap();
+        second.objects.insert(
+            path.replace("/runs/40", &format!("/runs/{NEXT_RUN}")),
+            value,
         );
     }
+    let refused = run(&second, &s, RESULT_URL, 1);
+    assert!(!refused.ok && second.writes().is_empty(), "{refused:?}");
+
+    // Only the earlier release blocks the otherwise eligible second loss.
+    second.issues.get_mut(&3).unwrap()["comments"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .remove(1);
+    let eligible = run(&second, &s, RESULT_URL, 1);
+    assert!(eligible.ok, "{eligible:?}");
+    assert!(
+        second
+            .writes()
+            .iter()
+            .any(|(method, path, _)| method == "PATCH" && path == receipt)
+    );
 
     // Off unless its cap is set.
     let off = Settings::from_json(&board(), &supervisor(), None).unwrap();
@@ -253,9 +374,23 @@ fn a_recovery_needs_the_live_admission_and_positive_evidence() {
             "A job that publishes outputs had started",
         ),
         (
-            "a job of unknown effect",
-            |f, _| job(f, "run / advisory")["name"] = json!("run / publish"),
+            "a cancelled job of unknown effect",
+            |f, _| {
+                stopped(f);
+                job(f, "run / apply / conclude")["name"] = json!("run / publish");
+            },
             "The run has a job of unknown effect",
+        ),
+        (
+            "a publishing job started before being cancelled",
+            |f, _| {
+                stopped(f);
+                let steps = job(f, "run / apply / conclude")["steps"].clone();
+                let apply = job(f, "run / apply / apply");
+                apply["conclusion"] = json!("cancelled");
+                apply["steps"] = steps;
+            },
+            "A job that publishes outputs had started",
         ),
         (
             "the agent's step never started: the pass's own to release",
@@ -333,7 +468,7 @@ fn a_recovery_needs_the_live_admission_and_positive_evidence() {
                 stopped(f);
                 agent_step(f)["conclusion"] = json!("cancelled");
                 f.objects.insert(
-                    NOTES_PATH.into(),
+                    CANCELLED_NOTES.into(),
                     json!([{"annotation_level": "failure", "message": "The run was canceled by @someone."},
                         {"annotation_level": "failure", "message": "The operation was canceled."}]),
                 );
@@ -344,7 +479,7 @@ fn a_recovery_needs_the_live_admission_and_positive_evidence() {
             "a cancel said so beside a stopped step",
             |f, _| {
                 stopped(f);
-                f.objects.get_mut(NOTES_PATH).unwrap().as_array_mut().unwrap().push(
+                f.objects.get_mut(CANCELLED_NOTES).unwrap().as_array_mut().unwrap().push(
                     json!({"annotation_level": "failure", "message": "The run was canceled by @someone."}),
                 );
             },
@@ -354,9 +489,11 @@ fn a_recovery_needs_the_live_admission_and_positive_evidence() {
             "a stopped step whose log says no shutdown",
             |f, _| {
                 stopped(f);
-                f.objects.insert(
-                    LOG_PATH.into(),
-                    json!(STOPPED_LOG.replace("The runner has received", "The step received")),
+                let log = f.objects.get_mut(LOG_PATH).unwrap();
+                *log = json!(
+                    log.as_str()
+                        .unwrap()
+                        .replace("The runner has received", "The step received")
                 );
             },
             "No evidence that GitHub lost the agent job's runner",
@@ -365,6 +502,7 @@ fn a_recovery_needs_the_live_admission_and_positive_evidence() {
             "a stopped step in a run that failed",
             |f, _| {
                 stopped(f);
+                job(f, "run / apply / conclude")["conclusion"] = json!("skipped");
                 f.objects.get_mut(RUN_PATH).unwrap()["conclusion"] = json!("failure");
             },
             "The agent's step did not start and fail",
@@ -511,24 +649,6 @@ fn a_recovery_needs_the_live_admission_and_positive_evidence() {
             },
             "The newest plan's record does not name this run",
         ),
-        (
-            "the plan was recovered once already",
-            |f, _| {
-                comments(
-                    f,
-                    vec![
-                        plan_node(50, "2026-10-16T09:00:00Z"),
-                        node(
-                            53,
-                            &format!("<!-- agent-board-redispatched: {PLAN_ID} -->\nReleased."),
-                            "2026-10-16T09:30:00Z",
-                        ),
-                        record_node(RUN),
-                    ],
-                )
-            },
-            "The plan was recovered once already",
-        ),
     ];
     for (why, change, error) in cases {
         let mut s = enabled(&["implement"]);
@@ -603,23 +723,27 @@ fn own(requests: &[Value]) -> Fake {
     );
     fake.objects.insert(
         "/repos/example/project/issues/comments/77".into(),
-        json!({"id": 77, "user": {"login": "owner", "type": "User"},
+        json!({"id": 77, "node_id": "IC_77", "user": {"login": "owner", "type": "User"},
             "created_at": "2026-10-16T10:00:00Z", "updated_at": "2026-10-16T10:00:00Z",
             "issue_url": "https://api.github.com/repos/example/project/issues/5",
             "body": "Ship #9 without the flag; @someone, see #12."}),
     );
-    edit_record(&mut fake, 5, SOURCE);
+    edit_record(&mut fake, "IC_77", SOURCE);
+    // Listing the source thread cannot find the comment on a bounded page.
+    fake.issues.insert(
+        5,
+        json!({"comments": {"pageInfo": {"hasNextPage": true, "endCursor": "next"}, "nodes": []}}),
+    );
     fake
 }
 
-/// Issue `n`'s comment `url` as GitHub's edit record has it: the operator's,
+/// The comment node at `url` as GitHub's edit record has it: the operator's,
 /// never edited.
-fn edit_record(fake: &mut Fake, n: u64, url: &str) {
-    fake.issues.insert(
-        n,
-        json!({"comments": {"pageInfo": {"hasNextPage": false}, "nodes": [{"url": url,
-            "createdAt": "2026-10-16T10:00:00Z", "lastEditedAt": null,
-            "author": {"login": "owner"}, "editor": null}]}}),
+fn edit_record(fake: &mut Fake, id: &str, url: &str) {
+    fake.objects.insert(
+        id.into(),
+        json!({"id": id, "url": url, "lastEditedAt": null,
+            "author": {"login": "owner"}, "editor": null}),
     );
 }
 
@@ -651,20 +775,17 @@ fn a_decision_is_quoted_from_the_operators_own_comment() {
     );
     assert!(fake.writes().is_empty());
 
-    // On the pull request itself, by its `pull` route: its own comments are
-    // read, and the comment need not name it.
+    // On the pull request itself, the comment need not name it.
     const ON_PULL: &str = "https://github.com/example/project/pull/9#issuecomment-78";
     let mut fake = own(&[decision("example/project", 9, ON_PULL)]);
     fake.objects.insert(
         "/repos/example/project/issues/comments/78".into(),
-        json!({"id": 78, "user": {"login": "owner", "type": "User"},
+        json!({"id": 78, "node_id": "IC_78", "user": {"login": "owner", "type": "User"},
             "created_at": "2026-10-16T10:00:00Z", "updated_at": "2026-10-16T10:00:00Z",
             "issue_url": "https://api.github.com/repos/example/project/issues/9",
             "body": "Ship it."}),
     );
-    edit_record(&mut fake, 9, ON_PULL);
-    let comments = fake.issues.remove(&9).unwrap();
-    fake.objects.insert("pull request 9".into(), comments);
+    edit_record(&mut fake, "IC_78", ON_PULL);
     let outcome = run(&fake, &s, RESULT_URL, 1);
     assert!(outcome.ok, "{outcome:?}");
     let body = fake.writes()[1].2["body"].as_str().unwrap().to_owned();
@@ -739,8 +860,37 @@ fn a_decision_takes_only_a_verified_public_source() {
             "an edit GitHub records within the same second",
             SOURCE,
             |f| {
-                f.issues.get_mut(&5).unwrap()["comments"]["nodes"][0]["lastEditedAt"] =
-                    json!("2026-10-16T10:00:00Z");
+                f.objects.get_mut("IC_77").unwrap()["lastEditedAt"] = json!("2026-10-16T10:00:00Z");
+            },
+            "not the operator's unedited comment",
+        ),
+        (
+            "a comment node without edit metadata",
+            SOURCE,
+            |f| {
+                f.objects
+                    .get_mut("IC_77")
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("lastEditedAt");
+            },
+            "not the operator's unedited comment",
+        ),
+        (
+            "the GraphQL node could not be read",
+            SOURCE,
+            |f| {
+                f.objects.remove("IC_77");
+            },
+            "not the operator's unedited comment",
+        ),
+        (
+            "the GraphQL node names a different thread route",
+            SOURCE,
+            |f| {
+                f.objects.get_mut("IC_77").unwrap()["url"] =
+                    json!(SOURCE.replace("/issues/", "/pull/"))
             },
             "not the operator's unedited comment",
         ),
@@ -851,12 +1001,12 @@ fn a_midstream_draft_keeps_its_description_and_promotion() {
     );
     fake.objects.insert(
         "/repos/example/fork/issues/comments/88".into(),
-        json!({"id": 88, "user": {"login": "owner", "type": "User"},
+        json!({"id": 88, "node_id": "IC_88", "user": {"login": "owner", "type": "User"},
             "created_at": "2026-10-16T10:00:00Z", "updated_at": "2026-10-16T10:00:00Z",
             "issue_url": "https://api.github.com/repos/example/fork/issues/4",
             "body": "Keep the old syntax working in https://github.com/example/fork/pull/12."}),
     );
-    edit_record(&mut fake, 4, SOURCE);
+    edit_record(&mut fake, "IC_88", SOURCE);
     fake.objects.insert(COMMENTS.into(), json!([]));
     let outcome = run(&fake, &s, RESULT_URL, 1);
     assert!(outcome.ok, "{outcome:?}");

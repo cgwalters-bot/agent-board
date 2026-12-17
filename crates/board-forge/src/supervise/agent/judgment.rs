@@ -391,6 +391,12 @@ pub fn parse_batch(source: &str, policy: &Policy) -> Result<Vec<Checked>> {
                 value["type"] == "supervisor_action",
                 "Unknown supervisor action"
             );
+            if value["action"] == "replace_state" && !value["updated_at"].is_null() {
+                ensure!(
+                    millis(&value["updated_at"]).is_some(),
+                    "Malformed updated_at"
+                );
+            }
             value
                 .as_object_mut()
                 .context("Unknown supervisor action")?
@@ -1286,10 +1292,12 @@ fn state_ready(api: &dyn Api, p: &Policy, updated_at: Option<i64>) -> Result<()>
         .context("No configured state issue")?;
     let issue = api.get(&format!("/repos/{}/issues/{}", s.repository, s.issue))?;
     // A stale request cannot write, even if the issue also became ineligible.
-    if let Some(read) = updated_at
-        && millis(&issue["updated_at"]) != Some(read)
-    {
-        return Err(Skipped("The state issue changed after the agent read it").into());
+    if let Some(read) = updated_at {
+        let current = millis(&issue["updated_at"])
+            .ok_or(Skipped("The state issue's updated_at could not be read"))?;
+        if current != read {
+            return Err(Skipped("The state issue changed after the agent read it").into());
+        }
     }
     ensure!(issue["labels"].is_array(), "Missing state labels");
     ensure!(

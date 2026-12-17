@@ -28,6 +28,47 @@
       {"annotation_level":"failure","message":"The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."}
     ]
   },
+  "cancelled": {
+    "run": {
+      "id": 40,
+      "name": "implement example/project#3 (large)",
+      "display_title": "implement example/project#3 (large)",
+      "repository": {"full_name": "example/control"},
+      "path": ".github/workflows/dispatch.yml",
+      "event": "workflow_dispatch",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_attempt": 1
+    },
+    "jobs": {
+      "total_count": 18,
+      "jobs": [
+        {"id":101,"name":"runner-gate","status":"completed","conclusion":"success","steps":[{"name":"Validate runner profile","status":"completed","conclusion":"success"}]},
+        {"id":102,"name":"profile","status":"completed","conclusion":"success","steps":[{"name":"Resolve the pool","status":"completed","conclusion":"success"}]},
+        {"id":103,"name":"review-gate","status":"completed","conclusion":"skipped","steps":[]},
+        {"id":104,"name":"review","status":"completed","conclusion":"skipped","steps":[]},
+        {"id":105,"name":"run / target","status":"completed","conclusion":"success","steps":[{"name":"Upload the task artifact","status":"completed","conclusion":"success"}]},
+        {"id":106,"name":"run / policy / policy","status":"completed","conclusion":"success","steps":[{"name":"Require the task artifact","status":"completed","conclusion":"success"}]},
+        {"id":107,"name":"run / policy / activate","status":"completed","conclusion":"success","steps":[]},
+        {"id":108,"name":"run / policy / apply-token","status":"completed","conclusion":"skipped","steps":[]},
+        {"id":109,"name":"run / policy / notify","status":"completed","conclusion":"success","steps":[{"name":"A comment that says the run started","status":"completed","conclusion":"success"}]},
+        {"id":110,"name":"run / register","status":"completed","conclusion":"success","steps":[]},
+        {"id":111,"name":"run / agent / agent","status":"completed","conclusion":"cancelled","check_run_url":"https://api.github.com/repos/example/control/check-runs/111","steps":[{"name":"Set up job","status":"completed","conclusion":"success"},{"name":"Run ./.agentic-job-source/run","status":"completed","conclusion":"failure"},{"name":"Complete job","status":"completed","conclusion":"success"}]},
+        {"id":112,"name":"run / check","status":"completed","conclusion":"skipped","steps":[]},
+        {"id":113,"name":"run / apply / conclude","status":"completed","conclusion":"cancelled","steps":[{"name":"Set up job","status":"completed","conclusion":"success"},{"name":"Edit the status comment","status":"completed","conclusion":"cancelled"}]},
+        {"id":114,"name":"run / advisory","status":"completed","conclusion":"skipped","steps":[]},
+        {"id":115,"name":"run / research-handback","status":"completed","conclusion":"skipped","steps":[]},
+        {"id":116,"name":"run / submit","status":"completed","conclusion":"skipped","steps":[]},
+        {"id":117,"name":"run / apply / apply","status":"completed","conclusion":"skipped","steps":[]},
+        {"id":118,"name":"admission-receipt","status":"completed","conclusion":"skipped","steps":[]}
+      ]
+    },
+    "annotations": [
+      {"annotation_level":"failure","message":"Process completed with exit code 143."},
+      {"annotation_level":"warning","message":"Input 'authkey' has been deprecated"}
+    ],
+    "log": "2026-12-17T05:01:33.9031769Z ##[error]Process completed with exit code 143.\n2026-12-17T05:01:33.9142435Z ##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.\n"
+  },
   "review": {
     "run": 50039554551,
     "attempt": 4,

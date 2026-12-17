@@ -253,7 +253,8 @@ fn started(job: &Value) -> bool {
 /// That `run`, which ended as `conclusion`, lost its agent job's runner
 /// after the agent started and before any job that publishes its outputs
 /// ([`JOBS`]) started a step, so that nothing of it was posted or pushed.
-/// Every other job succeeded or was skipped. The agent step failed, and
+/// Every other job succeeded or was skipped, or was a non-publishing job
+/// cancelled alongside the run. The agent step failed, and
 /// either the run failed with GitHub's annotation
 /// that it lost the runner ([`lost_runner`]), every annotation read, or
 /// the run was cancelled with the step stopped ([`STOPPED`]) and the job's
@@ -285,7 +286,10 @@ fn runner_lost(api: &dyn Api, caller: &str, run: u64, conclusion: &str) -> Resul
             ensure!(agent.replace(job).is_none(), "The run has two agent jobs");
         } else {
             ensure!(
-                ["success", "skipped"].contains(&job["conclusion"].as_str().unwrap_or_default()),
+                matches!(job["conclusion"].as_str(), Some("success" | "skipped"))
+                    || (!publishes
+                        && conclusion == "cancelled"
+                        && job["conclusion"] == "cancelled"),
                 "A job of the run other than the agent's did not succeed"
             );
         }
