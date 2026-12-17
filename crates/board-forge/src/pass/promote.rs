@@ -202,7 +202,7 @@ impl<C> Reads<'_, '_, C> {
                 Err(error) => {
                     if self.retry_transport
                         && !self.can_read_at(Instant::now())
-                        && error.is::<crate::github::TransientTransport>()
+                        && crate::github::is_transient_transport(&error)
                         && !error.is::<ReadTransportExhausted>()
                     {
                         return self.observe(Err(error.context(ReadTransportExhausted)));
