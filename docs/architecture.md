@@ -711,7 +711,7 @@ draft-only publication below are unchanged by this.
   invocation observes existing upstream PRs first, and never creates a second
   one intentionally. Concurrent invocations still need caller serialization;
   GitHub does not offer an atomic create-if-absent status comment. Publication
-  posts nothing upstream except the PR. Fork PRs remain open. With
+  posts nothing upstream except the PR and does not close the fork draft. With
   `promote.followUpstream` (agent-board#1205), stage 2, finding a fork PR's
   rewritten publication (on its own `bot/promote/<oid>` branch, which a
   republished repair keeps) current and open upstream, and finding that its
@@ -724,9 +724,10 @@ draft-only publication below are unchanged by this.
   again before the comment and before the receipt edit; a hold, unread
   labels, the operator's pending review on the fork PR, a push or a close on
   either stops the step, and a `--pull` selection never takes it. The
-  receipt is the hand-over: the fork PR stays open, so its stacked children and its
-  source's open-work hold see no change, and its turn only reports the
-  hand-over from then on, whatever the setting says later; publication no
+  receipt is the hand-over, whatever the setting says later. On a later turn,
+  if upstream still qualifies, stage 2 may spend one write step closing the
+  fork draft. A stacked child keeps it open until no open PR targets the
+  branch; a reopened draft stays open. Publication no
   longer updates that publication. Until a receipt records it, a bot PR on a
   promotion branch gets no round or branch update when an open fork PR's
   receipt, or its pending republication's previous record, names it, since moving it off the published head would refuse the

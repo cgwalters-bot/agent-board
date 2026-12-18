@@ -32,7 +32,8 @@ pub struct Promote {
     /// request's receipt, says so on its source issue, and leaves upstream
     /// fixes to the bot's own upstream pull request's rounds
     /// (agent-board#1205): the one approval that published it is the only
-    /// gate. The fork pull request stays open. Off by default; needs `publish`.
+    /// gate. A later poll may close the handed-over fork draft once it has
+    /// no open stacked children. Off by default; needs `publish`.
     #[serde(default)]
     pub follow_upstream: bool,
 
