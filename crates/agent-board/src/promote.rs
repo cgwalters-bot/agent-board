@@ -1,7 +1,9 @@
 //! Standalone promotion; preview by default, publication explicitly opted in.
 use anyhow::{Context, Result, ensure};
 use board_forge::{
-    pass::{Config, PASS_SECONDS_LIMIT, Recorder, Replay},
+    github::Transport,
+    pass::{Config, PASS_SECONDS_LIMIT, Recorder, Replay, controller},
+    poll::Rest,
     promote,
 };
 use std::{
@@ -35,7 +37,20 @@ pub struct Promote {
     pub replay: Option<PathBuf>,
 }
 
-pub fn run(args: &Promote, out: &mut impl Write) -> Result<()> {
+/// The live client, its token taken from the environment only under --apply.
+pub fn client(args: &Promote) -> Result<board_forge::github::Client> {
+    let fallback = crate::credentials::Fallback::unless_applying(args.apply);
+    Ok(crate::credentials::github(fallback)?
+        .retry_within(Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT)))
+}
+
+/// With `controllerLease` set, every --apply holds the controller lease
+/// while it writes, and writes nothing where another holder has it.
+pub fn run<C: Rest + Transport>(
+    args: &Promote,
+    client: impl FnOnce() -> Result<C>,
+    out: &mut impl Write,
+) -> Result<()> {
     let read = |path: &PathBuf| {
         std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
     };
@@ -48,21 +63,24 @@ pub fn run(args: &Promote, out: &mut impl Write) -> Result<()> {
         writeln!(out, "promote: off")?;
         return Ok(());
     }
-    let fallback = crate::credentials::Fallback::unless_applying(args.apply);
+    let lease = config.controller_lease.as_ref().filter(|_| args.apply);
     if args.repair_bodies {
-        let client = crate::credentials::github(fallback)?
-            .retry_within(Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT));
-        let mut lines = Vec::new();
-        let resolved = config.resolve(&client, &mut lines)?;
-        lines.extend(promote::repair(
-            &client,
-            resolved.as_ref().unwrap_or(&config),
-            args.max_writes.filter(|_| args.apply),
-        )?);
+        let client = client()?;
+        let (lines, failure) = controller::hold(&client, lease, |client| {
+            let mut lines = Vec::new();
+            let resolved = config.resolve(client, &mut lines)?;
+            lines.extend(promote::repair(
+                client,
+                resolved.as_ref().unwrap_or(&config),
+                args.max_writes.filter(|_| args.apply),
+            )?);
+            Ok(lines)
+        })?
+        .lines();
         for line in lines {
             writeln!(out, "{line}")?;
         }
-        return Ok(());
+        return failure.map_or(Ok(()), Err);
     }
     if args.apply && !args.repair_drafts && promote::enabled(&config) {
         ensure!(
@@ -75,6 +93,7 @@ pub fn run(args: &Promote, out: &mut impl Write) -> Result<()> {
         .as_ref()
         .map(|path| -> Result<Replay> { Replay::from_json(&serde_json::from_str(&read(path)?)?) })
         .transpose()?;
+    let mut failure = None;
     let lines = if !promote::enabled(&config) {
         if let Some(path) = &args.record {
             let now = time::OffsetDateTime::now_utc();
@@ -94,8 +113,7 @@ pub fn run(args: &Promote, out: &mut impl Write) -> Result<()> {
         }
     } else {
         let now = time::OffsetDateTime::now_utc();
-        let client = crate::credentials::github(fallback)?
-            .retry_within(Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT));
+        let client = client()?;
         if let Some(path) = &args.record {
             let recorder = Recorder::new(&client);
             let result = if args.repair_drafts {
@@ -107,26 +125,33 @@ pub fn run(args: &Promote, out: &mut impl Write) -> Result<()> {
                 .with_context(|| format!("write {}", path.display()))?;
             result?
         } else if args.repair_drafts {
-            repair(
-                &client,
-                &config,
-                if args.apply {
-                    args.max_writes
-                        .filter(|n| *n > 0)
-                        .context("repair requires --max-writes 1..10")?
-                } else {
-                    0
-                },
-            )?
+            let max_writes = if args.apply {
+                args.max_writes
+                    .filter(|n| *n > 0)
+                    .context("repair requires --max-writes 1..10")?
+            } else {
+                0
+            };
+            let leased =
+                controller::hold(&client, lease, |client| repair(client, &config, max_writes))?;
+            let lines;
+            (lines, failure) = leased.lines();
+            lines
         } else if args.apply {
-            let mut lines = Vec::new();
-            let resolved = config.resolve(&client, &mut lines)?;
-            lines.extend(promote::apply(
-                &client,
-                resolved.as_ref().unwrap_or(&config),
-                now,
-                args.max_writes.context("--max-writes required")?,
-            )?);
+            let max_writes = args.max_writes.context("--max-writes required")?;
+            let leased = controller::hold(&client, lease, |client| {
+                let mut lines = Vec::new();
+                let resolved = config.resolve(client, &mut lines)?;
+                lines.extend(promote::apply(
+                    client,
+                    resolved.as_ref().unwrap_or(&config),
+                    now,
+                    max_writes,
+                )?);
+                Ok(lines)
+            })?;
+            let lines;
+            (lines, failure) = leased.lines();
             lines
         } else {
             preview(&client, &config, now)?
@@ -135,7 +160,7 @@ pub fn run(args: &Promote, out: &mut impl Write) -> Result<()> {
     for line in lines {
         writeln!(out, "{line}")?;
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 fn repair<C: board_forge::poll::Rest + board_forge::github::Transport>(
@@ -166,4 +191,81 @@ fn preview<C: board_forge::poll::Rest + board_forge::github::Transport>(
         now,
     )?);
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lease_ref::Found;
+    use board_forge::github::API_ROOT;
+    use clap::Parser;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        promote: Promote,
+    }
+
+    /// `promote --repair-bodies --apply` repairs the bot's draft with the
+    /// controller lease off or free, and leaves it to the holder where
+    /// another has it, as does publication's `--apply`, which reads nothing
+    /// then. One that loses the lease after its repair still says what it
+    /// repaired, and fails.
+    #[test]
+    fn apply_holds_the_controller_lease() {
+        let dir = std::env::temp_dir().join(format!("agent-board-promote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fork = "cgwalters-forge/composefs-rs";
+        let draft = json!({"number": 34, "state": "open", "draft": true, "title": "Example",
+            "body": "Work.\n\nFixes #31\nPart of cgwalters-forge/tracker#12",
+            "user": {"login": "cgwalters-bot"}, "base": {"repo": {"full_name": fork}}});
+        let reads = BTreeMap::from([
+            (format!("{API_ROOT}user"), json!({"login": "cgwalters-bot"})),
+            (
+                format!("{API_ROOT}repos/{fork}"),
+                json!({"full_name": fork, "fork": true, "topics": ["bot-midstream"],
+                    "custom_properties": {"origin": "fork"},
+                    "parent": {"full_name": "composefs/composefs-rs"}}),
+            ),
+            (format!("{API_ROOT}repos/{fork}/pulls?"), json!([draft])),
+            (format!("{API_ROOT}repos/{fork}/pulls/34"), draft),
+        ]);
+        let repair: &[&str] = &["--repair-bodies", "--apply", "--max-writes", "1"];
+        let publish: &[&str] = &["--apply", "--max-writes", "3"];
+        let cases = Found::ALL.map(|found| (found, repair, reads.clone()));
+        let cases = cases.into_iter().chain([
+            (Found::Lost(1), repair, reads.clone()),
+            (Found::Held, publish, BTreeMap::new()),
+        ]);
+        // The free repair's lines between the lease's.
+        let mut repaired = Vec::new();
+        for (found, mode, reads) in cases {
+            let mut config: Value =
+                serde_json::from_str(include_str!("../../../fixtures/promote/config.json"))
+                    .unwrap();
+            config["promote"]["publish"] = true.into();
+            if !matches!(found, Found::Off) {
+                config["controllerLease"] = crate::lease_ref::setting();
+            }
+            let path = dir.join("config.json");
+            std::fs::write(&path, config.to_string()).unwrap();
+            let args = [&["promote"], mode, &["--config", path.to_str().unwrap()]].concat();
+            let cli = Cli::try_parse_from(args).unwrap();
+            let forge = found.forge(reads);
+            let mut out = Vec::new();
+            let done = run(&cli.promote, || Ok(&forge), &mut out);
+            let out = String::from_utf8(out).unwrap();
+            let lines: Vec<_> = out.lines().skip(1).map(str::to_owned).collect();
+            match found {
+                Found::Free => repaired = lines[..lines.len() - 1].to_vec(),
+                Found::Lost(_) => assert_eq!(lines, repaired, "{out}"),
+                _ => {}
+            }
+            found.assert_done(&forge, &out, done, 1);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -290,8 +290,11 @@ impl Controller {
     /// [`SKEW_SECONDS`] ago; a [`Held`] error says who holds it until when,
     /// or that another writer changed it first, which may have deleted it. A
     /// writer other than the pass takes it here, sends its requests through
-    /// [`Fenced`], and gives it back with [`Controller::release`].
+    /// [`Fenced`], and gives it back with [`Controller::release`]. `setting`
+    /// is checked here, before any request, whichever configuration it
+    /// came from.
     pub fn take(client: &impl Rest, setting: &Setting, holder: &str) -> Result<Self> {
+        setting.check()?;
         let started = Instant::now();
         let now = OffsetDateTime::now_utc();
         let requests = Cell::new(0);
@@ -488,19 +491,25 @@ impl Controller {
         Ok(format!("controller lease: released by {holder} {after}"))
     }
 
+    /// Where it was lost: why, and how many writes were admitted under it
+    /// and how many were refused.
+    fn lost_line(&self) -> Option<String> {
+        self.lost().map(|why| {
+            format!(
+                "controller lease lost: {why}; {} write(s) admitted under it, {} refused",
+                self.admitted.get(),
+                self.refused.get()
+            )
+        })
+    }
+
     /// The pass's report with what the lease did: taken, released, and,
     /// where it was lost, a failure saying how many writes were admitted
     /// under it and how many were refused, or where a save was skipped as
     /// it could not be confirmed, a failure saying so.
     pub(super) fn finish(&self, client: &impl Rest, ran: Result<Report>) -> Result<Report> {
         let released = self.release(client);
-        let lost = self.lost().map(|why| {
-            format!(
-                "controller lease lost: {why}; {} write(s) admitted under it, {} refused",
-                self.admitted.get(),
-                self.refused.get()
-            )
-        });
+        let lost = self.lost_line();
         let mut report = match ran {
             Ok(report) => report,
             Err(error) => {
@@ -530,6 +539,101 @@ impl Controller {
     }
 }
 
+/// What a writer other than the pass did: its work's result, none where
+/// another holder had the lease, and the lease's own lines before and
+/// after it.
+pub struct Leased<T> {
+    pub before: Vec<String>,
+    pub ran: Option<T>,
+    pub after: Vec<String>,
+    /// Where the work succeeded but the lease was lost on the way or its
+    /// release failed: why the command fails once it has reported what the
+    /// work did, as [`Controller::finish`] keeps a pass's report.
+    pub failure: Option<anyhow::Error>,
+}
+
+impl Leased<Vec<String>> {
+    /// The work's lines between the lease's, and its failure.
+    pub fn lines(self) -> (Vec<String>, Option<anyhow::Error>) {
+        let lines = [self.before, self.ran.unwrap_or_default(), self.after].concat();
+        (lines, self.failure)
+    }
+}
+
+/// Runs `work`, a writer other than the pass (agent-board#1492), with its
+/// requests through [`Fenced`]: where `setting` is set, only once it took
+/// the lease, which it releases at the end. Finding it held, it runs nothing
+/// and says who holds it until when; it does not wait, as a pass may hold
+/// it for many minutes. A lease lost on the way, even where `work` carried
+/// on past a refused write, or a failed release, fails it, saying how many
+/// writes were admitted; where `work` succeeded, its result is kept beside
+/// that [`Leased::failure`].
+pub fn hold<C: Rest, T>(
+    client: &C,
+    setting: Option<&Setting>,
+    work: impl FnOnce(&Fenced<'_, C, C>) -> Result<T>,
+) -> Result<Leased<T>> {
+    let controller = match setting {
+        None => None,
+        Some(setting) => {
+            match holder().and_then(|holder| Controller::take(client, setting, &holder)) {
+                Err(error) if error.is::<Held>() => {
+                    return Ok(Leased {
+                        before: vec![error.to_string()],
+                        ran: None,
+                        after: vec![],
+                        failure: None,
+                    });
+                }
+                taken => Some(taken?),
+            }
+        }
+    };
+    let lease = controller.as_ref().map(|held| (held, client));
+    let ran = work(&Fenced {
+        inner: client,
+        lease,
+    });
+    let Some(held) = &controller else {
+        return Ok(Leased {
+            before: vec![],
+            ran: Some(ran?),
+            after: vec![],
+            failure: None,
+        });
+    };
+    let released = held.release(client);
+    let lost = held.lost_line();
+    let value = match ran {
+        Ok(value) => value,
+        Err(error) => {
+            let error = match lost {
+                Some(lost) => error.context(lost),
+                None => error,
+            };
+            return Err(match released {
+                Ok(_) => error,
+                Err(also) => error.context(format!("{also:#}")),
+            });
+        }
+    };
+    let (after, also) = match released {
+        Ok(line) => (vec![line], None),
+        Err(error) => (vec![], Some(error)),
+    };
+    let failure = match (lost, also) {
+        (Some(lost), Some(also)) => Some(anyhow::anyhow!(lost).context(format!("{also:#}"))),
+        (Some(lost), None) => Some(anyhow::anyhow!(lost)),
+        (None, also) => also,
+    };
+    Ok(Leased {
+        before: vec![held.line.clone()],
+        ran: Some(value),
+        after,
+        failure,
+    })
+}
+
 /// A transport that checks the controller lease before each write it
 /// sends, a REST request other than a GET or a GraphQL mutation, and keeps
 /// it renewed before any request. `lease` reads and writes the lease with
@@ -555,6 +659,16 @@ impl<C, L: Rest> Fenced<'_, C, L> {
 impl<C: Rest, L: Rest> Rest for Fenced<'_, C, L> {
     fn check_request_admission(&self) -> Result<()> {
         self.inner.check_request_admission()
+    }
+
+    fn check_write_admission(&self) -> Result<()> {
+        self.admit(true)?;
+        self.inner.check_write_admission()
+    }
+
+    fn reserved_requests(&self) -> usize {
+        let own = self.lease.map_or(0, |_| RESERVED_REQUESTS);
+        own + self.inner.reserved_requests()
     }
 
     fn token_expiration(&self) -> Option<OffsetDateTime> {

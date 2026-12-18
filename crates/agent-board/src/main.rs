@@ -20,6 +20,8 @@ mod eval;
 mod intake;
 mod item;
 mod lease;
+#[cfg(test)]
+mod lease_ref;
 mod live;
 mod migrate;
 mod org_status;
@@ -1488,7 +1490,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 cli.hostname == board_forge::github::DEFAULT_HOST,
                 "unsupported GitHub host"
             );
-            promote::run(args, &mut io::stdout().lock())
+            promote::run(args, || promote::client(args), &mut io::stdout().lock())
         }
         Command::Prune(args) => {
             ensure!(

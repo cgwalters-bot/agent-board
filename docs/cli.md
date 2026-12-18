@@ -1176,6 +1176,7 @@ Options:
 - `--ledger <FILE>`: The previous executor run's ledger, an artifact of that run; leave it out when none was found
 - `--ledger-run <ID>`: The id of the run whose artifact --ledger is
 - `--ledger-out <FILE>`: Where this run's ledger is written for the next run; with --requests, the day's count comes from it, not the log issue
+- `--pass-config <FILE>`: The pass's configuration, a trusted default-branch file: where it sets controllerLease, this holds that lease while it writes, and writes nothing where another holder has it. Without it, no lease is taken
 
 ## agent-board supervise due
 
@@ -1277,6 +1278,7 @@ Options:
 - `--config <FILE>`: The poll's agent-board.json: operator, bot, dispatch repository and workflow, follow
 - `--supervisor-config <FILE>`: The supervisor's settings: workflows, thresholds, the release and wrapper to compare, the agent
 - `--usage-config <FILE>`: Where the usage snapshot is ({repo, issue, bot}); without it the pace check is unavailable
+- `--pass-config <FILE>`: The pass's configuration, a trusted default-branch file: where it sets controllerLease, this holds that lease while it writes, and writes nothing where another holder has it. Without it, no lease is taken
 
 ## agent-board status
 

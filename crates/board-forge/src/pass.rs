@@ -4050,6 +4050,15 @@ pub(crate) fn promotion_reads<C: Rest + Transport>(
     );
     let mut lines = Vec::new();
     size_request_share(client, config, &bounds, None, &mut lines);
+    // A holder of the controller lease keeps its requests out of the
+    // budget, as an applying pass does.
+    let reserved = client.reserved_requests();
+    if reserved > 0 {
+        bounds.size(bounds.limit.get().saturating_sub(reserved))?;
+        lines.push(format!(
+            "controller lease: {reserved} request(s) of the budget kept for it"
+        ));
+    }
     match read(
         &Budget {
             inner: client,
@@ -4285,6 +4294,10 @@ fn is_mutation(query: &str) -> bool {
 impl<C: Rest> Rest for Budget<'_, C> {
     fn check_request_admission(&self) -> Result<()> {
         self.inner.check_request_admission()
+    }
+
+    fn check_write_admission(&self) -> Result<()> {
+        self.inner.check_write_admission()
     }
 
     fn token_expiration(&self) -> Option<OffsetDateTime> {

@@ -665,6 +665,22 @@ target that workflow, then set `.github/supervisor/config.json` key
 accepts preview dispatches, so it cannot satisfy this contract. Keep the setting
 absent until the caller enforces the apply-only behavior.
 
+### The controller lease
+
+`supervise execute` and `supervise restart` take `--pass-config FILE`, the
+pass's configuration from the same trusted checkout. Where it sets
+[`controllerLease`](pass/configuration.md), each holds that lease while it
+writes, as `pass --apply` does, so that it does not write beside an applying
+pass. Where another holder has it, the command writes nothing to the forge,
+prints who holds it until when, and succeeds without waiting. That run's
+requests are dropped; `execute` still writes its ledger, counting nothing, so
+that the next run does not take its execute job for one whose ledger was lost.
+`restart` takes the lease only when `restartPass` sets `applyingWorkflow`,
+as otherwise it writes nothing. Where the lease is lost or its release
+fails after the work, the command still prints what it did, then fails. Without
+`--pass-config`, or where the file does not set `controllerLease`, neither
+takes it.
+
 ### Hand-back
 
 By default the agent's comment is posted on the requests issue, and the
