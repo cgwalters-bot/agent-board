@@ -791,7 +791,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         {
             self.check_reruns(repo, &pull, &checks, &comments)?
         } else {
-            BTreeMap::new()
+            CheckPlan::default()
         };
         if let Some(wait) = retry_wait {
             decision = Decision {
@@ -799,14 +799,19 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 ..wait
             };
         }
-        if !check_reruns.is_empty() {
+        let restart_hold = check_reruns
+            .held
+            .as_ref()
+            .map(|(r, why)| format!("review run {} waits: {why}", r.run));
+        if !check_reruns.runs.is_empty() {
             decision = Decision {
                 queue: decision.queue.take(),
                 ..step(
                     CHECK_RERUN,
                     format!(
-                        "failed jobs {} at head {head}, so {} before a fix round or stop",
+                        "failed jobs {} at head {head}, so {} before a fix round or stop{}",
                         check_reruns
+                            .runs
                             .iter()
                             .flat_map(|(run, retry)| retry
                                 .checks
@@ -815,15 +820,22 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                             .collect::<Vec<_>>()
                             .join(", "),
                         if check_reruns
+                            .runs
                             .values()
-                            .any(|retry| matches!(retry.jobs, RerunJobs::All))
+                            .any(|retry| retry.restart.is_some())
                         {
                             "review runs with failed agents restart all jobs, and other runs retry only failed jobs"
                         } else {
                             "their failed jobs run once more"
-                        }
+                        },
+                        restart_hold.map_or_else(String::new, |why| format!("; {why}"))
                     ),
                 )
+            };
+        } else if let Some(why) = restart_hold {
+            decision = Decision {
+                queue: decision.queue.take(),
+                ..step("wait", why).followed(None)
             };
         }
         // A check the tip of the base fails too is not the head's to fix
@@ -1527,6 +1539,12 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             (Some(_), None, _) if decision.action == CHECK_RERUN => self
                 .rerun_checks(repo, &pull, &marker, &comments, &check_reruns)
                 .map(Some),
+            (None, None, _) if decision.action == CHECK_RERUN => {
+                for pool in check_reruns.runs.values().filter_map(|r| r.pool.as_deref()) {
+                    self.rest.preview_pool_start(pool);
+                }
+                Ok(None)
+            }
             (_, None, _)
                 if decision.action == RUN_RERUN
                     && (self.apply.is_some() || self.config.policy.pull.is_some()) =>

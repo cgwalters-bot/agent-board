@@ -3555,6 +3555,9 @@ struct Fake {
     sent: RefCell<Vec<(String, Option<String>)>>,
     /// Writes in order: method and URL, or the mutation, and the body.
     writes: RefCell<Vec<(String, Value)>>,
+    /// Model a single remaining start on each routed pool in the pacing cases.
+    routed_starts: Option<RefCell<Vec<String>>>,
+    refuse_after_receipt: std::cell::Cell<bool>,
     /// Answers to writes by URL, in turn; past them, 201 with a new id.
     answers: RefCell<BTreeMap<String, Vec<(u16, Value)>>>,
     /// Mutations GitHub refuses.
@@ -3647,6 +3650,36 @@ impl Fake {
 }
 
 impl Rest for Fake {
+    fn route_pool(&self, rooms: Vec<(String, f64)>) -> Option<Result<String, String>> {
+        let starts = self.routed_starts.as_ref()?.borrow();
+        Some(
+            rooms
+                .into_iter()
+                .map(|(name, _)| name)
+                .find(|name| !starts.contains(name))
+                .ok_or_else(|| "pool is full".to_owned()),
+        )
+    }
+
+    fn preview_pool_start(&self, pool: &str) {
+        if let Some(starts) = &self.routed_starts {
+            starts.borrow_mut().push(pool.into());
+        }
+    }
+
+    fn check_request_admission(&self) -> Result<()> {
+        ensure!(
+            !self
+                .writes
+                .borrow()
+                .last()
+                .is_some_and(|(w, _)| w.starts_with("PATCH"))
+                || !self.refuse_after_receipt.replace(false),
+            "request cap reached"
+        );
+        Ok(())
+    }
+
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
         self.sent
             .borrow_mut()

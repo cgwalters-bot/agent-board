@@ -2490,6 +2490,7 @@ impl Config {
             pace: self.poll_pace(snapshot),
             fix_bounds: self.fix_bounds.clone(),
             preview_fix_pools: self.pool_headroom.then(|| self.pr.fix_pools.clone()),
+            rerun_fix_pools: self.pr.fix_pools.clone(),
             pass_triage_pools: self.pool_headroom.then(|| self.triage_pools().to_vec()),
             fix_plans: self.fix_plans,
             reruns: self.reruns,
@@ -4494,6 +4495,16 @@ impl<C: Rest> Rest for Budget<'_, C> {
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.send_observed(method, url, body, &|| {})
+    }
+
+    fn send_observed(
+        &self,
+        method: &str,
+        url: &str,
+        body: &Value,
+        attempted: &dyn Fn(),
+    ) -> Result<(u16, Value)> {
         self.check_request_admission()?;
         let class = endpoint_class(url);
         self.spend(method != "GET", &class)?;
@@ -4515,7 +4526,7 @@ impl<C: Rest> Rest for Budget<'_, C> {
             .as_ref()
             .map(|w| (w.method, w.url.as_str(), &w.body))
             .unwrap_or((method, url, body));
-        let response = self.observe(self.inner.send(method, url, body));
+        let response = self.observe(self.inner.send_observed(method, url, body, attempted));
         if method == "POST"
             && url.ends_with("/dispatches")
             && let Some(pool) = body["inputs"]["pool"].as_str()

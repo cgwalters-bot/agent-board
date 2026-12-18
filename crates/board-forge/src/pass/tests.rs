@@ -34474,8 +34474,31 @@ impl Rest for Counting {
     }
 
     fn send(&self, _: &str, _: &str, _: &Value) -> Result<(u16, Value)> {
-        Ok((201, json!({})))
+        Ok((self.status.get().unwrap_or(201), json!({})))
     }
+}
+
+#[test]
+fn review_restart_observes_http_refusal_but_not_local_budget_refusal() {
+    let forge = Counting::default();
+    forge.status.set(Some(422));
+    let bounds = Bounds::new(1, Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT));
+    let client = Budget {
+        inner: &forge,
+        bounds: &bounds,
+    };
+    let starts = Cell::new(0);
+    let post = || {
+        client.send_observed(
+            "POST",
+            "https://api.github.com/repos/o/r/actions/runs/77/rerun",
+            &json!({}),
+            &|| starts.set(starts.get() + 1),
+        )
+    };
+    assert_eq!(post().unwrap().0, 422);
+    assert!(post().unwrap_err().is::<BudgetSpent>());
+    assert_eq!(starts.get(), 1);
 }
 
 impl Transport for Counting {

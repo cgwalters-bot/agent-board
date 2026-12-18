@@ -282,6 +282,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             checks_rerun: marker.checks_rerun.clone(),
             checks_runs: marker.checks_runs.clone(),
             checks_recovery: marker.checks_recovery.clone(),
+            checks_deferred: marker.checks_deferred.clone(),
             checks_at: marker.checks_at.clone(),
             checks_keys: marker.checks_keys.clone(),
             checks_from: marker.checks_from.clone(),
@@ -765,26 +766,84 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         pull: &Value,
         checks: &Checks,
         comments: &[Value],
-    ) -> Result<BTreeMap<u64, CheckRerun>> {
+    ) -> Result<CheckPlan> {
         let head = text(pull, "/headRefOid");
-        let receipts: Vec<Value> = comments
+        let mut receipts: Vec<_> = comments
             .iter()
             .filter(|c| text(c, "/user/login") == self.config.bot)
-            .filter_map(|c| parse_marker(MARKER, text(c, "/body")))
-            .filter(|m| m["checks_rerun"] == head)
+            .filter_map(|c| Some((c["id"].as_u64(), parse_marker(MARKER, text(c, "/body"))?)))
+            .filter(|(_, m)| m["checks_rerun"] == head)
             .collect();
+        receipts.sort_by_key(|(id, _)| *id);
+        let receipts: Vec<_> = receipts.into_iter().map(|(_, m)| m).collect();
         // Older receipts spent the whole head's chance. Never give it back
         // on an upgrade, reset, or return to a previously seen head.
         if receipts.iter().any(|m| nodes(m, "/checks_keys").is_empty()) {
-            return Ok(BTreeMap::new());
+            return Ok(CheckPlan::default());
         }
+        let deferred: Option<DeferredReview> = receipts
+            .last()
+            .and_then(|m| serde_json::from_value(m["checks_deferred"].clone()).ok());
+        let mut runs = self.select_check_runs(repo, pull, checks, &receipts, deferred.as_ref())?;
+        let mut held = None;
+        runs.retain(|_, retry| {
+            let Some(review) = &retry.restart else {
+                return true;
+            };
+            let fix = self
+                .apply
+                .as_ref()
+                .map_or(&self.config.policy.rerun_fix_pools, |a| &a.pools)
+                .clone();
+            // Event review titles come from the PR, not the pool router.
+            match self.rerun_pool(None, &fix) {
+                Ok(pool) => {
+                    retry.pool = pool;
+                    true
+                }
+                Err(why) => {
+                    held = Some((review.clone(), why));
+                    false
+                }
+            }
+        });
+        Ok(CheckPlan { runs, held })
+    }
+
+    fn select_check_runs(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        checks: &Checks,
+        receipts: &[Value],
+        deferred: Option<&DeferredReview>,
+    ) -> Result<BTreeMap<u64, CheckRerun>> {
+        let head = text(pull, "/headRefOid");
         let mut runs: BTreeMap<u64, CheckRerun> = BTreeMap::new();
         let mut run_data = BTreeMap::new();
-        for (name, url) in &checks.failed {
-            let Some(id) = url.as_deref().and_then(|url| job_id(repo, url)) else {
-                continue;
+        // Resolve the split receipt's jobs first. If a spent check then vetoes
+        // the batch, only these independently revalidated keys may survive.
+        let mut jobs: Vec<_> = checks
+            .failed
+            .iter()
+            .filter_map(|(name, url)| {
+                let id = job_id(repo, url.as_deref()?)?;
+                Some((deferred.is_some_and(|r| r.jobs.contains(&id)), name, id))
+            })
+            .collect();
+        if deferred.is_some() {
+            jobs.sort_by_key(|(recorded, _, _)| !recorded);
+        }
+        let mut deferred_keys = BTreeSet::new();
+        let mut spent = false;
+        for (recorded, name, id) in jobs {
+            if spent && !recorded {
+                break;
+            }
+            let job = match self.get(&format!("repos/{repo}/actions/jobs/{id}")) {
+                Err(e) if deferred.is_some() && e.is::<crate::github::NotFound>() => continue,
+                result => result?,
             };
-            let job = self.get(&format!("repos/{repo}/actions/jobs/{id}"))?;
             let Some(run) = job["run_id"].as_u64().filter(|id| *id > 0) else {
                 continue;
             };
@@ -835,7 +894,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 && (recoverable
                     || (first && matching.is_empty() && review_starts::review_agent_failed(&job)))
                 && self.review_run_can_restart(repo, pull, data, run)
-                && self.check_review_restart_allowed(repo, pull, run, data, &receipts)?
+                && self.check_review_restart_allowed(repo, pull, run, data, receipts)?
                 && if first {
                     self.unpublished_review_attempt(repo, run, 1)?.is_some()
                 } else {
@@ -845,20 +904,36 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             if !matching.is_empty() && !recovery {
                 // Recovery was decided for the run, not just this check.
                 // Let the fix/stop proceed without depending on later jobs.
-                return Ok(BTreeMap::new());
+                spent = true;
+                continue;
             }
             if eligible && (first || recovery) {
-                let retry = runs.entry(run).or_insert_with(|| CheckRerun {
-                    jobs: RerunJobs::Failed,
-                    recovery,
-                    checks: BTreeMap::new(),
-                });
+                let retry = runs.entry(run).or_default();
                 if restart {
-                    retry.jobs = RerunJobs::All;
+                    if recorded
+                        && deferred
+                            .is_some_and(|r| r.run == run && data["run_attempt"] == r.attempt)
+                    {
+                        deferred_keys.insert(key.clone());
+                    }
+                    retry
+                        .restart
+                        .get_or_insert_with(|| DeferredReview {
+                            run,
+                            attempt: if first { 1 } else { 2 },
+                            jobs: BTreeSet::new(),
+                        })
+                        .jobs
+                        .insert(id);
                 }
-                retry.recovery |= recovery;
                 retry.checks.insert(key, plain(name));
             }
+        }
+        if spent {
+            runs.retain(|run, retry| {
+                retry.checks.retain(|key, _| deferred_keys.contains(key));
+                deferred.is_some_and(|r| r.run == *run) && !retry.checks.is_empty()
+            });
         }
         Ok(runs)
     }
@@ -1017,8 +1092,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         pull: &Value,
         marker: &Marker,
         read: &[Value],
-        runs: &BTreeMap<u64, CheckRerun>,
+        plan: &CheckPlan,
     ) -> Result<String> {
+        let runs = &plan.runs;
         let number = pull["number"]
             .as_u64()
             .context("pull request has no number")?;
@@ -1045,7 +1121,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             checks_runs: runs.keys().copied().collect(),
             checks_recovery: runs
                 .iter()
-                .filter_map(|(&id, retry)| retry.recovery.then_some(id))
+                .filter_map(|(&id, retry)| {
+                    retry
+                        .restart
+                        .as_ref()
+                        .filter(|r| r.attempt == 2)
+                        .map(|_| id)
+                })
                 .collect(),
             checks_at: Some(self.now.format(&Rfc3339)?),
             checks_keys: runs
@@ -1053,6 +1135,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 .flat_map(|retry| retry.checks.keys().cloned())
                 .collect(),
             checks_from: Some(from),
+            checks_deferred: plan.held.as_ref().map(|(review, _)| review.clone()),
             ..marker.clone()
         };
         self.mark_claim(
@@ -1064,12 +1147,16 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         )?;
         let rest = self.rest;
         for (run, retry) in runs {
-            self.send(
+            self.send_with_pool(
                 rest,
                 "POST",
-                &format!("repos/{repo}/actions/runs/{run}/{}", retry.jobs.endpoint()),
+                &format!(
+                    "repos/{repo}/actions/runs/{run}/{}",
+                    retry.jobs().endpoint()
+                ),
                 json!({}),
                 0,
+                retry.pool.as_deref(),
             )?;
         }
         Ok(RE_RUN.into())

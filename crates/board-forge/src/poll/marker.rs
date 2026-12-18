@@ -71,6 +71,8 @@ pub struct Marker {
     /// Reserved runs whose pre-agent failure is being retried on attempt 3.
     pub checks_recovery: Vec<u64>,
 
+    pub checks_deferred: Option<DeferredReview>,
+
     pub checks_at: Option<String>,
 
     /// Check identities (workflow, event, name) reserved by this receipt.
@@ -256,6 +258,9 @@ impl Marker {
             state["checks_runs"] = json!(self.checks_runs);
             if !self.checks_recovery.is_empty() {
                 state["checks_recovery"] = json!(self.checks_recovery);
+            }
+            if let Some(review) = &self.checks_deferred {
+                state["checks_deferred"] = json!(review);
             }
             state["checks_at"] = json!(self.checks_at);
             state["checks_keys"] = json!(self.checks_keys);
@@ -452,6 +457,7 @@ pub fn find_marker(comments: &[Value], login: &str) -> Marker {
                 .filter_map(Value::as_u64)
                 .collect(),
             checks_at: state["checks_at"].as_str().map(str::to_owned),
+            checks_deferred: serde_json::from_value(state["checks_deferred"].clone()).ok(),
             comments: nodes(&state, "/comments")
                 .iter()
                 .filter_map(Value::as_str)

@@ -479,6 +479,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         body: Value,
         allowed: u16,
     ) -> Result<(u16, Value)> {
+        self.send_with_pool(client, method, path, body, allowed, None)
+    }
+
+    pub(super) fn send_with_pool(
+        &mut self,
+        client: &R,
+        method: &str,
+        path: &str,
+        body: Value,
+        allowed: u16,
+        pool: Option<&str>,
+    ) -> Result<(u16, Value)> {
         client.check_request_admission()?;
         self.writable(path)?;
         if self.intaking
@@ -492,7 +504,13 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         self.spend_write()?;
         self.previous.clear();
         self.used.clear();
-        let (status, response) = client.send(method, &format!("{API_ROOT}{path}"), &body)?;
+        let url = format!("{API_ROOT}{path}");
+        let (status, response) = match pool {
+            Some(pool) => {
+                client.send_observed(method, &url, &body, &|| self.rest.preview_pool_start(pool))
+            }
+            None => client.send(method, &url, &body),
+        }?;
         if !((200..300).contains(&status) || status == allowed) {
             let message = format!(
                 "{method} {path}: GitHub HTTP status {status}: {}",
@@ -774,6 +792,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             checks_rerun: marker.checks_rerun.clone(),
             checks_runs: marker.checks_runs.clone(),
             checks_recovery: marker.checks_recovery.clone(),
+            checks_deferred: marker.checks_deferred.clone(),
             checks_at: marker.checks_at.clone(),
             checks_keys: marker.checks_keys.clone(),
             checks_from: marker.checks_from.clone(),
