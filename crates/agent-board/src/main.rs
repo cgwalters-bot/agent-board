@@ -17,6 +17,7 @@ mod digest;
 mod dispatch;
 mod epic;
 mod eval;
+mod inbox;
 mod intake;
 mod item;
 mod lease;
@@ -251,6 +252,11 @@ Reads the snapshot on cgwalters-forge/bot-ops#1 with your GitHub token. Uses GH_
   Print each change to the pass configuration's pull requests and dispatch runs as JSON, with credentials as `changes` takes them:
     agent-board watch --config .github/pass.json --json")]
     Watch(Watch),
+    /// Report operator comments and bot mentions from the bot's account-wide GitHub inbox, including private repositories the token can see (read-only).
+    #[command(
+        after_long_help = "Use the bot's classic personal access token in GH_TOKEN or GITHUB_TOKEN: notifications scope can read the inbox; use repo scope to also read private comments. The configuration supplies logins, not repository filters. Output is TSV (item, change and author, link) or one agent-board/watch-event/v1 JSON object per line with --json. Its change values are operator_comment and mention.\n\nInbox reads only the latest comment on each thread on the first notifications page. It honors GitHub's polling interval while running and has its own state and request budget. It never marks anything read."
+    )]
+    Inbox(inbox::Args),
     /// One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply).
     ReleaseTrain(release_train::ReleaseTrain),
     /// Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md).
@@ -670,8 +676,8 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         cli.template.is_none(),
         "unsupported_capability: --template is not implemented"
     );
-    // Watch never loads board configuration, including to print a warning.
-    if !matches!(cli.command, Command::Watch(_)) {
+    // These readers never load board configuration, including to print a warning.
+    if !matches!(cli.command, Command::Watch(_) | Command::Inbox(_)) {
         let warning = match board(&cli)? {
             board_forge::forgejo::Board::Forgejo(config) => config.plain_http_warning(),
             board_forge::forgejo::Board::Gitlab(config) => config.plain_http_warning(),
@@ -1568,6 +1574,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 Ok(())
             }
         }
+        Command::Inbox(args) => inbox::run(args, &cli),
         Command::Watch(args) => {
             ensure!(
                 cli.policy.is_none()

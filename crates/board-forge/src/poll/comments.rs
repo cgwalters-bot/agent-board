@@ -416,7 +416,7 @@ fn addressed<'a>(body: &'a str, bot: &str) -> impl Iterator<Item = &'a str> {
 }
 
 /// Recheck a mention on the operator's own comment, not just on its thread.
-pub(super) fn mentions(body: &str, bot: &str) -> bool {
+pub(crate) fn mentions(body: &str, bot: &str) -> bool {
     body.match_indices('@').any(|(at, _)| {
         let after_word = body[..at]
             .chars()

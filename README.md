@@ -28,6 +28,16 @@ agent-board watch --config pass.json --json --status
 Status lines use `agent-board/watch-status/v1`; leave off `--status` to read
 only `agent-board/watch-event/v1` activity.
 
+Separately, `agent-board inbox --config pass.json --once --json` reads the
+bot's account-wide GitHub notifications for operator comments and bot mentions,
+including in private repositories the bot's token can see. Set `GH_TOKEN` or
+`GITHUB_TOKEN` to the bot's classic PAT: `notifications` lets it read the inbox,
+but use `repo` to also read comments in private repositories.
+The configuration (or `AGENT_BOARD_CALLER`) supplies the two logins, not a
+repository filter. Inbox never marks anything read and has its own `--state FILE`
+and request budget. Without `--json` it prints TSV; without `--once` it keeps
+polling. Treat the output as private if the token can see private repositories.
+
 With a plan writer's token, this previews, as JSON, the run a brief would
 start; `--apply` posts the plan and starts it
 ([from a brief](docs/job-plans.md#from-a-brief)):
