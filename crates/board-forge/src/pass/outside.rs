@@ -5,6 +5,7 @@
 //! issue ([`under_way`], [`fix_in_flight`]). A read that fails is an error,
 //! never room.
 use super::*;
+use crate::runs::dispatch_run_title;
 
 /// The run statuses in which GitHub replaces a run of the same concurrency
 /// group with a newer one, and its inputs with it.
@@ -18,15 +19,6 @@ pub struct Start<'a> {
     pub item: &'a ItemRef,
     pub kind: &'a str,
     pub pool: &'a str,
-}
-
-/// [`run_title`] of `title`, past the `[NAME] ` an experiment's run may
-/// start with.
-fn titled(title: &str) -> Option<(&str, &str, u64)> {
-    run_title(title).or_else(|| {
-        let (_, rest) = title.strip_prefix('[')?.split_once("] ")?;
-        run_title(rest)
-    })
 }
 
 /// Why the board has no room, or whether the admitted start fixes the
@@ -60,7 +52,7 @@ pub fn admit<C: Rest + Transport>(
     }
     let mut busy = BTreeMap::new();
     for run in &room.listed {
-        let Some((kind, repo, number)) = titled(text(run, "/display_title")) else {
+        let Some((kind, repo, number)) = dispatch_run_title(text(run, "/display_title")) else {
             continue;
         };
         let url = text(run, "/html_url");
@@ -201,7 +193,7 @@ mod tests {
             ("[x] [y] implement o/r#4", None),
             ("pass", None),
         ] {
-            assert_eq!(titled(title), expected, "{title}");
+            assert_eq!(dispatch_run_title(title), expected, "{title}");
         }
     }
 }

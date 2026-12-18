@@ -2,11 +2,13 @@
 //! for, or with `--config` what changed in the changes diff, read only
 //! ([`board_forge::watch`]).
 use crate::Watch;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use board_forge::changes::diff::Workflow;
 use board_forge::github::{NotificationsReader, Transport};
 use board_forge::poll::Rest;
 use board_forge::watch::changes::{self, Event, ReadOnly, State};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -67,7 +69,17 @@ fn run_changes<C: Rest + Transport>(
     mut output: impl FnMut(&[Event]) -> Result<()> + Send + 'static,
 ) -> Result<()> {
     let config = crate::changes::load_config(args.config.as_deref())?;
-    let path = crate::changes::state_dir(args.state.as_deref())?.join(STATE_FILE);
+    let dir = crate::changes::state_dir(args.state.as_deref())?;
+    let requested = args.repositories.clone();
+    let selected: BTreeSet<_> = requested.iter().map(|r| r.to_ascii_lowercase()).collect();
+    let path = if selected.is_empty() {
+        dir.join(STATE_FILE)
+    } else {
+        // A selection must not acknowledge any other selection's events.
+        // Hash the set for a fixed-length name independent of order and case.
+        let key = Sha256::digest(serde_json::to_vec(&selected)?);
+        dir.join(format!("watch-{key:x}.json"))
+    };
     let mut state = match crate::changes::load_json(&path)? {
         Some(value) => State::from_json(&value).with_context(|| format!("{}", path.display()))?,
         None => State::default(),
@@ -81,11 +93,26 @@ fn run_changes<C: Rest + Transport>(
         });
         let mut scope = crate::changes::scope(config, &client)?;
         scope.runs = runs;
+        let run_targets = (!selected.is_empty()).then_some(&selected);
+        if let Some(selected) = run_targets {
+            for repo in &requested {
+                ensure!(
+                    scope
+                        .repositories
+                        .iter()
+                        .any(|r| r.name.eq_ignore_ascii_case(repo)),
+                    "watch: repository {repo:?} is not followed by the configuration"
+                );
+            }
+            scope
+                .repositories
+                .retain(|r| selected.contains(&r.name.to_ascii_lowercase()));
+        }
         changes::run(
             &client,
             &scope,
             &mut state,
-            once,
+            changes::Options { once, run_targets },
             now,
             wait,
             |events, state| {
@@ -137,15 +164,33 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    struct Recorded;
+    struct Recorded(u64);
 
     impl Rest for Recorded {
         fn get(&self, url: &str, _: Option<(&str, &str)>) -> Result<RestResponse> {
             let body = if url.contains("/actions/workflows/") {
-                json!({"workflow_runs": []})
+                assert!(url.contains("/repos/example/control/"));
+                let runs: Vec<_> = [
+                    "implement Example/Project#1 (claude)",
+                    "[acp-experiment] fix example/other#1",
+                    "manual run mentioning example/project#1",
+                ]
+                .into_iter()
+                .zip(1..)
+                .map(|(title, n)| {
+                    let id = self.0 * 3 + n;
+                    json!({"id": id, "run_attempt": 1, "display_title": title,
+                        "conclusion": "success", "updated_at": self.updated_at(),
+                        "html_url": format!("https://github.com/example/control/actions/runs/{id}")})
+                })
+                .collect();
+                json!({"workflow_runs": runs})
             } else {
-                assert!(url.contains("/repos/example/project/issues?"));
-                json!([{"number": 1}])
+                assert!(
+                    url.contains("/repos/example/project/issues?")
+                        || url.contains("/repos/example/other/issues?")
+                );
+                json!([{"number": self.0 + 1}])
             };
             Ok(RestResponse {
                 status: 200,
@@ -161,20 +206,29 @@ mod tests {
         }
     }
 
+    impl Recorded {
+        fn updated_at(&self) -> String {
+            format!("2026-12-17T16:{:02}:00Z", 1 + self.0 * 20)
+        }
+    }
+
     impl Transport for Recorded {
-        fn graphql(&self, _: &str, _: Value) -> Result<Value> {
+        fn graphql(&self, _: &str, vars: Value) -> Result<Value> {
+            let number = self.0 + 1;
+            let repo = vars["name"].as_str().unwrap();
+            let url = format!("https://github.com/example/{repo}/pull/{number}");
             let review = |id, state, commit| {
                 json!({
-                    "__typename": "PullRequestReview", "submittedAt": "2026-12-17T16:01:00Z",
-                    "url": format!("https://github.com/example/project/pull/1#pullrequestreview-{id}"),
+                    "__typename": "PullRequestReview", "submittedAt": self.updated_at(),
+                    "url": format!("{url}#pullrequestreview-{id}"),
                     "author": {"login": "reviewer"}, "state": state,
                     "commit": {"abbreviatedOid": commit}
                 })
             };
             Ok(json!({"repository": {"i0": {
-                "__typename": "PullRequest", "number": 1, "title": "Fix",
-                "url": "https://github.com/example/project/pull/1", "state": "OPEN",
-                "createdAt": "2026-12-17T15:50:00Z", "updatedAt": "2026-12-17T16:01:00Z",
+                "__typename": "PullRequest", "number": number, "title": "Fix",
+                "url": url, "state": "OPEN",
+                "createdAt": self.updated_at(), "updatedAt": self.updated_at(),
                 "merged": false, "isDraft": false, "author": {"login": "bot"},
                 "commits": {"nodes": [{"commit": {
                     "abbreviatedOid": "1234567", "statusCheckRollup": {"state": "SUCCESS"}
@@ -220,7 +274,7 @@ mod tests {
             run_changes(
                 args,
                 runtime,
-                || Ok(Recorded),
+                || Ok(Recorded(0)),
                 || board_forge::changes::parse_time("2026-12-17T16:02:00Z").unwrap(),
                 |_| false,
                 move |events| write_events(events, json, &mut out),
@@ -242,10 +296,172 @@ mod tests {
             .iter()
             .map(|line| line["change"].as_str().unwrap())
             .collect();
-        assert_eq!(kinds, ["opened", "old_verdict", "verdict", "comment"]);
+        assert_eq!(
+            kinds,
+            [
+                "opened",
+                "old_verdict",
+                "verdict",
+                "comment",
+                "run_ended",
+                "run_ended",
+                "run_ended"
+            ]
+        );
         assert_eq!(lines[1]["state"], "CHANGES_REQUESTED");
         assert_eq!(lines[2]["state"], "APPROVED");
         assert_eq!(lines[3]["state"], "COMMENTED");
+    }
+
+    #[test]
+    fn watch_keeps_legacy_repository_arguments_separate_from_the_selection() {
+        for arg in ["--repo", "-R"] {
+            let cli = crate::Cli::try_parse_from([
+                "agent-board",
+                arg,
+                "example/unfollowed",
+                "watch",
+                "--config",
+                "pass.json",
+                "--repo",
+                "example/project",
+            ])
+            .unwrap();
+            let crate::Command::Watch(args) = cli.command else {
+                unreachable!()
+            };
+            assert_eq!(cli.repo.as_deref(), Some("example/unfollowed"));
+            assert_eq!(args.repositories, ["example/project"]);
+            // execute must refuse the legacy option, not silently drop it.
+        }
+        assert!(
+            crate::Cli::try_parse_from(["agent-board", "watch", "--repo", "example/project"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn watch_selections_resume_independently_with_one_state_directory() {
+        let dir = std::env::temp_dir().join(format!("watch-selection-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let config_path = dir.join("pass.json");
+        let mut config: Value =
+            serde_json::from_str(include_str!("../../../fixtures/pass/config-v1.json")).unwrap();
+        config["follow"] = json!(["example/project", "example/other"]);
+        std::fs::write(&config_path, config.to_string()).unwrap();
+        let legacy_state = State::default().to_json().unwrap().to_string();
+        let legacy_path = dir.join(STATE_FILE);
+        std::fs::write(&legacy_path, &legacy_state).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = |repos: &[&str], round, clock: &'static str, expected: Option<&[&str]>| {
+            let cli = crate::Cli::try_parse_from(
+                [
+                    "agent-board",
+                    "watch",
+                    "--config",
+                    config_path.to_str().unwrap(),
+                    "--json",
+                    "--once",
+                    "--state",
+                    dir.to_str().unwrap(),
+                ]
+                .into_iter()
+                .chain(repos.iter().flat_map(|repo| ["--repo", *repo])),
+            )
+            .unwrap();
+            let crate::Command::Watch(args) = cli.command else {
+                unreachable!()
+            };
+            let output = dir.join("output.jsonl");
+            let mut out = std::fs::File::create(&output).unwrap();
+            let quiet = expected.is_some_and(|events| events.is_empty());
+            let result = run_with_changes(&args, &runtime, |args, runtime| {
+                run_changes(
+                    args,
+                    runtime,
+                    move || Ok(Recorded(round)),
+                    move || board_forge::changes::parse_time(clock).unwrap(),
+                    move |_| {
+                        assert!(quiet);
+                        false
+                    },
+                    move |events| write_events(events, true, &mut out),
+                )
+            });
+            let mut items: Vec<_> = std::fs::read_to_string(output)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    let line: Value = serde_json::from_str(line).unwrap();
+                    line["item"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            items.dedup(); // A pull request also has review events.
+            if let Some(expected) = expected {
+                result.unwrap();
+                assert_eq!(items, expected);
+            } else {
+                assert!(result.is_err());
+                assert!(items.is_empty());
+            }
+        };
+        // Alternate two consumers more than a watermark's overlap apart.
+        // The second still sees a run finished before the first polled.
+        for (round, clocks, project, other, run_a, run_b) in [
+            (
+                0,
+                ["2026-12-17T16:08:00Z", "2026-12-17T16:12:00Z"],
+                "example/project#1",
+                "example/other#1",
+                "example/control run 1",
+                "example/control run 2",
+            ),
+            (
+                1,
+                ["2026-12-17T16:22:00Z", "2026-12-17T16:32:00Z"],
+                "example/project#2",
+                "example/other#2",
+                "example/control run 4",
+                "example/control run 5",
+            ),
+        ] {
+            run(
+                &["example/project"],
+                round,
+                clocks[0],
+                Some(&[project, run_a]),
+            );
+            run(&["example/other"], round, clocks[1], Some(&[other, run_b]));
+        }
+        run(&["EXAMPLE/PROJECT"], 1, "2026-12-17T16:33:00Z", Some(&[]));
+        run(
+            &["example/project", "example/other"],
+            1,
+            "2026-12-17T16:34:00Z",
+            Some(&[
+                "example/project#2",
+                "example/other#2",
+                "example/control run 4",
+                "example/control run 5",
+            ]),
+        );
+        run(
+            &["EXAMPLE/OTHER", "example/project"],
+            1,
+            "2026-12-17T16:35:00Z",
+            Some(&[]),
+        );
+        run(
+            &["example/project", "example/unknown"],
+            1,
+            "2026-12-17T16:36:00Z",
+            None,
+        );
+        assert_eq!(std::fs::read_to_string(legacy_path).unwrap(), legacy_state);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
