@@ -310,17 +310,21 @@ as a plan posted by hand. The caller still checks the request. For
 repository with `--issue N`, which gets the plan and record; the command never
 takes the issue from the pull request's text.
 
-Every check that can refuse (agent-board marker text anywhere in the comment
-it would post, the plan writer, a living status ledger,
+Every check that can refuse (board marker comments or fences in the brief,
+the plan writer, a living status ledger,
 `--collaborators-only` counting the comments the command itself posts and
 leaving room for them on the one page of 100 comments it reads, and
 with `--bot` an overlap wait) runs before the plan is posted, so a refusal
 leaves nothing behind. Dispatch then waits briefly for GitHub to show the
 posted comment and starts exactly that plan as a hand-written one is started,
 and only while it still reads exactly as posted and was never edited.
-The command never deletes a comment. Where it can't see the comment, or the
-run waits or is refused, the plan stays and nothing is started: the error
-links it, so start it later with `agent-board dispatch ISSUE` or delete it.
+The command never deletes a comment. Where it can't see the comment, the
+run waits after posting, or GitHub refuses the start, the plan stays and
+nothing is started. A confirmed refusal releases the claim. The error links
+the plan and prints a command to retry it if it is still the newest plan and
+has not been edited.
+With run leases enabled, the retry may have to wait for the unused slot to expire.
+An unclear dispatch response keeps its claim; inspect it before retrying.
 Where a newer or edited plan has taken its place, nothing is sent and that
 plan is left for the next dispatch. This mode does not use batching or
 namespace routing; with `--config` it weighs [the board's limits](#the-boards-limits)
@@ -377,7 +381,8 @@ refuses it, before anything is posted or sent, when:
   experiment's run may carry;
 - a run is in flight for the issue, or the operator's or the bot's pull
   request that closes it is open, as the pass holds an issue. A `fix` plan
-  for that pull request is not held by it, but by a run in flight on it.
+  for the issue's only open closing pull request is held by a run in flight
+  on the pull request, not by the pull request itself or a run on the issue.
 
 The error names the limit and its numbers, or links the run or pull request.
 A plan already on the issue stays, and a brief is not posted. A read the
@@ -478,6 +483,7 @@ Then:
 The run is not stacked on an overlapping pull request it was not planned to
 stack on: a guess from named paths does not choose a base. A run that
 [stacks](#stacking) is not checked for overlap.
+A manual `fix` plan is checked against other pull requests, not its own.
 
 Each record (the primary's and each extra's) ends with the decision. A check
 that cannot read runs the issue independently, as without `--bot`: it is a

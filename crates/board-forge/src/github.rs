@@ -305,6 +305,18 @@ impl std::error::Error for ReadTransportExhausted {}
 #[derive(Debug)]
 pub struct RateLimited(pub String);
 
+/// A REST write received an explicit rate-limit refusal, even after backoff.
+#[derive(Debug)]
+pub struct HttpRateLimitRefusal(pub String);
+
+impl std::fmt::Display for HttpRateLimitRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HttpRateLimitRefusal {}
+
 /// A GraphQL request with no data and only primary point-limit errors.
 #[derive(Debug)]
 pub(crate) struct GraphQlPointsExhausted;
@@ -1826,17 +1838,26 @@ impl crate::poll::Rest for Client {
             } else {
                 serde_json::from_str(&text).unwrap_or(Value::String(text))
             };
-            let wait = rate_limited(status, &limits, &body, SystemTime::now());
+            // A write is safe to retry only after an explicit HTTP refusal,
+            // not based on the GraphQL error shapes also recognized by rate_limited.
+            let wait = if method == "GET" || matches!(status, 403 | 429) {
+                rate_limited(status, &limits, &body, SystemTime::now())
+            } else {
+                None
+            };
             Ok(((status, body), wait))
         };
         let ((status, body), gave_up) =
             retrying(self.backoff(method == "GET"), send, std::thread::sleep)?;
         if let Some(why) = gave_up {
             let message = body["message"].as_str().unwrap_or("message unavailable");
-            return Err(
-                anyhow::anyhow!("{method} {path}: GitHub HTTP status {status}: {message}")
-                    .context(RateLimited(why)),
-            );
+            let diagnostic = format!("{method} {path}: GitHub HTTP status {status}: {message}");
+            let error = if method != "GET" && matches!(status, 403 | 429) {
+                anyhow::Error::from(HttpRateLimitRefusal(diagnostic))
+            } else {
+                anyhow::anyhow!(diagnostic)
+            };
+            return Err(error.context(RateLimited(why)));
         }
         Ok((status, body))
     }
@@ -3034,6 +3055,44 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::VecDeque;
+
+    #[test]
+    fn rest_write_rate_limit_requires_an_http_refusal() {
+        use crate::poll::Rest;
+
+        for status in [403, 429, 503] {
+            let mut client = Client::anonymous();
+            client.agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .middleware(
+                    move |request: ureq::http::Request<ureq::SendBody<'_>>,
+                          _next: ureq::middleware::MiddlewareNext<'_>| {
+                        assert_eq!(request.method(), "POST");
+                        Ok(ureq::http::Response::builder()
+                            .status(status)
+                            .header("Retry-After", "0")
+                            .body(ureq::Body::builder().data(GRAPHQL_LIMIT))
+                            .unwrap())
+                    },
+                )
+                .build()
+                .into();
+            let result = client.send("POST", &format!("{API_ROOT}example"), &json!({}));
+            if status == 503 {
+                // Don't retry a potentially accepted write based on its body.
+                assert_eq!(result.unwrap().0, status);
+                assert_eq!(client.network_requests(), Some(1));
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.is::<RateLimited>(), "{error:#}");
+                assert!(error.is::<HttpRateLimitRefusal>(), "{error:#}");
+                assert_eq!(
+                    client.network_requests(),
+                    Some(RATE_LIMIT_RETRIES as usize + 1)
+                );
+            }
+        }
+    }
 
     /// Synthetic HTTP answers exercise the real GET classification without
     /// opening a socket, looking up credentials, or contacting GitHub.

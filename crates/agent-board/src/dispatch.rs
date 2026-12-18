@@ -75,6 +75,9 @@ pub struct FromPlan {
     /// Read the brief from FILE, or from stdin with '-'. Preview by default; --apply posts the plan as the token's own and dispatches it like a hand-written plan.
     #[arg(long, value_name = "FILE", requires_all = ["kind", "pool"], conflicts_with_all = ["task", "task_from_body"])]
     brief: Option<std::path::PathBuf>,
+    /// Used by the printed retry: refuse if this is no longer the newest plan.
+    #[arg(long, hide = true, conflicts_with = "kind")]
+    plan_id: Option<String>,
     /// With --brief and --kind fix, required: the number of the issue in the pull request's repository that gets the plan and its record.
     #[arg(long = "issue", value_name = "N", requires = "brief")]
     source: Option<u64>,
@@ -101,14 +104,48 @@ pub struct FromPlan {
 /// given; none without `--kind`.
 type Planless<'a> = (&'a str, &'a str, Option<&'a str>);
 
-/// The dispatcher: with `--config`, one that takes the run's lease at the
-/// send where the configuration's leases are on ([`lease::Dispatch`]).
-enum Starter<'a, T> {
-    Plain(&'a T),
-    Leased(Box<lease::Dispatch<'a, T, T>>),
+/// Classify a definite refusal at the workflow POST, below the lease
+/// wrapper: a later failure binding an accepted run must not allow a retry.
+struct WorkflowPost<'a, T> {
+    client: &'a T,
+    brief: bool,
 }
 
-impl<T: Rest> Rest for Starter<'_, T> {
+impl<T: Rest> Rest for WorkflowPost<'_, T> {
+    fn check_request_admission(&self) -> Result<()> {
+        self.client.check_request_admission()
+    }
+
+    fn get(
+        &self,
+        url: &str,
+        condition: Option<(&str, &str)>,
+    ) -> Result<board_forge::poll::RestResponse> {
+        self.client.get(url, condition)
+    }
+
+    fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+        self.client.send(method, url, body).map_err(|error| {
+            if self.brief
+                && (error.is::<board_forge::github::AuthenticationRequired>()
+                    || error.is::<board_forge::github::HttpRateLimitRefusal>())
+            {
+                error.context(plan::Refused("workflow start refused".into()))
+            } else {
+                error
+            }
+        })
+    }
+}
+
+/// The dispatcher: with `--config`, one that takes the run's lease at the
+/// send where the configuration's leases are on ([`lease::Dispatch`]).
+enum Starter<'a, C, D> {
+    Plain(&'a D),
+    Leased(Box<lease::Dispatch<'a, C, D>>),
+}
+
+impl<C: Rest, D: Rest> Rest for Starter<'_, C, D> {
     fn check_request_admission(&self) -> Result<()> {
         match self {
             Self::Plain(d) => d.check_request_admission(),
@@ -135,7 +172,63 @@ impl<T: Rest> Rest for Starter<'_, T> {
     }
 }
 
+#[derive(Debug)]
+struct RetryPosted(String);
+
+impl std::fmt::Display for RetryPosted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "To retry the posted plan, run:\n  {}", self.0)
+    }
+}
+
+/// Print the command after the error chain, on its own copyable line.
+pub(crate) fn error_message(error: &anyhow::Error) -> String {
+    if let Some(retry) = error.downcast_ref::<RetryPosted>() {
+        let cause = error
+            .chain()
+            .skip(1)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ");
+        format!("{cause}\n{retry}")
+    } else {
+        format!("{error:#}")
+    }
+}
+
 impl FromPlan {
+    /// Retry the posted plan, not the original brief (which would post again).
+    fn retry_posted(&self, issue: &ItemRef, id: &str) -> RetryPosted {
+        // Values are shell arguments, including a config path with spaces or quotes.
+        fn quote(value: &str) -> String {
+            format!("'{}'", value.replace('\'', "'\\''"))
+        }
+        let mut command = format!("agent-board dispatch {} --apply", quote(&issue.display()));
+        let config = self.config.as_ref().map(|path| path.to_string_lossy());
+        let options = [
+            ("--plan-id", Some(id)),
+            ("--caller", Some(self.caller.as_str())),
+            ("--workflow", Some(self.workflow.as_str())),
+            ("--ref", Some(self.git_ref.as_str())),
+            ("--operator", Some(self.operator.as_str())),
+            ("--planner", self.planner.as_deref()),
+            ("--bot", self.bot.as_deref()),
+            ("--config", config.as_deref()),
+        ];
+        for (flag, value) in options {
+            if let Some(value) = value {
+                command.push_str(&format!(" {flag}={}", quote(value)));
+            }
+        }
+        if self.collaborators_only {
+            command.push_str(" --collaborators-only");
+        }
+        if let Some(id) = self.status_app_id {
+            command.push_str(&format!(" --status-app-id {id}"));
+        }
+        RetryPosted(command)
+    }
+
     /// Checks the planless options before anything is read: one task, no
     /// batch, and a configuration whose leases admit the start.
     fn planless<'a>(&'a self, config: Option<&Config>) -> Result<Option<Planless<'a>>> {
@@ -613,9 +706,9 @@ pub fn from_plan<T: Transport + Rest>(
     // With --config, the pass's own admission, before anything is posted or sent.
     let admit = |(item, kind, pool): (&ItemRef, &str, &str),
                  source: Option<&(ItemRef, bool)>|
-     -> Result<()> {
+     -> Result<bool> {
         let Some(config) = &config else {
-            return Ok(());
+            return Ok(false);
         };
         ensure!(
             !pool.is_empty(),
@@ -636,15 +729,15 @@ pub fn from_plan<T: Transport + Rest>(
             kind,
             pool,
         };
-        let refusal = outside::refusal(&client, config, &target, &start, now).context(
+        let admission = outside::admit(&client, config, &target, &start, now).context(
             "the board's limits could not be read, so it may have no room; nothing was posted or sent",
         )?;
-        match refusal {
-            Some(why) => anyhow::bail!(
+        match admission {
+            Err(why) => anyhow::bail!(
                 "the board has no room for a {kind} run of {}: {why}; nothing was posted or sent",
                 item.display()
             ),
-            None => Ok(()),
+            Ok(sole_closer) => Ok(sole_closer),
         }
     };
     if args.apply {
@@ -652,16 +745,23 @@ pub fn from_plan<T: Transport + Rest>(
         let dispatcher = dispatcher.as_ref().unwrap_or(&client);
         // The run's item, kind and pool, read before anything is written,
         // and the plan weighed, which alone may then be dispatched.
-        let mut weighed = None;
+        let mut weighed = args.plan_id.clone();
+        let mut posted = None;
         let start = match (&direct, &planless) {
             (Some((job, _)), _) => Some((item.clone(), job.kind.clone(), job.pool.clone(), None)),
             (None, Some((kind, pool, _))) => {
                 Some((issue.clone(), kind.to_string(), pool.to_string(), None))
             }
-            (None, None) if config.is_some() => {
+            (None, None) if config.is_some() || args.plan_id.is_some() => {
                 let comments = plan::issue_comments(&client, &issue)?;
                 let (plan, from) = plan::newest_plan(&comments, &writers)?;
-                weighed = Some(plan::plan_id(from)?);
+                let id = plan::plan_id(from)?;
+                plan::check_plan_id(&id, weighed.as_deref())?;
+                if args.plan_id.is_some() {
+                    ensure!(!from.edited, "the posted plan in {} was edited", from.url);
+                    posted = Some(from.body.clone());
+                }
+                weighed = Some(id);
                 let dest = ItemRef {
                     repository: plan.work_repository().into(),
                     number: plan.item,
@@ -672,17 +772,24 @@ pub fn from_plan<T: Transport + Rest>(
             }
             (None, None) => None,
         };
-        let starter = match (&config, &start) {
+        let post = WorkflowPost {
+            client: dispatcher,
+            brief: direct.is_some() || posted.is_some(),
+        };
+        let (starter, sole_closer) = match (&config, &start) {
             (Some(config), Some((at, kind, pool, source))) => {
-                admit((at, kind, pool), source.as_ref())?;
-                Starter::Leased(Box::new(lease::Dispatch::new(
-                    (&client, dispatcher),
-                    config,
-                    (at, pool),
-                    now,
-                )))
+                let sole_closer = admit((at, kind, pool), source.as_ref())?;
+                (
+                    Starter::Leased(Box::new(lease::Dispatch::new(
+                        (&client, &post),
+                        config,
+                        (at, pool),
+                        now,
+                    ))),
+                    sole_closer,
+                )
             }
-            _ => Starter::Plain(dispatcher),
+            _ => (Starter::Plain(&post), false),
         };
         let done = match (&direct, &planless) {
             (Some((job, block)), _) => plan::dispatch_brief(
@@ -691,8 +798,16 @@ pub fn from_plan<T: Transport + Rest>(
                 (&issue, &item, job, block),
                 &writers,
                 &target,
-                (args.bot.as_deref(), collaborators),
-            )?,
+                (args.bot.as_deref(), collaborators, sole_closer),
+            )
+            .map_err(|error| {
+                if let Some(not_started) = error.downcast_ref::<plan::BriefNotStarted>() {
+                    let retry = args.retry_posted(&issue, &not_started.plan_id);
+                    error.context(retry)
+                } else {
+                    error
+                }
+            })?,
             (None, Some((kind, pool, task))) => {
                 let brief = brief(*task)?;
                 plan::dispatch_planless(
@@ -717,6 +832,8 @@ pub fn from_plan<T: Transport + Rest>(
                     plan::Scheduled {
                         routing: routing.as_ref(),
                         plan: weighed.as_deref(),
+                        posted: posted.as_deref(),
+                        sole_closer,
                         ..Default::default()
                     },
                 ),
@@ -729,6 +846,9 @@ pub fn from_plan<T: Transport + Rest>(
         match &done.overlap {
             Some(decision @ Decision::Wait(..)) => {
                 eprintln!("{}", decision.sentence());
+                if direct.is_some() {
+                    eprintln!("No job was started; no plan was posted.");
+                }
                 writeln!(out, "waiting=true")?;
             }
             Some(decision) => eprintln!("{}", decision.sentence()),
@@ -746,14 +866,14 @@ pub fn from_plan<T: Transport + Rest>(
         }
         return Ok(());
     }
-    if let Some((job, block)) = &direct {
-        admit((&item, &job.kind, &job.pool), None)?;
+    if let Some((job, _)) = &direct {
+        let sole_closer = admit((&item, &job.kind, &job.pool), None)?;
         let decision = plan::check_brief(
             &client,
-            (&issue, &item, job, block),
+            (&issue, &item, job),
             &writers,
             &target,
-            (args.bot.as_deref(), collaborators),
+            (args.bot.as_deref(), collaborators, sole_closer),
         )?;
         if let Some(decision) = decision {
             eprintln!("{}", decision.sentence());
@@ -781,7 +901,15 @@ pub fn from_plan<T: Transport + Rest>(
         }
         let what = format!("a planless {kind} run of {}", issue.display());
         if let Some(bot) = args.bot.as_deref() {
-            let decision = overlap::decide(&client, &issue, &issue, &job.brief, bot, &target);
+            let decision = overlap::decide(
+                &client,
+                &issue,
+                &issue,
+                &job.brief,
+                bot,
+                &target,
+                (false, false),
+            );
             eprintln!("{}", decision.sentence());
             if let Decision::Wait(..) = decision {
                 eprintln!("Dry run: {what} would wait; nothing was sent.");
@@ -794,6 +922,10 @@ pub fn from_plan<T: Transport + Rest>(
         return Ok(());
     }
     let (plan, from) = plan::newest_plan(&comments, &writers)?;
+    if let Some(id) = &args.plan_id {
+        plan::check_plan_id(&plan::plan_id(from)?, Some(id))?;
+        ensure!(!from.edited, "the posted plan in {} was edited", from.url);
+    }
     let routed = routing
         .as_ref()
         .map(|route| {
@@ -834,7 +966,7 @@ pub fn from_plan<T: Transport + Rest>(
         number: plan.item,
         ..issue.clone()
     };
-    admit(
+    let sole_closer = admit(
         (&dest, &plan.kind, &plan.pool),
         planned_issue(&plan).as_ref(),
     )?;
@@ -852,11 +984,17 @@ pub fn from_plan<T: Transport + Rest>(
     if !stacked.is_empty() {
         eprintln!("{}", stacked.trim_start());
     }
-    let overlap = args
-        .bot
-        .as_deref()
-        .filter(|_| base.is_none())
-        .map(|bot| overlap::decide(&client, &issue, &dest, &plan.brief, bot, selected));
+    let overlap = args.bot.as_deref().filter(|_| base.is_none()).map(|bot| {
+        overlap::decide(
+            &client,
+            &issue,
+            &dest,
+            &plan.brief,
+            bot,
+            selected,
+            (plan.kind == "fix", sole_closer),
+        )
+    });
     if let Some(decision) = &overlap {
         eprintln!("{}", decision.sentence());
     }
@@ -1743,12 +1881,30 @@ mod tests {
         newer: Option<Value>,
         /// The answer to an input check's read ([`input::check`]).
         input: Option<Value>,
+        overlap_pulls: std::cell::RefCell<std::collections::VecDeque<Vec<u64>>>,
     }
 
     impl Transport for &Comments {
         fn graphql(&self, query: &str, vars: Value) -> Result<Value> {
             if query.contains("viewer") {
                 return Ok(json!({"viewer": {"login": "cgwalters"}}));
+            }
+            if query.contains("title body") {
+                return Ok(json!({"repository": {"issue": {"title": "Fix the test"}}}));
+            }
+            if query.contains("pullRequests(states:") {
+                let pulls = self.overlap_pulls.borrow_mut().pop_front().unwrap();
+                let nodes: Vec<_> = pulls
+                    .into_iter()
+                    .map(|number| {
+                        json!({
+                            "number": number, "author": {"login": "board-bot"},
+                            "files": {"nodes": [{"path": "src/test.rs"}]}
+                        })
+                    })
+                    .collect();
+                return Ok(json!({"repository": {"pullRequests": {
+                    "nodes": nodes, "pageInfo": {"hasNextPage": false}}}}));
             }
             if let Some(input) = self
                 .input
@@ -1830,6 +1986,26 @@ mod tests {
                 }));
             } else if method == "POST" {
                 assert_brief_inputs(&body["inputs"], &answer["expected_inputs"]);
+                if answer["status"] == 401 {
+                    return Err(board_forge::github::AuthenticationRequired.into());
+                }
+                if answer["status"] == 429 {
+                    use board_forge::github::{HttpRateLimitRefusal, RateLimited};
+                    return Err(anyhow::Error::from(HttpRateLimitRefusal(
+                        "HTTP status 429".into(),
+                    ))
+                    .context(RateLimited(
+                        "GitHub rate limit: gave up after retries".into(),
+                    )));
+                }
+            } else if let Some(id) = answer["update"].as_u64() {
+                let suffix = format!("#issuecomment-{id}");
+                let mut nodes = self.nodes.borrow_mut();
+                let node = nodes
+                    .iter_mut()
+                    .find(|n| n["url"].as_str().unwrap().ends_with(&suffix))
+                    .unwrap();
+                node["body"] = body["body"].clone();
             } else if let Some(expected) = answer["expected"].as_str() {
                 assert!(body["body"].as_str().unwrap().contains(expected));
             } else {
@@ -1840,7 +2016,10 @@ mod tests {
                         .contains("Dispatched the plan")
                 );
             }
-            Ok((200, answer))
+            Ok((
+                answer["status"].as_u64().unwrap_or(200).try_into().unwrap(),
+                answer,
+            ))
         }
     }
 
@@ -1875,6 +2054,13 @@ mod tests {
             ("fix", "example/work#9", &["--apply"][..], "no source"),
             ("implement", "example/work#7", &APPLY[..], "no source"),
             ("fix", "example/work#9", &APPLY[..], "apply"),
+            ("fix", "example/work#9", &APPLY[..], "own overlap"),
+            ("fix", "example/work#9", &APPLY[..], "other overlap"),
+            ("fix", "example/work#9", &APPLY[..], "late overlap"),
+            ("fix", "example/work#9", &APPLY[..], "refused"),
+            ("fix", "example/work#9", &APPLY[..], "auth refused"),
+            ("fix", "example/work#9", &APPLY[..], "rate limited"),
+            ("fix", "example/work#9", &APPLY[..], "ambiguous"),
             ("fix", "example/work#9", &APPLY[..], "ledger"),
             (
                 "implement",
@@ -1887,12 +2073,30 @@ mod tests {
             ("fix", "example/work#9", &APPLY[..], "same second"),
             ("fix", "example/work#9", &APPLY[..], "newer"),
             ("fix", "example/work#9", &APPLY[..], "marker"),
+            ("fix", "example/work#9", &APPLY[..], "hidden marker"),
+            ("implement", "example/work#7", &[][..], "ordinary names"),
         ] {
             // A brief may not make its plan comment read as another one.
             let brief = match case {
                 "marker" => format!("{BRIEF}{}", input::SUPERVISOR_NOTE),
+                "hidden marker" => format!("{BRIEF}<!-- agent-board-dispatch: 2@{WHEN} -->"),
+                "ordinary names" => {
+                    format!(
+                        "{BRIEF}See agent-board-dispatch/src/ in example/agent-board-tools.\n<!-- agent-board-example -->\n````markdown\n```agent-board-plan\nExample\n```\n````"
+                    )
+                }
+                "own overlap" | "other overlap" | "late overlap" => {
+                    format!("{BRIEF}Edit src/test.rs.")
+                }
                 _ => BRIEF.into(),
             };
+            let pulls = match case {
+                "own overlap" => vec![vec![9], vec![9]],
+                "other overlap" => vec![vec![9, 10]],
+                "late overlap" => vec![vec![9], vec![9, 10]],
+                _ => vec![],
+            };
+            let overlap = !pulls.is_empty();
             std::fs::write(&path, &brief).unwrap();
             let cli = crate::Cli::try_parse_from(
                 [
@@ -1911,9 +2115,17 @@ mod tests {
                     "dispatch.yml",
                     "--operator",
                     "cgwalters",
+                    "--ref",
+                    "topic/retry",
                 ]
                 .into_iter()
-                .chain(mode.iter().copied()),
+                .chain(mode.iter().copied())
+                .chain(
+                    overlap
+                        .then_some(["--bot", "board-bot"])
+                        .into_iter()
+                        .flatten(),
+                ),
             )
             .unwrap();
             let crate::Command::Dispatch(args) = cli.command else {
@@ -1922,8 +2134,25 @@ mod tests {
             // Cases that post a plan; the others refuse first or only preview.
             let posts = matches!(
                 case,
-                "apply" | "missing readback" | "edited" | "same second" | "newer"
+                "apply"
+                    | "own overlap"
+                    | "late overlap"
+                    | "refused"
+                    | "auth refused"
+                    | "rate limited"
+                    | "ambiguous"
+                    | "missing readback"
+                    | "edited"
+                    | "same second"
+                    | "newer"
             );
+            let http = match case {
+                "refused" => 404,
+                "auth refused" => 401,
+                "rate limited" => 429,
+                "ambiguous" => 503,
+                _ => 200,
+            };
             let edited = matches!(case, "edited" | "same second");
             let work = if kind == "fix" { "9" } else { "7" };
             let plan_node = |id: u64, when: &str, item: &str, kind: &str, brief: &str| {
@@ -1953,12 +2182,18 @@ mod tests {
                         "author": {"__typename": "User", "login": "alice"},
                         "userContentEdits": connection, "comments": connection}}})
                 }),
+                overlap_pulls: std::collections::VecDeque::from(pulls).into(),
                 ..Default::default()
             };
-            let expected_inputs = json!({"repo":"example/work", "item": work, "pool":"claude", "kind":kind, "task":BRIEF});
+            let expected_inputs = json!({"repo":"example/work", "item": work, "pool":"claude", "kind":kind, "task":brief});
             {
                 let mut steps = fake.rest.borrow_mut();
                 let mut nodes = fake.nodes.borrow_mut();
+                let overlap_reads = |steps: &mut std::collections::VecDeque<_>| {
+                    for status in board_forge::overlap::IN_FLIGHT {
+                        steps.push_back(("GET", format!("{API}/control/actions/workflows/dispatch.yml/runs?status={status}&per_page=100"), json!({"workflow_runs": []})));
+                    }
+                };
                 if case != "no source" {
                     if kind == "fix" {
                         steps.push_back((
@@ -1985,6 +2220,9 @@ mod tests {
                         ));
                     }
                 }
+                if overlap {
+                    overlap_reads(&mut steps);
+                }
                 if posts {
                     let older = "2026-10-12T10:00:00Z";
                     nodes.push(plan_node(
@@ -2003,7 +2241,18 @@ mod tests {
                         )
                     };
                     steps.push_back(comment(2));
-                    let sent = case == "apply";
+                    if overlap {
+                        overlap_reads(&mut steps);
+                    }
+                    let sent = matches!(
+                        case,
+                        "apply"
+                            | "own overlap"
+                            | "refused"
+                            | "auth refused"
+                            | "rate limited"
+                            | "ambiguous"
+                    );
                     if sent || edited {
                         steps.push_back(comment(3));
                     }
@@ -2011,7 +2260,7 @@ mod tests {
                         steps.push_back((
                             "POST",
                             format!("{API}/control/actions/workflows/dispatch.yml/dispatches"),
-                            json!({"workflow_run_id": 10, "expected_inputs": expected_inputs}),
+                            json!({"status": http, "workflow_run_id": if http == 200 { Some(10) } else { None }, "expected_inputs": expected_inputs}),
                         ));
                     }
                     let record = match edited {
@@ -2022,7 +2271,11 @@ mod tests {
                         steps.push_back((
                             "PATCH",
                             format!("{API}/work/issues/comments/3"),
-                            json!({"expected": record}),
+                            if http == 200 {
+                                json!({"expected": record})
+                            } else {
+                                json!({"update": 3})
+                            },
                         ));
                     }
                 }
@@ -2040,6 +2293,7 @@ mod tests {
                 &mut out,
             );
             assert!(fake.rest.borrow().is_empty(), "{case}");
+            assert!(fake.overlap_pulls.borrow().is_empty(), "{case}");
             // A posted plan is never deleted, whatever happens next.
             let ours = fake
                 .nodes
@@ -2048,6 +2302,113 @@ mod tests {
                 .filter(|n| n["body"].as_str().unwrap().contains("Plan submitted"))
                 .count();
             assert_eq!(ours, usize::from(posts), "{case}");
+            if matches!(
+                case,
+                "hidden marker"
+                    | "late overlap"
+                    | "refused"
+                    | "auth refused"
+                    | "rate limited"
+                    | "ambiguous"
+            ) {
+                let error = result.unwrap_err();
+                assert!(out.is_empty());
+                assert_eq!(
+                    fake.nodes.borrow().len(),
+                    match case {
+                        "hidden marker" => 0,
+                        "late overlap" => 2,
+                        _ => 3,
+                    }
+                );
+                if http != 200 {
+                    assert_eq!(
+                        crate::live::error_exit_code(&error),
+                        if http == 401 { 4 } else { 1 }
+                    );
+                    if http < 500 {
+                        fake.rest.borrow_mut().extend([
+                            ("POST", format!("{API}/work/issues/7/comments"), json!({
+                                "id": 4, "html_url": format!("{URL}#issuecomment-4"), "created_at": WHEN})),
+                            ("POST", format!("{API}/control/actions/workflows/dispatch.yml/dispatches"),
+                                json!({"workflow_run_id": 10, "expected_inputs": expected_inputs})),
+                            ("PATCH", format!("{API}/work/issues/comments/4"), json!({"update": 4})),
+                        ]);
+                    }
+                    let message = error_message(&error);
+                    let retry = if http < 500 {
+                        // Exercise the diagnostic's command, not a manually built retry.
+                        let command = message.lines().last().unwrap();
+                        let script = format!(
+                            "agent-board() {{ printf '%s\\0' agent-board \"$@\"; }};\n{command}"
+                        );
+                        let run = std::process::Command::new("bash")
+                            .args(["--noprofile", "--norc", "-c", &script])
+                            .env_remove("BASH_ENV")
+                            .output()
+                            .unwrap();
+                        assert!(run.status.success());
+                        let argv = std::str::from_utf8(&run.stdout)
+                            .unwrap()
+                            .split_terminator('\0');
+                        let crate::Command::Dispatch(retry) =
+                            crate::Cli::try_parse_from(argv).unwrap().command
+                        else {
+                            panic!("expected a dispatch retry");
+                        };
+                        assert_eq!(retry.git_ref, args.git_ref);
+                        retry
+                    } else {
+                        assert!(!message.lines().any(|line| {
+                            line.trim_start().starts_with("agent-board dispatch ")
+                        }));
+                        FromPlan {
+                            issue: URL.into(),
+                            source: None,
+                            brief: None,
+                            kind: None,
+                            pool: None,
+                            ..args
+                        }
+                    };
+                    if http < 500 {
+                        // A retry must not start a different plan, even from a trusted writer.
+                        fake.nodes.borrow_mut().push(plan_node(
+                            5,
+                            "2026-10-13T11:00:00Z",
+                            "example/work#9",
+                            "fix",
+                            "A newer brief.",
+                        ));
+                        let pending = fake.rest.borrow().len();
+                        let stale =
+                            from_plan(&retry, None, "github.com", || Ok(&fake), || None, &mut out);
+                        assert!(stale.is_err());
+                        assert_eq!(fake.rest.borrow().len(), pending);
+                        fake.nodes.borrow_mut().pop();
+
+                        // GitHub timestamps edits in seconds, so an edit can keep the ID.
+                        let original = fake.nodes.borrow()[1].clone();
+                        fake.nodes.borrow_mut()[1]["lastEditedAt"] = WHEN.into();
+                        fake.nodes.borrow_mut()[1]["editor"] = json!({"login": "cgwalters"});
+                        let edited =
+                            from_plan(&retry, None, "github.com", || Ok(&fake), || None, &mut out);
+                        assert!(edited.is_err());
+                        assert_eq!(fake.rest.borrow().len(), pending);
+                        fake.nodes.borrow_mut()[1] = original;
+                    }
+                    let started =
+                        from_plan(&retry, None, "github.com", || Ok(&fake), || None, &mut out);
+                    assert_eq!(started.is_ok(), http < 500);
+                    assert!(fake.rest.borrow().is_empty());
+                }
+                continue;
+            }
+            if case == "other overlap" {
+                result.unwrap();
+                assert_eq!(out, b"waiting=true\n");
+                continue;
+            }
             let newer = format!("the newest plan is 4@2026-10-13T11:00:00Z, not 2@{WHEN}");
             if let Some(expected) = match case {
                 "no source" => Some("--kind fix needs --issue"),
@@ -2073,7 +2434,7 @@ mod tests {
                 let posted = plan::JobPlan::from_comment(nodes[1]["body"].as_str().unwrap())
                     .unwrap()
                     .unwrap();
-                assert_eq!(posted.brief, BRIEF);
+                assert_eq!(posted.brief, brief);
                 assert_eq!(posted.item, 9);
                 assert!(
                     nodes[2]["body"]
@@ -2123,6 +2484,7 @@ mod tests {
             status_app_id: None,
             kind: None,
             brief: None,
+            plan_id: None,
             source: None,
             task: None,
             task_from_body: false,
@@ -2370,6 +2732,9 @@ mod tests {
     struct LeaseSlot {
         commits: std::cell::RefCell<Vec<Value>>,
         head: std::cell::Cell<Option<usize>>,
+        comments: std::cell::RefCell<Vec<Value>>,
+        accepted: std::cell::Cell<bool>,
+        refuse_binding: bool,
     }
 
     impl LeaseSlot {
@@ -2454,6 +2819,13 @@ mod tests {
                         "nodes": &pulls[..10.min(pulls.len())], "totalCount": pulls.len()},
                     "parent": null}}}));
             }
+            if query.contains("title body") {
+                return Ok(json!({"repository": {"issue": {"title": "Fix src/test.rs"}}}));
+            }
+            if query.contains("pullRequests(states:") {
+                return Ok(json!({"repository": {"pullRequests": {
+                    "nodes": [], "pageInfo": {"hasNextPage": false}}}}));
+            }
             if query.contains("closedByPullRequestsReferences(") {
                 let start = vars["cursor"].as_str().map_or(0, |s| s.parse().unwrap());
                 let end = (start + 100).min(self.pulls.len());
@@ -2464,10 +2836,12 @@ mod tests {
                     }}}}),
                 );
             }
-            Ok(
-                json!({"repository": {"issue": {"comments": {"nodes": [self.comment],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}}}}}),
-            )
+            let mut nodes = vec![self.comment.clone()];
+            if let Some(slot) = &self.slot {
+                nodes.extend(slot.comments.borrow().iter().cloned());
+            }
+            Ok(json!({"repository": {"issue": {"comments": {"nodes": nodes,
+                "pageInfo": {"hasNextPage": false, "endCursor": null}}}}}))
         }
     }
 
@@ -2540,9 +2914,19 @@ mod tests {
             let slot_ref = format!("{}/0", lease::LEASE_REFS);
             let response = match (method, path) {
                 ("POST", "issues/540/comments") => {
-                    json!({"id": 8, "html_url": format!("{LIMITS_ISSUE}#issuecomment-8")})
+                    let mut comments = slot.comments.borrow_mut();
+                    let id = 8 + comments.len();
+                    let url = format!("{LIMITS_ISSUE}#issuecomment-{id}");
+                    let when = "2026-10-13T11:00:00Z";
+                    comments.push(json!({"url": url, "body": body["body"], "createdAt": when,
+                        "author": {"login": "cgwalters"}}));
+                    json!({"id": id, "html_url": url, "created_at": when})
                 }
-                ("PATCH", "issues/comments/8") => json!({}),
+                ("PATCH", path) if path.starts_with("issues/comments/") => {
+                    let id: usize = path.rsplit_once('/').unwrap().1.parse().unwrap();
+                    slot.comments.borrow_mut()[id - 8]["body"] = body["body"].clone();
+                    json!({})
+                }
                 ("POST", "git/trees") => json!({"sha": "tree"}),
                 ("POST", "git/commits") => {
                     let head = slot.head.get().map(|head| head.to_string());
@@ -2563,11 +2947,16 @@ mod tests {
                     assert_eq!(lease.run, 0);
                     assert_eq!(lease.item, format!("{LIMITS_TRACKER}#540"));
                     assert_eq!(lease.pool, "claude");
+                    assert!(!slot.accepted.replace(true));
                     json!({"workflow_run_id": LIMITS_RUN_ID, "html_url": LIMITS_RUN})
                 }
                 ("PATCH", path) if path == format!("git/refs/{slot_ref}") => {
                     assert_eq!(body["sha"], "1");
                     assert_eq!(body["force"], false);
+                    if slot.refuse_binding {
+                        assert!(slot.accepted.get());
+                        return Err(board_forge::github::AuthenticationRequired.into());
+                    }
                     assert_eq!(slot.head.replace(Some(1)), Some(0));
                     json!({})
                 }
@@ -2672,6 +3061,57 @@ mod tests {
                 vec![bot_pull.clone()],
                 Some(usage(false)),
                 Ok("542"),
+            ),
+            (
+                "a fix of the only closing pull request beside a run for the issue",
+                (vec!["--dry-run", "--bot", "cgwalters-bot"], fixture),
+                ("cgwalters", "fix", 542),
+                ran(run(
+                    "in_progress",
+                    "implement cgwalters-forge/tracker#540 (claude)",
+                )),
+                vec![bot_pull.clone()],
+                Some(usage(false)),
+                Ok("542"),
+            ),
+            (
+                "a fix still overlaps another issue's implement run",
+                (vec!["--dry-run", "--bot", "cgwalters-bot"], fixture),
+                ("cgwalters", "fix", 542),
+                ran(run(
+                    "in_progress",
+                    "implement cgwalters-forge/tracker#541 (claude)",
+                )),
+                vec![bot_pull.clone()],
+                Some(usage(false)),
+                Ok(""),
+            ),
+            (
+                "a fix beside a run for an issue it does not close",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "fix", 542),
+                ran(run(
+                    "in_progress",
+                    "research cgwalters-forge/tracker#540 (claude)",
+                )),
+                none(),
+                Some(usage(false)),
+                Err(RUN),
+            ),
+            (
+                "a fix beside a run for an issue with more than one closing pull request",
+                (vec!["--dry-run"], fixture),
+                ("cgwalters", "fix", 542),
+                ran(run(
+                    "in_progress",
+                    "research cgwalters-forge/tracker#540 (claude)",
+                )),
+                visitor_pulls(1)
+                    .into_iter()
+                    .chain([bot_pull.clone()])
+                    .collect(),
+                Some(usage(false)),
+                Err(RUN),
             ),
             (
                 "wip",
@@ -2814,6 +3254,7 @@ mod tests {
             let mut out = Vec::new();
             let result = from_plan(&args, None, "github.com", || Ok(&board), || None, &mut out);
             match (result, expected) {
+                (Ok(()), Ok("")) => assert!(out.is_empty(), "{case}"),
                 (Ok(()), Ok(item)) => {
                     let request: Value = serde_json::from_slice(&out).unwrap();
                     assert_eq!(request["body"]["inputs"]["item"], item, "{case}");
@@ -2854,6 +3295,56 @@ mod tests {
             serde_json::from_str(slot.commits.borrow()[0]["message"].as_str().unwrap()).unwrap();
         expected.run = LIMITS_RUN_ID;
         assert_eq!(slot.lease(), expected);
+    }
+
+    #[test]
+    fn dispatch_brief_keeps_its_claim_when_the_accepted_run_cannot_bind() {
+        let mut config: Value =
+            serde_json::from_str(include_str!("../../../fixtures/pass/config.json")).unwrap();
+        config["leases"] = true.into();
+        let path = std::env::temp_dir().join(format!("dispatch-bind-{}.json", std::process::id()));
+        let brief = path.with_extension("md");
+        std::fs::write(&path, config.to_string()).unwrap();
+        std::fs::write(&brief, "Fix the test.").unwrap();
+        let args = Limits::args(
+            path.to_str().unwrap(),
+            [
+                "--apply",
+                "--kind",
+                "implement",
+                "--pool",
+                "claude",
+                "--brief",
+                brief.to_str().unwrap(),
+            ],
+        );
+        let board = Limits {
+            comment: Limits::comment("cgwalters", "implement", 540, None),
+            runs: Vec::new(),
+            pulls: Vec::new(),
+            pulls_on: 540,
+            usage: Some(Limits::usage(time::OffsetDateTime::now_utc(), false)),
+            slot: Some(LeaseSlot {
+                refuse_binding: true,
+                ..Default::default()
+            }),
+        };
+        let mut out = Vec::new();
+        let error =
+            from_plan(&args, None, "github.com", || Ok(&board), || None, &mut out).unwrap_err();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(brief).unwrap();
+        assert!(
+            error.is::<board_forge::github::AuthenticationRequired>(),
+            "{error:#}"
+        );
+        assert!(out.is_empty());
+        let slot = board.slot.unwrap();
+        assert!(slot.accepted.get());
+        let comments = slot.comments.borrow();
+        assert_eq!(comments.len(), 2);
+        let claim = comments[1]["body"].as_str().unwrap();
+        assert!(claim.starts_with(&format!("<!-- {}: 8@", plan::DISPATCH_MARKER)));
     }
 
     #[test]

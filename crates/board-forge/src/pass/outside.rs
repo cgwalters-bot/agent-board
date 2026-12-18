@@ -29,15 +29,15 @@ fn titled(title: &str) -> Option<(&str, &str, u64)> {
     })
 }
 
-/// Why `config`'s board has no room for `start` on `target` at `now`, or
-/// `None` where the pass would admit it.
-pub fn refusal<C: Rest + Transport>(
+/// Why the board has no room, or whether the admitted start fixes the
+/// source issue's only open closing pull request.
+pub fn admit<C: Rest + Transport>(
     client: &C,
     config: &Config,
     target: &Target,
     start: &Start,
     now: OffsetDateTime,
-) -> Result<Option<String>> {
+) -> Result<Result<bool, String>> {
     lease::check_target(config, target, start.pool)?;
     let found = match config.leases {
         true => lease::read(client, &config.dispatch_repo, now).context("reading the leases")?,
@@ -53,10 +53,10 @@ pub fn refusal<C: Rest + Transport>(
         .context("reading the room under wip and pacing")?
     {
         Ok(room) => room,
-        Err(why) => return Ok(Some(why)),
+        Err(why) => return Ok(Err(why)),
     };
     if let Some(why) = room.full(config, start.pool) {
-        return Ok(Some(why));
+        return Ok(Err(why));
     }
     let mut busy = BTreeMap::new();
     for run in &room.listed {
@@ -70,7 +70,7 @@ pub fn refusal<C: Rest + Transport>(
             && repo.eq_ignore_ascii_case(&start.item.repository)
             && number == start.item.number
         {
-            return Ok(Some(format!(
+            return Ok(Err(format!(
                 "a {kind} run of {} is {status}, {url}; GitHub would replace it, and its brief with it",
                 start.item.display()
             )));
@@ -90,39 +90,58 @@ pub fn refusal<C: Rest + Transport>(
     lease::busy(&leased, &mut busy)?;
     let fix = start.kind == "fix";
     if fix && let Some(held) = fix_in_flight(start.item, &busy) {
-        return Ok(Some(held.reason));
+        return Ok(Err(held.reason));
     }
     let people = [config.operator.as_str(), config.bot.as_str()];
-    for issue in std::iter::once(start.issue).chain(start.linked_issue) {
-        if let Some(why) = issue_refusal(client, issue, fix.then_some(start.item), &busy, &people)?
-        {
-            return Ok(Some(why));
-        }
+    let sole_closer = match issue_admission(
+        client,
+        start.issue,
+        fix.then_some(start.item),
+        &busy,
+        &people,
+    )? {
+        Ok(sole_closer) => sole_closer,
+        Err(why) => return Ok(Err(why)),
+    };
+    if let Some(linked) = start.linked_issue
+        && let Err(why) =
+            issue_admission(client, linked, fix.then_some(start.item), &busy, &people)?
+    {
+        return Ok(Err(why));
     }
     // A staged plan may use the source issue's number in an issues-off fork.
     // That identity can match a run or lease, but has no issue facts to read.
-    if !fix && start.item != start.issue {
-        return Ok(fix_in_flight(start.item, &busy).map(|held| held.reason));
+    if !fix
+        && start.item != start.issue
+        && let Some(held) = fix_in_flight(start.item, &busy)
+    {
+        return Ok(Err(held.reason));
     }
-    Ok(None)
+    Ok(Ok(sole_closer))
 }
 
-fn issue_refusal(
+fn issue_admission(
     client: &impl Transport,
     issue: &ItemRef,
     fixing: Option<&ItemRef>,
     busy: &BTreeMap<String, String>,
     people: &[&str],
-) -> Result<Option<String>> {
+) -> Result<Result<bool, String>> {
     let (mut facts, hit_page_limit) = facts(client, issue)?;
     // A fix plan's own pull request is the work it continues.
     if let Some(pull) = fixing {
+        let before = facts.pulls.len();
         facts.pulls.retain(|p| {
             !(p.number == pull.number && p.repository.eq_ignore_ascii_case(&pull.repository))
         });
+        // A complete closing set containing only that PR leaves just the
+        // fix target's own in-flight check, already done by the caller.
+        if !hit_page_limit && facts.pulls_complete && before == 1 && facts.pulls.is_empty() {
+            return Ok(Ok(true));
+        }
     }
     if let Some(pull) = active::trusted_pull(&facts, people) {
-        return Ok(Some(format!(
+        return Ok(Err(format!(
             "pull request https://{DEFAULT_HOST}/{}/pull/{} is open for {}",
             pull.repository,
             pull.number,
@@ -130,15 +149,15 @@ fn issue_refusal(
         )));
     }
     if hit_page_limit {
-        return Ok(Some(format!(
+        return Ok(Err(format!(
             "{}: its pull requests could not all be read within the {PULL_PAGES}-page limit",
             issue.display()
         )));
     }
     if let Some(held) = under_way(&facts, busy, people) {
-        return Ok(Some(format!("{}: {}", issue.display(), held.reason)));
+        return Ok(Err(format!("{}: {}", issue.display(), held.reason)));
     }
-    Ok(None)
+    Ok(Ok(false))
 }
 
 /// `issue` as the pass reads a candidate ([`ISSUE_QUERY`]).

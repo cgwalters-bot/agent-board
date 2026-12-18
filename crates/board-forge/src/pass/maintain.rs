@@ -1362,6 +1362,7 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
                      output is one comment on this issue.";
         let id = self.post_plan(issue, intro, plan)?;
         let scheduled = Scheduled {
+            sole_closer: false,
             plan: Some(&id),
             posted: None,
             pool: Some(pool),
