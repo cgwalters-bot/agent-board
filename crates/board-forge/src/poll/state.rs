@@ -87,6 +87,19 @@ pub trait Rest {
         Ok(())
     }
 
+    /// Before a write sent other than through this transport, such as a git
+    /// push: whether it may be sent. Only a transport that fences writes,
+    /// as the controller lease's does, refuses one.
+    fn check_write_admission(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Requests this transport keeps of a budget for its own use, such as
+    /// the controller lease's where it holds one.
+    fn reserved_requests(&self) -> usize {
+        0
+    }
+
     /// Parsed expiry from this credential's first API response, never a token.
     fn token_expiration(&self) -> Option<OffsetDateTime> {
         None

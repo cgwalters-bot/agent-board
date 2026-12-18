@@ -1,6 +1,9 @@
 use crate::credentials::Fallback;
 use anyhow::{Context, Result, ensure};
-use board_forge::supervise::{self, Api, Bounded, Settings, agent, health, pace, profile, restart};
+use board_forge::pass::controller;
+use board_forge::supervise::{
+    self, Api, Bounded, Settings, Through, agent, health, pace, profile, restart,
+};
 use serde_json::Value;
 use std::{
     io::Write,
@@ -66,6 +69,33 @@ struct Previous {
 struct Restart {
     #[command(flatten)]
     files: Files,
+    #[command(flatten)]
+    lease: Lease,
+}
+
+/// The controller lease a command that writes holds, as `pass --apply` does.
+#[derive(clap::Args)]
+struct Lease {
+    /// The pass's configuration, a trusted default-branch file: where it sets controllerLease, this holds that lease while it writes, and writes nothing where another holder has it. Without it, no lease is taken.
+    #[arg(long, value_name = "FILE")]
+    pass_config: Option<PathBuf>,
+    /// The global --json, which clap fills here too, hidden so that help
+    /// does not offer it: supervise refuses it.
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "*")]
+    json: Option<String>,
+}
+
+impl Lease {
+    fn setting(&self) -> Result<Option<controller::Setting>> {
+        let Some(path) = &self.pass_config else {
+            return Ok(None);
+        };
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        let config = board_forge::pass::Config::parse_sources(&text)
+            .with_context(|| format!("{}", path.display()))?;
+        Ok(config.controller_lease)
+    }
 }
 
 /// Repository-owned settings from a trusted default-branch checkout, never a
@@ -144,6 +174,8 @@ struct Execute {
         required_unless_present = "result_url"
     )]
     ledger_out: Option<PathBuf>,
+    #[command(flatten)]
+    lease: Lease,
 }
 
 /// Where the agent's requests are: one of the two.
@@ -437,61 +469,12 @@ pub fn run(args: &Supervise) -> Result<()> {
             );
             Ok(())
         }
-        Command::Execute(args) => {
-            let s = settings(&args.files, Fallback::EnvOnly)?;
-            let pools = read(&args.pools)?;
-            let policy = agent::Policy::new(&s, &pools)?
-                .context("supervisor: the requests and log issues are not configured")?;
-            let client = crate::credentials::github(Fallback::EnvOnly)?;
-            let repository = env("GITHUB_REPOSITORY")?;
-            let run_id = env("GITHUB_RUN_ID")?;
-            let source = match (&args.source.result_url, &args.source.requests) {
-                (Some(url), _) => agent::Source::Comment(url.clone()),
-                (None, Some(path)) => agent::Source::HandBack(agent::handback::HandBack {
-                    outputs: outputs(path)?,
-                    previous: match (&args.ledger, args.ledger_run) {
-                        (Some(path), Some(run)) => Some((run, ledger(path)?)),
-                        _ => None,
-                    },
-                    repository: repository.clone(),
-                    run_id: run_id.parse().context("GITHUB_RUN_ID")?,
-                    run_number: env("GITHUB_RUN_NUMBER")?
-                        .parse()
-                        .context("GITHUB_RUN_NUMBER")?,
-                }),
-                (None, None) => anyhow::bail!("--result-url or --requests is required"),
-            };
-            let run = agent::Run {
-                profile_commit: policy
-                    .agent
-                    .profile
-                    .as_ref()
-                    .map(|p| p.execution_commit(args.profile_commit.as_deref()))
-                    .transpose()?,
-                source,
-                run_url: format!(
-                    "{}/{repository}/actions/runs/{run_id}",
-                    env("GITHUB_SERVER_URL")?
-                ),
-                default_branch: env("DEFAULT_BRANCH")?,
-                attempt: env("GITHUB_RUN_ATTEMPT")?
-                    .parse()
-                    .context("GITHUB_RUN_ATTEMPT")?,
-                now: now(),
-            };
-            let outcome = agent::execute(&client, &policy, &run);
-            // Written before the log, which may fail: without it the next
-            // run blocks writes for a day.
-            if let (Some(ledger), Some(out)) = (&outcome.ledger, &args.ledger_out) {
-                let mut text = serde_json::to_string_pretty(&ledger.to_json())?;
-                text.push('\n');
-                std::fs::write(out, text).with_context(|| format!("write {}", out.display()))?;
-            }
-            let body = agent::record(&client, &policy, &run, &outcome)?;
-            writeln!(std::io::stdout().lock(), "{body}")?;
-            ensure!(outcome.ok, "supervisor: not every request was performed");
-            Ok(())
-        }
+        Command::Execute(args) => execute(
+            args,
+            &env,
+            || crate::credentials::github(Fallback::EnvOnly),
+            &mut std::io::stdout().lock(),
+        ),
         Command::Due(args) => {
             // A previous run without a times file, or with one this cannot
             // read, is no previous sweep: Null.
@@ -624,25 +607,150 @@ pub fn run(args: &Supervise) -> Result<()> {
             out.write_all(session_output(&outputs, &delimiter("session")?)?.as_bytes())?;
             Ok(())
         }
-        Command::Restart(args) => {
-            let s = settings(&args.files, Fallback::EnvOnly)?;
-            // Off, it needs neither a token nor a run.
-            let line = if s.restart_pass.is_none() {
-                format!("{} is not configured; nothing to do", restart::OPTION)
-            } else {
-                let client = crate::credentials::github(Fallback::EnvOnly)?;
-                let run_url = format!(
-                    "{}/{}/actions/runs/{}",
-                    env("GITHUB_SERVER_URL")?,
-                    env("GITHUB_REPOSITORY")?,
-                    env("GITHUB_RUN_ID")?
-                );
-                restart::run(&client, &s, &env("DEFAULT_BRANCH")?, &run_url, now())?
-            };
-            writeln!(std::io::stdout().lock(), "{line}")?;
-            Ok(())
+        Command::Restart(args) => restart(
+            args,
+            &env,
+            || crate::credentials::github(Fallback::EnvOnly),
+            &mut std::io::stdout().lock(),
+        ),
+    }
+}
+
+/// The work's result and the failure to report after it, with the lease's
+/// own lines, which say what it did, on stderr; where another holder had
+/// it, instead the line saying so, the command's only one.
+fn held<T>(leased: controller::Leased<T>) -> Result<(T, Result<()>), String> {
+    let Some(ran) = leased.ran else {
+        return Err(leased.before.join("\n"));
+    };
+    for line in leased.before.iter().chain(&leased.after) {
+        eprintln!("{line}");
+    }
+    Ok((ran, leased.failure.map_or(Ok(()), Err)))
+}
+
+/// `supervise execute`, reading the run's environment through `env`.
+fn execute<C: board_forge::poll::Rest + board_forge::github::Transport>(
+    args: &Execute,
+    env: &dyn Fn(&str) -> Result<String>,
+    client: impl FnOnce() -> Result<C>,
+    out: &mut impl Write,
+) -> Result<()> {
+    let s = settings(&args.files, Fallback::EnvOnly)?;
+    let lease = args.lease.setting()?;
+    let pools = read(&args.pools)?;
+    let policy = agent::Policy::new(&s, &pools)?
+        .context("supervisor: the requests and log issues are not configured")?;
+    let client = client()?;
+    let repository = env("GITHUB_REPOSITORY")?;
+    let run_id = env("GITHUB_RUN_ID")?;
+    let source = match (&args.source.result_url, &args.source.requests) {
+        (Some(url), _) => agent::Source::Comment(url.clone()),
+        (None, Some(path)) => agent::Source::HandBack(agent::handback::HandBack {
+            outputs: outputs(path)?,
+            previous: match (&args.ledger, args.ledger_run) {
+                (Some(path), Some(run)) => Some((run, ledger(path)?)),
+                _ => None,
+            },
+            repository: repository.clone(),
+            run_id: run_id.parse().context("GITHUB_RUN_ID")?,
+            run_number: env("GITHUB_RUN_NUMBER")?
+                .parse()
+                .context("GITHUB_RUN_NUMBER")?,
+        }),
+        (None, None) => anyhow::bail!("--result-url or --requests is required"),
+    };
+    let run = agent::Run {
+        profile_commit: policy
+            .agent
+            .profile
+            .as_ref()
+            .map(|p| p.execution_commit(args.profile_commit.as_deref()))
+            .transpose()?,
+        source,
+        run_url: format!(
+            "{}/{repository}/actions/runs/{run_id}",
+            env("GITHUB_SERVER_URL")?
+        ),
+        default_branch: env("DEFAULT_BRANCH")?,
+        attempt: env("GITHUB_RUN_ATTEMPT")?
+            .parse()
+            .context("GITHUB_RUN_ATTEMPT")?,
+        now: now(),
+    };
+    let write_ledger = |ledger: &agent::handback::Ledger| -> Result<()> {
+        let Some(path) = &args.ledger_out else {
+            return Ok(());
+        };
+        let mut text = serde_json::to_string_pretty(&ledger.to_json())?;
+        text.push('\n');
+        std::fs::write(path, text).with_context(|| format!("write {}", path.display()))
+    };
+    let leased = controller::hold(&client, lease.as_ref(), |client| {
+        let api = Through(client);
+        let outcome = agent::execute(&api, &policy, &run);
+        // Written before the log, which may fail: without it the next
+        // run blocks writes for a day.
+        if let Some(ledger) = &outcome.ledger {
+            write_ledger(ledger)?;
+        }
+        Ok((agent::record(&api, &policy, &run, &outcome)?, outcome.ok))
+    })?;
+    match held(leased) {
+        Ok(((body, ok), failed)) => {
+            writeln!(out, "{body}")?;
+            failed?;
+            ensure!(ok, "supervisor: not every request was performed");
+        }
+        Err(line) => {
+            // Its requests are dropped. Its ledger, which counts nothing,
+            // still goes to the next run, which would otherwise take this
+            // run's execute job for one whose ledger was lost and write
+            // nothing for a day and a half.
+            if let agent::Source::HandBack(hand_back) = &run.source {
+                let api = Through(&client);
+                write_ledger(&agent::handback::books(&api, &policy, hand_back, &run)?.0)?;
+            }
+            writeln!(out, "{line}")?;
         }
     }
+    Ok(())
+}
+
+/// `supervise restart`, reading the run's environment through `env`.
+fn restart<C: board_forge::poll::Rest + board_forge::github::Transport>(
+    args: &Restart,
+    env: &dyn Fn(&str) -> Result<String>,
+    client: impl FnOnce() -> Result<C>,
+    out: &mut impl Write,
+) -> Result<()> {
+    let s = settings(&args.files, Fallback::EnvOnly)?;
+    // Off, it needs neither a token nor a run.
+    let (line, failed) = if s.restart_pass.is_none() {
+        let line = format!("{} is not configured; nothing to do", restart::OPTION);
+        (line, Ok(()))
+    } else {
+        // Without an applying workflow it writes nothing, so takes no lease.
+        let applying = s
+            .restart_pass
+            .as_ref()
+            .is_some_and(|r| r.applying_workflow.is_some());
+        let lease = args.lease.setting()?.filter(|_| applying);
+        let client = client()?;
+        let run_url = format!(
+            "{}/{}/actions/runs/{}",
+            env("GITHUB_SERVER_URL")?,
+            env("GITHUB_REPOSITORY")?,
+            env("GITHUB_RUN_ID")?
+        );
+        let branch = env("DEFAULT_BRANCH")?;
+        let leased = controller::hold(&client, lease.as_ref(), |client| {
+            restart::run(&Through(client), &s, &branch, &run_url, now())
+        })?;
+        held(leased).unwrap_or_else(|line| (line, Ok(())))
+    };
+    writeln!(out, "{line}")?;
+    failed
 }
 
 /// A session's `$GITHUB_OUTPUT` lines: its task under a delimiter, every
@@ -704,7 +812,187 @@ fn trigger_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lease_ref::Found;
+    use board_forge::github::API_ROOT;
+    use clap::Parser;
     use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        supervise: Supervise,
+    }
+
+    /// The run's environment.
+    fn env(name: &str) -> Result<String> {
+        Ok(match name {
+            "GITHUB_SERVER_URL" => "https://github.com",
+            "GITHUB_REPOSITORY" => "example/control",
+            "GITHUB_RUN_ID" => "1",
+            "GITHUB_RUN_NUMBER" => "50",
+            "GITHUB_RUN_ATTEMPT" => "1",
+            "DEFAULT_BRANCH" => "main",
+            _ => anyhow::bail!("{name} is not set"),
+        }
+        .into())
+    }
+
+    fn ago(minutes: i64) -> String {
+        let at = time::OffsetDateTime::now_utc() - time::Duration::minutes(minutes);
+        at.format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    }
+
+    /// `restartPass` restarting poll.yml.
+    fn restart_pass() -> Value {
+        json!({"staleMinutes": 20, "applyingWorkflow": "poll.yml"})
+    }
+
+    /// Runs `supervise COMMAND` with the fixture's files and `restart_pass`,
+    /// where `found` is not off with a pass config that sets
+    /// `controllerLease`, against a forge of `reads`. Returns the forge, what
+    /// it printed and how it ended.
+    fn supervise(
+        command: &[&str],
+        found: Found,
+        restart_pass: Value,
+        reads: BTreeMap<String, Value>,
+        dir: &Path,
+    ) -> (crate::lease_ref::Forge, String, Result<()>) {
+        let fixture = |name: &str| -> Value {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+            read(&path.join(name)).unwrap()
+        };
+        let mut supervisor = fixture("supervise/config-v1.json");
+        supervisor[restart::OPTION] = restart_pass;
+        let mut pass = fixture("pass/config.json");
+        pass["controllerLease"] = crate::lease_ref::setting();
+        let files = [
+            ("board.json", fixture("supervise/board-v1.json")),
+            ("supervisor.json", supervisor),
+            ("pass.json", pass),
+            (
+                "pools.json",
+                json!({"large": {"agent": "a", "model": "m", "budget": "1"}}),
+            ),
+        ];
+        for (name, value) in files {
+            std::fs::write(dir.join(name), value.to_string()).unwrap();
+        }
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        let mut args: Vec<String> = [&["supervise"], command]
+            .concat()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        args.extend([
+            "--config".into(),
+            path("board.json"),
+            "--supervisor-config".into(),
+            path("supervisor.json"),
+        ]);
+        if !matches!(found, Found::Off) {
+            args.extend(["--pass-config".into(), path("pass.json")]);
+        }
+        let cli = Cli::try_parse_from(args).unwrap();
+        let forge = found.forge(reads);
+        let mut out = Vec::new();
+        let done = match &cli.supervise.command {
+            Command::Execute(args) => execute(args, &env, || Ok(&forge), &mut out),
+            Command::Restart(args) => restart(args, &env, || Ok(&forge), &mut out),
+            _ => unreachable!(),
+        };
+        (forge, String::from_utf8(out).unwrap(), done)
+    }
+
+    /// `supervise restart` restarts a stalled pass with the controller lease
+    /// off or free, and leaves it to the holder where another has it. Losing
+    /// the lease after its record, it starts nothing; after its start, it
+    /// still says what it started. Without an applying workflow it writes
+    /// nothing and takes no lease.
+    #[test]
+    fn restart_holds_the_controller_lease() {
+        let dir = std::env::temp_dir().join(format!("agent-board-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let reads = BTreeMap::from([
+            (
+                format!("{API_ROOT}repos/example/control/actions/workflows/poll.yml/runs?"),
+                json!({"workflow_runs": [{"id": 5, "created_at": ago(93), "status": "completed",
+                    "conclusion": "failure", "path": ".github/workflows/poll.yml", "head_branch": "main"}]}),
+            ),
+            (
+                format!("{API_ROOT}repos/example/operator/issues/7/comments?"),
+                json!([]),
+            ),
+        ]);
+        for found in Found::ALL
+            .into_iter()
+            .chain([Found::Lost(1), Found::Lost(2)])
+        {
+            let (forge, out, done) =
+                supervise(&["restart"], found, restart_pass(), reads.clone(), &dir);
+            let started = "started poll.yml after poll run 5\n";
+            match found {
+                Found::Held => {}
+                Found::Lost(1) => assert_eq!(out, "", "{found:?}"),
+                _ => assert_eq!(out, started, "{found:?}"),
+            }
+            found.assert_done(&forge, &out, done, 2);
+        }
+        let mut idle = restart_pass();
+        idle.as_object_mut().unwrap().remove("applyingWorkflow");
+        let (forge, out, done) = supervise(&["restart"], Found::Free, idle, reads, &dir);
+        done.unwrap();
+        assert!(out.starts_with("restartPass.applyingWorkflow is not configured"));
+        assert!(forge.writes.borrow().is_empty());
+        assert!(forge.lease.head.borrow().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `supervise execute` performs the agent's requests and writes its
+    /// status and ledger with the controller lease off or free; where another
+    /// holder has it, it writes nothing to the forge but still hands its
+    /// ledger to the next run.
+    #[test]
+    fn execute_holds_the_controller_lease() {
+        let dir = std::env::temp_dir().join(format!("agent-board-execute-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let outputs = dir.join("outputs.jsonl");
+        std::fs::write(&outputs, "").unwrap();
+        let ledger_out = dir.join("ledger.json");
+        let pools = dir.join("pools.json");
+        let reads = BTreeMap::from([
+            (
+                format!("{API_ROOT}repos/example/control/actions/workflows/supervisor.yml/runs?"),
+                json!({"workflow_runs": [{"id": 1, "run_number": 50, "created_at": ago(1)}]}),
+            ),
+            (
+                format!("{API_ROOT}repos/example/operator/issues/7/comments?"),
+                json!([]),
+            ),
+        ]);
+        let command = [
+            "execute",
+            "--pools",
+            pools.to_str().unwrap(),
+            "--requests",
+            outputs.to_str().unwrap(),
+            "--ledger-out",
+            ledger_out.to_str().unwrap(),
+        ];
+        for found in Found::ALL.into_iter().chain([Found::Lost(1)]) {
+            let _ = std::fs::remove_file(&ledger_out);
+            let (forge, out, done) =
+                supervise(&command, found, restart_pass(), reads.clone(), &dir);
+            found.assert_done(&forge, &out, done, 1);
+            let ledger = read(&ledger_out).unwrap();
+            assert_eq!(ledger["runNumber"], 50, "{found:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn trigger_output_is_line_safe() {

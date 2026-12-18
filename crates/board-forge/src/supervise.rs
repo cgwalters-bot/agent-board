@@ -38,19 +38,41 @@ fn api_url(path: &str) -> String {
 
 impl Api for Client {
     fn get(&self, path: &str) -> Result<Value> {
-        Ok(Rest::get(self, &api_url(path), None)?.body)
+        Through(self).get(path)
     }
 
     fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
-        Transport::graphql(self, query, variables)
+        Through(self).graphql(query, variables)
     }
 
     fn download(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
-        Client::download(self, &api_url(path), limit)
+        Through(self).download(path, limit)
     }
 
     fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
-        let (status, body) = Rest::send(self, method, &api_url(path), body)?;
+        Through(self).send(method, path, body)
+    }
+}
+
+/// The supervisor's requests through a REST and GraphQL transport, such as
+/// a client fenced by the controller lease.
+pub struct Through<'a, T>(pub &'a T);
+
+impl<T: Rest + Transport> Api for Through<'_, T> {
+    fn get(&self, path: &str) -> Result<Value> {
+        Ok(Rest::get(self.0, &api_url(path), None)?.body)
+    }
+
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        Transport::graphql(self.0, query, variables)
+    }
+
+    fn download(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
+        Rest::download(self.0, &api_url(path), limit)
+    }
+
+    fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
+        let (status, body) = Rest::send(self.0, method, &api_url(path), body)?;
         let path = path.split('?').next().unwrap_or_default();
         ensure!(
             (200..300).contains(&status),

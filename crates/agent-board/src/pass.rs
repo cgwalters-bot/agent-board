@@ -1428,9 +1428,9 @@ mod next_tests {
         }
     }
 
+    use crate::lease_ref::{LEASE_REF, LEASE_REPO, LeaseRef};
     use board_forge::poll::RestResponse;
     use serde_json::Value;
-    use std::collections::BTreeMap;
 
     /// What happens to the controller lease ref while [`Leased`] runs a pass.
     #[derive(Clone, Copy, Debug)]
@@ -1443,34 +1443,12 @@ mod next_tests {
         Unreadable,
     }
 
-    /// The pass recording, and a controller lease ref in a private
-    /// repository that moves only by GitHub's fast forward.
+    /// The pass recording, and the controller lease ref.
     struct Leased<'a> {
         replay: Replay,
         case: Lease,
         state: &'a Path,
-        /// The ref's commit, and each commit's message and parent.
-        head: std::cell::RefCell<Option<String>>,
-        commits: std::cell::RefCell<BTreeMap<String, (String, Option<String>)>>,
-        taken: std::cell::Cell<bool>,
-    }
-
-    const LEASE_REPO: &str = "cgwalters-forge/tracker";
-
-    const LEASE_REF: &str = "agent-board/controller";
-
-    impl Leased<'_> {
-        fn commit(&self, message: String, parent: Option<String>) -> String {
-            let mut commits = self.commits.borrow_mut();
-            let sha = format!("c{}", commits.len());
-            commits.insert(sha.clone(), (message, parent));
-            sha
-        }
-
-        fn message(&self) -> String {
-            let head = self.head.borrow().clone().unwrap();
-            self.commits.borrow()[&head].0.clone()
-        }
+        lease: LeaseRef,
     }
 
     impl Rest for Leased<'_> {
@@ -1481,77 +1459,31 @@ mod next_tests {
         fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
             use board_forge::github::API_ROOT;
             use serde_json::json;
-            let Some(path) = url.strip_prefix(&format!("{API_ROOT}repos/{LEASE_REPO}")) else {
+            if !LeaseRef::owns(url) {
                 return self.replay.get(url, validator);
-            };
-            let body = match path {
-                "" => json!({"private": true}),
-                _ if path == format!("/git/ref/{LEASE_REF}") => {
-                    match self.case {
-                        Lease::Unreadable if self.taken.get() => bail!("connection reset"),
-                        Lease::TakenAfterState if self.state.exists() => {
-                            let at = time::OffsetDateTime::now_utc() + time::Duration::minutes(10);
-                            let at = at.format(&time::format_description::well_known::Rfc3339)?;
-                            let rival =
-                                json!({"holder": "rival1", "taken_at": at, "expires_at": at});
-                            let sha = self.commit(rival.to_string(), self.head.borrow().clone());
-                            *self.head.borrow_mut() = Some(sha);
-                        }
-                        _ => {}
+            }
+            let lease = &self.lease;
+            if url == format!("{API_ROOT}repos/{LEASE_REPO}/git/ref/{LEASE_REF}") {
+                match self.case {
+                    Lease::Unreadable if lease.taken.get() => bail!("connection reset"),
+                    Lease::TakenAfterState if self.state.exists() => {
+                        let at = time::OffsetDateTime::now_utc() + time::Duration::minutes(10);
+                        let at = at.format(&time::format_description::well_known::Rfc3339)?;
+                        let rival = json!({"holder": "rival1", "taken_at": at, "expires_at": at});
+                        let sha = lease.commit(rival.to_string(), lease.head.borrow().clone());
+                        *lease.head.borrow_mut() = Some(sha);
                     }
-                    match self.head.borrow().as_ref() {
-                        Some(sha) => json!({"object": {"sha": sha}}),
-                        None => bail!(board_forge::github::NotFound),
-                    }
+                    _ => {}
                 }
-                _ => {
-                    let sha = path
-                        .strip_prefix("/git/commits/")
-                        .context(path.to_owned())?;
-                    json!({"message": self.commits.borrow()[sha].0})
-                }
-            };
-            Ok(RestResponse {
-                status: 200,
-                etag: None,
-                last_modified: None,
-                link: None,
-                body,
-            })
+            }
+            lease.get(url)
         }
 
         fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
-            use board_forge::github::API_ROOT;
-            use serde_json::json;
-            let git = format!("{API_ROOT}repos/{LEASE_REPO}/git");
-            let Some(path) = url.strip_prefix(&git) else {
+            if !LeaseRef::owns(url) {
                 return self.replay.send(method, url, body);
-            };
-            let parent = |sha: &str| self.commits.borrow()[sha].1.clone();
-            let moved = (422, json!({"message": "Update is not a fast forward"}));
-            Ok(match (method, path) {
-                ("POST", "/trees") => (201, json!({"sha": "tree"})),
-                ("POST", "/commits") => {
-                    let parent = body["parents"][0].as_str().map(str::to_owned);
-                    let message = body["message"].as_str().unwrap().to_owned();
-                    (201, json!({"sha": self.commit(message, parent)}))
-                }
-                ("POST", "/refs") if self.head.borrow().is_none() => {
-                    *self.head.borrow_mut() = body["sha"].as_str().map(str::to_owned);
-                    self.taken.set(true);
-                    (201, json!({}))
-                }
-                ("PATCH", _) => {
-                    let sha = body["sha"].as_str().unwrap();
-                    if parent(sha) != *self.head.borrow() {
-                        return Ok(moved);
-                    }
-                    *self.head.borrow_mut() = Some(sha.to_owned());
-                    self.taken.set(true);
-                    (200, json!({}))
-                }
-                _ => bail!("unexpected {method} {url}"),
-            })
+            }
+            self.lease.send(method, url, body)
         }
     }
 
@@ -1624,8 +1556,7 @@ mod next_tests {
             let [state, store, cache] = &files;
             let mut config: Value =
                 serde_json::from_str(include_str!("../../../fixtures/pass/config.json")).unwrap();
-            config["controllerLease"] =
-                serde_json::json!({"repository": LEASE_REPO, "ref": LEASE_REF});
+            config["controllerLease"] = crate::lease_ref::setting();
             let mut config = Config::parse_sources(&config.to_string()).unwrap();
             config.state = Some(state.to_str().unwrap().into());
             config.store = Some(store.to_str().unwrap().into());
@@ -1635,9 +1566,7 @@ mod next_tests {
                 replay: Replay::from_json(&recording).unwrap(),
                 case,
                 state,
-                head: Default::default(),
-                commits: Default::default(),
-                taken: Default::default(),
+                lease: LeaseRef::default(),
             };
             // No board write, so that only the lease moves.
             let limits = Limits {
@@ -1660,7 +1589,7 @@ mod next_tests {
                 written,
                 "{case:?}"
             );
-            let message = leased.message();
+            let message = leased.lease.message();
             assert!(message.starts_with(last), "{case:?}: {message}");
             // The recording lacks some of an applying pass's reads, which
             // fail on their own; only the lease's failures are asserted.

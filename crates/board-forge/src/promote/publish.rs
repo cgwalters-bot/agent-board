@@ -1212,6 +1212,9 @@ fn publish<C: Rest + Transport>(
         if push {
             check_upstream()?;
             check_reviews()?;
+            // The push is not sent through `client`, so the controller
+            // lease, where one is held, is checked for it here.
+            client.check_write_admission()?;
             git.publish(
                 head_repo,
                 &what.branch,

@@ -679,5 +679,15 @@ fn controller_lease_settings_are_validated() {
                 assert!(error.contains(refused), "{value}: {error}");
             }
         }
+        // A writer other than the pass takes the lease with a setting that
+        // no pass configuration checked, as from organization sources:
+        // taking it refuses the same ones before any request.
+        if let (Some(refused), Ok(setting)) = (refused, serde_json::from_value(value.clone())) {
+            let git = live_git();
+            let taken = Controller::take(&git, &setting, HOLDER);
+            let error = format!("{:#}", taken.err().unwrap());
+            assert!(error.contains(refused), "{value}: {error}");
+            assert_eq!(git.ref_reads.get(), 0, "{value}");
+        }
     }
 }

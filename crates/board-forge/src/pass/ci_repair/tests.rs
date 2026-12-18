@@ -36,7 +36,7 @@ pub(in crate::pass) struct Forge {
     /// Whether a missing ref is an error, as the live client answers it.
     pub(in crate::pass) live: Cell<bool>,
     /// The refs read so far, and what to do before answering the Nth.
-    ref_reads: Cell<usize>,
+    pub(in crate::pass) ref_reads: Cell<usize>,
     pub(in crate::pass) before_ref_read: RefCell<Option<(usize, Hook)>>,
 }
 
