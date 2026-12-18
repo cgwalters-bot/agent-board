@@ -800,14 +800,25 @@ fn run_saved<C: Rest + Transport + GraphQl + pass::Broker>(
     if let (true, Some(path)) = (config.change_sweep_hours > 0, &config.store) {
         state.changes = load_changes(path);
     }
-    let ran = runtime.block_on(pass::run_with_response_cache(
-        client,
-        dispatcher,
+    let mut saved = Ok(());
+    let mut save = |report: &mut Report, still_held: &dyn Fn() -> bool| {
+        saved = save_pass(
+            args,
+            config,
+            (path, bounds),
+            public,
+            report,
+            (now, still_held),
+        );
+    };
+    let ran = runtime.block_on(pass::run_with_save(
+        (client, dispatcher),
         config,
         state,
         (mode, limits),
         now,
         args.cache.as_ref().map(|_| cache_bytes),
+        (config.state.is_some() || config.store.is_some()).then_some(&mut save as _),
     ));
     let outcome = args.passes_out.as_ref().and_then(|out| {
         let document = pass::outcome::document(
@@ -818,7 +829,6 @@ fn run_saved<C: Rest + Transport + GraphQl + pass::Broker>(
         )?;
         Some((out, document))
     });
-    let saved = ran.and_then(|report| save_pass(args, config, (path, bounds), public, report, now));
     // Last, once every file the pass writes exists: an alias
     // of one that no path check could see before it existed
     // (e.g. case folding) then makes the new file's creation
@@ -830,7 +840,7 @@ fn run_saved<C: Rest + Transport + GraphQl + pass::Broker>(
     {
         eprintln!("warning: pass outcome not written: {error:#}");
     }
-    saved
+    ran.and_then(|report| saved.map(|()| report))
 }
 
 /// The pass's client, and `changes`'s (docs/pass/credentials.md#local-github-credentials).
@@ -894,24 +904,20 @@ fn load_state(path: &str, public_follow: Option<&[String]>) -> State {
 }
 
 /// Saves what an applying pass leaves for the next: its state or public
-/// state, store, stage 2's steps and response cache. A skipped pass
-/// ([`Report::skipped`]) saves none of them, as the controller that holds
-/// the lease may be writing them, and a `--thread` pass leaves them to the
-/// scheduled pass.
+/// state, store, stage 2's steps and response cache. The pass calls this
+/// while it still holds any configured lease, and never for `--thread`.
 fn save_pass(
     args: &Pass,
     config: &Config,
     (path, bounds): (&Path, &[PathBuf]),
     public: Option<pass::public_state::Position>,
-    mut report: Report,
-    now: time::OffsetDateTime,
-) -> Result<Report> {
-    if report.skipped || args.thread.is_some() {
-        return Ok(report);
-    }
+    report: &mut Report,
+    (now, still_held): (time::OffsetDateTime, &dyn Fn() -> bool),
+) -> Result<()> {
     let mut cache = None;
+    let wrote_state = args.apply && config.state.is_some() && report.state.is_some();
     if let (true, Some(state_path), Some(public)) = (args.apply, &config.state, public) {
-        save_public_state(state_path, public, &report)?;
+        save_public_state(state_path, public, report)?;
     } else if let (true, Some(state_path), Some(state)) =
         (args.apply, &config.state, &mut report.state)
     {
@@ -925,7 +931,12 @@ fn save_pass(
         std::fs::write(state_path, bytes).with_context(|| format!("write {state_path}"))?;
     }
     let stored = match (args.apply, &config.store) {
-        (true, Some(store)) => save_store(store, &report, now),
+        (true, Some(store)) => {
+            if wrote_state && !still_held() {
+                return Ok(());
+            }
+            save_store(store, report, now)
+        }
         _ => true,
     };
     if let (Some(cache_path), Some(cache)) = (&args.cache, cache) {
@@ -933,7 +944,12 @@ fn save_pass(
         // state and store existed (e.g. case-folded aliases),
         // so skip the write if the store was not saved.
         let saved = if stored {
-            check_cache_path(cache_path, path, config, bounds).and_then(|()| cache.save(cache_path))
+            check_cache_path(cache_path, path, config, bounds).and_then(|()| {
+                if still_held() {
+                    cache.save(cache_path)?;
+                }
+                Ok(())
+            })
         } else {
             Err(anyhow::anyhow!("the store was not saved"))
         };
@@ -954,14 +970,15 @@ fn save_pass(
             .flatten()
             .collect();
         match check_steps_path(Path::new(store), path, config, bounds, &others) {
-            Ok(()) => save_steps(store, steps, now),
+            Ok(()) if still_held() => save_steps(store, steps, now),
+            Ok(()) => (),
             Err(error) => eprintln!(
                 "warning: stage 2 steps not recorded: {}",
                 board_forge::why::clean(&format!("{error:#}"))
             ),
         }
     }
-    Ok(report)
+    Ok(())
 }
 
 /// Where a `publicState` pass starts, from the first position where the file
@@ -1409,6 +1426,256 @@ mod next_tests {
             assert_eq!(after, files, "{case}");
             assert!(!board_forge::store::steps_path(&store).exists(), "{case}");
             print_report(&report, &mut Vec::new(), false).unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    use board_forge::poll::RestResponse;
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+
+    /// What happens to the controller lease ref while [`Leased`] runs a pass.
+    #[derive(Clone, Copy, Debug)]
+    enum Lease {
+        /// Nothing: the pass holds it to the end.
+        Kept,
+        /// Another controller takes it over once the state file exists.
+        TakenAfterState,
+        /// Every read of it fails once the pass took it.
+        Unreadable,
+    }
+
+    /// The pass recording, and a controller lease ref in a private
+    /// repository that moves only by GitHub's fast forward.
+    struct Leased<'a> {
+        replay: Replay,
+        case: Lease,
+        state: &'a Path,
+        /// The ref's commit, and each commit's message and parent.
+        head: std::cell::RefCell<Option<String>>,
+        commits: std::cell::RefCell<BTreeMap<String, (String, Option<String>)>>,
+        taken: std::cell::Cell<bool>,
+    }
+
+    const LEASE_REPO: &str = "cgwalters-forge/tracker";
+
+    const LEASE_REF: &str = "agent-board/controller";
+
+    impl Leased<'_> {
+        fn commit(&self, message: String, parent: Option<String>) -> String {
+            let mut commits = self.commits.borrow_mut();
+            let sha = format!("c{}", commits.len());
+            commits.insert(sha.clone(), (message, parent));
+            sha
+        }
+
+        fn message(&self) -> String {
+            let head = self.head.borrow().clone().unwrap();
+            self.commits.borrow()[&head].0.clone()
+        }
+    }
+
+    impl Rest for Leased<'_> {
+        fn cache_context(&self) -> Option<String> {
+            Some("recorded".into())
+        }
+
+        fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<RestResponse> {
+            use board_forge::github::API_ROOT;
+            use serde_json::json;
+            let Some(path) = url.strip_prefix(&format!("{API_ROOT}repos/{LEASE_REPO}")) else {
+                return self.replay.get(url, validator);
+            };
+            let body = match path {
+                "" => json!({"private": true}),
+                _ if path == format!("/git/ref/{LEASE_REF}") => {
+                    match self.case {
+                        Lease::Unreadable if self.taken.get() => bail!("connection reset"),
+                        Lease::TakenAfterState if self.state.exists() => {
+                            let at = time::OffsetDateTime::now_utc() + time::Duration::minutes(10);
+                            let at = at.format(&time::format_description::well_known::Rfc3339)?;
+                            let rival =
+                                json!({"holder": "rival1", "taken_at": at, "expires_at": at});
+                            let sha = self.commit(rival.to_string(), self.head.borrow().clone());
+                            *self.head.borrow_mut() = Some(sha);
+                        }
+                        _ => {}
+                    }
+                    match self.head.borrow().as_ref() {
+                        Some(sha) => json!({"object": {"sha": sha}}),
+                        None => bail!(board_forge::github::NotFound),
+                    }
+                }
+                _ => {
+                    let sha = path
+                        .strip_prefix("/git/commits/")
+                        .context(path.to_owned())?;
+                    json!({"message": self.commits.borrow()[sha].0})
+                }
+            };
+            Ok(RestResponse {
+                status: 200,
+                etag: None,
+                last_modified: None,
+                link: None,
+                body,
+            })
+        }
+
+        fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+            use board_forge::github::API_ROOT;
+            use serde_json::json;
+            let git = format!("{API_ROOT}repos/{LEASE_REPO}/git");
+            let Some(path) = url.strip_prefix(&git) else {
+                return self.replay.send(method, url, body);
+            };
+            let parent = |sha: &str| self.commits.borrow()[sha].1.clone();
+            let moved = (422, json!({"message": "Update is not a fast forward"}));
+            Ok(match (method, path) {
+                ("POST", "/trees") => (201, json!({"sha": "tree"})),
+                ("POST", "/commits") => {
+                    let parent = body["parents"][0].as_str().map(str::to_owned);
+                    let message = body["message"].as_str().unwrap().to_owned();
+                    (201, json!({"sha": self.commit(message, parent)}))
+                }
+                ("POST", "/refs") if self.head.borrow().is_none() => {
+                    *self.head.borrow_mut() = body["sha"].as_str().map(str::to_owned);
+                    self.taken.set(true);
+                    (201, json!({}))
+                }
+                ("PATCH", _) => {
+                    let sha = body["sha"].as_str().unwrap();
+                    if parent(sha) != *self.head.borrow() {
+                        return Ok(moved);
+                    }
+                    *self.head.borrow_mut() = Some(sha.to_owned());
+                    self.taken.set(true);
+                    (200, json!({}))
+                }
+                _ => bail!("unexpected {method} {url}"),
+            })
+        }
+    }
+
+    impl Transport for Leased<'_> {
+        fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+            Transport::graphql(&self.replay, query, variables)
+        }
+    }
+
+    impl GraphQl for Leased<'_> {
+        async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+            Transport::graphql(&self.replay, query, variables)
+        }
+    }
+
+    impl pass::Broker for Leased<'_> {
+        fn usage(&self, url: &str) -> Result<Value> {
+            self.replay.usage(url)
+        }
+
+        fn grant(&self, url: &str) -> Result<Value> {
+            self.replay.grant(url)
+        }
+    }
+
+    /// An applying pass that holds `controllerLease` writes its state, store
+    /// and response cache before it releases the lease. One that finds the
+    /// lease taken over after it wrote its state writes nothing more and
+    /// leaves the lease to its new holder; one that cannot read the lease
+    /// before saving writes nothing, fails saying so, and still releases it.
+    #[test]
+    fn a_pass_saves_its_files_only_while_it_holds_the_lease() {
+        #[derive(Parser)]
+        struct Args {
+            #[command(flatten)]
+            pass: Pass,
+        }
+        let recording: Value =
+            serde_json::from_str(include_str!("../../../fixtures/pass/board-2026-10-23.json"))
+                .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Which of the state, store and cache exist after the pass, what the
+        // lease's last commit starts with, and its failure, if any.
+        let cases = [
+            (Lease::Kept, [true, true, true], "released by ", None),
+            (
+                Lease::TakenAfterState,
+                [true, false, false],
+                "{\"holder\":\"rival1\"",
+                Some("controller lease lost: rival1 holds it"),
+            ),
+            (
+                Lease::Unreadable,
+                [false, false, false],
+                "released by ",
+                Some("controller lease not confirmed before saving: unreadable"),
+            ),
+        ];
+        for (case, written, last, failure) in cases {
+            let dir = std::env::temp_dir().join(format!(
+                "agent-board-leased-pass-{}-{case:?}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let files = ["state.json", "pass.db", "responses.json"].map(|name| dir.join(name));
+            let [state, store, cache] = &files;
+            let mut config: Value =
+                serde_json::from_str(include_str!("../../../fixtures/pass/config.json")).unwrap();
+            config["controllerLease"] =
+                serde_json::json!({"repository": LEASE_REPO, "ref": LEASE_REF});
+            let mut config = Config::parse_sources(&config.to_string()).unwrap();
+            config.state = Some(state.to_str().unwrap().into());
+            config.store = Some(store.to_str().unwrap().into());
+            let args = ["pass", "--apply", "--cache", cache.to_str().unwrap()];
+            let args = Args::try_parse_from(args).unwrap().pass;
+            let leased = Leased {
+                replay: Replay::from_json(&recording).unwrap(),
+                case,
+                state,
+                head: Default::default(),
+                commits: Default::default(),
+                taken: Default::default(),
+            };
+            // No board write, so that only the lease moves.
+            let limits = Limits {
+                dispatch: Some(0),
+                writes: Some(0),
+                status_changes: None,
+            };
+            let report = run_saved(
+                (&args, &runtime),
+                &config,
+                (&dir.join("pass.json"), &[]),
+                (&leased, &leased),
+                (Mode::Local, limits),
+                leased.replay.now,
+            )
+            .unwrap();
+            assert!(!report.skipped, "{case:?}: {:#?}", report.lines);
+            assert_eq!(
+                files.each_ref().map(|file| file.exists()),
+                written,
+                "{case:?}"
+            );
+            let message = leased.message();
+            assert!(message.starts_with(last), "{case:?}: {message}");
+            // The recording lacks some of an applying pass's reads, which
+            // fail on their own; only the lease's failures are asserted.
+            let failed: Vec<_> = (report.failed_operations.iter())
+                .filter(|l| l.starts_with("controller lease"))
+                .collect();
+            match failure {
+                Some(failure) => assert!(
+                    failed.len() == 1 && failed[0].starts_with(failure),
+                    "{case:?}: {failed:#?}"
+                ),
+                None => assert!(failed.is_empty(), "{case:?}: {failed:#?}"),
+            }
             std::fs::remove_dir_all(dir).unwrap();
         }
     }
