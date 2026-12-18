@@ -151,6 +151,14 @@ review job that died without a verdict. Watch treats approvals and requests
 for changes as verdicts; it does not read review bodies. `--once` exits after the first read
 that prints a line, so a session can wait on it.
 
+Repeat `--repo OWNER/REPO` to watch only the selected repositories, for example
+`agent-board watch --config pass.json --repo example/api --repo example/web`.
+Names are matched case-insensitively against the repositories the configuration
+follows; the command refuses any other repository. Finished dispatch runs are
+included only if their run title identifies a target in the selection, even when
+the workflow runs in another repository. Runs without a recognized target are
+omitted only when using `--repo`.
+
 `watch` reports the state at each read, not every step between two reads. A
 head that goes back to an earlier commit, or a pull request closed and
 reopened between two reads, may not be printed, nor may a run that finishes
@@ -158,8 +166,11 @@ behind 100 newer ones. A pull request opened in a followed repository is
 printed with its author; nothing ties it to the run that opened it.
 
 Its state is `watch.json` beside `changes.json` (`--state DIR` names another
-directory), so it never acknowledges what `changes` has not listed; two
-watches sharing one state overwrite each other's. Each repository, and the
+directory), so it never acknowledges what `changes` has not listed. Each
+distinct `--repo` selection has its own state file in that directory, independent
+of `watch.json` and other selections, even when selections overlap. Order and
+case do not change the selection. Do not run two watches using the same state
+file concurrently. Each repository, and the
 runs, are read on their own, as the pass reads them: one that fails is
 reported on stderr and read again next time, and the rest go on. A part's
 watermark moves, after its lines are printed, only when its read listed

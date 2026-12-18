@@ -10,6 +10,14 @@ use board_core::ItemRef;
 
 pub const DISPATCH_RUN_LIMIT: usize = 100;
 
+/// [`run_title`] of `title`, past the `[NAME] ` an experiment's run may start with.
+pub(crate) fn dispatch_run_title(title: &str) -> Option<(&str, &str, u64)> {
+    run_title(title).or_else(|| {
+        let (_, rest) = title.strip_prefix('[')?.split_once("] ")?;
+        run_title(rest)
+    })
+}
+
 pub fn find(transport: &impl Rest, caller: &str, item: &ItemRef, kind: &str) -> Result<String> {
     parse_github_item("1", Some(caller), "github.com").context("invalid caller repository")?;
     let response = transport.get(&format!("{API_ROOT}repos/{caller}/actions/workflows/dispatch.yml/runs?per_page={DISPATCH_RUN_LIMIT}&page=1"), None)?;

@@ -342,7 +342,19 @@ struct Watch {
     /// Instead of notifications, read the changes diff (docs/changes.md) of this pass configuration's repositories and dispatch workflow, with credentials as `changes` takes them, and print one TSV line for each pull request opened, verdict on its current or an earlier head, new head, failed checks without a verdict, merge or close, and finished dispatch run: item, what changed, link; --json prints each as a JSON object.
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
-    /// Where --config's watermarks are kept, in watch.json [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board].
+    /// With --config, watch only this followed repository and dispatch runs targeting it; repeat to select more than one.
+    #[arg(
+        long = "repo",
+        value_name = "OWNER/REPO",
+        requires = "config",
+        conflicts_with = "repo"
+    )]
+    repositories: Vec<String>,
+    // Shadow the global argument by ID so it cannot take over watch's --repo.
+    // Keep -R parseable for the existing unsupported-option diagnostic.
+    #[arg(short = 'R', hide = true)]
+    repo: Option<String>,
+    /// Where --config's watermarks are kept: watch.json, or a separate file per --repo selection [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board].
     #[arg(long, value_name = "DIR", requires = "config")]
     state: Option<PathBuf>,
     /// Exit after the first read that prints a line.
@@ -1544,6 +1556,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             ensure!(
                 cli.policy.is_none()
                     && cli.repo.is_none()
+                    && args.repo.is_none()
                     && cli.snapshot.is_none()
                     && cli.jq.is_none()
                     && cli.owner.is_none()

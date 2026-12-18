@@ -219,7 +219,7 @@ fn each_change_prints_once_and_an_old_head_verdict_is_not_the_current_one() {
         &recorded,
         &scope,
         &mut state,
-        false,
+        Options::default(),
         clock(),
         |delay| {
             waits.push(delay.as_secs());
@@ -310,7 +310,14 @@ fn each_change_prints_once_and_an_old_head_verdict_is_not_the_current_one() {
         ),
     };
     let mut later = saved[3].clone();
-    let (events, _) = step(&restarted, &scope, &mut later, at("2026-12-17T17:00:00Z")).unwrap();
+    let (events, _) = step(
+        &restarted,
+        &scope,
+        &mut later,
+        at("2026-12-17T17:00:00Z"),
+        None,
+    )
+    .unwrap();
     assert_eq!(events, []);
 
     // A line is forgotten once its part's window, less SKEW for the
@@ -340,7 +347,7 @@ fn each_change_prints_once_and_an_old_head_verdict_is_not_the_current_one() {
         ])),
         graphql: RefCell::default(),
     };
-    step(&quiet, &scope, &mut stale, at("2026-12-17T17:00:00Z")).unwrap();
+    step(&quiet, &scope, &mut stale, at("2026-12-17T17:00:00Z"), None).unwrap();
     assert_eq!(
         stale.reported.keys().collect::<Vec<_>>(),
         ["o/kept merged o/kept#1", "runs run 5 1"]
@@ -402,7 +409,7 @@ fn failed_checks_without_a_verdict_print_once() {
     let now = clock();
     let batches: Vec<Vec<String>> = (0..5)
         .map(|_| {
-            let (events, _) = step(&recorded, &scope, &mut state, now()).unwrap();
+            let (events, _) = step(&recorded, &scope, &mut state, now(), None).unwrap();
             events.iter().map(ToString::to_string).collect()
         })
         .collect();
@@ -446,7 +453,14 @@ fn another_dispatch_workflow_starts_afresh() {
         gets: RefCell::new(BTreeMap::from([(runs_url(), [runs("e9", listed)].into())])),
         graphql: RefCell::default(),
     };
-    let (events, _) = step(&recorded, &scope, &mut state, at("2026-12-17T16:00:00Z")).unwrap();
+    let (events, _) = step(
+        &recorded,
+        &scope,
+        &mut state,
+        at("2026-12-17T16:00:00Z"),
+        None,
+    )
+    .unwrap();
     assert_eq!(
         events.iter().map(ToString::to_string).collect::<Vec<_>>(),
         [format!(
@@ -468,7 +482,10 @@ fn json_lines_carry_the_facts_of_the_text() {
         &recorded,
         &scope,
         &mut state,
-        true,
+        Options {
+            once: true,
+            ..Options::default()
+        },
         clock(),
         |_| true,
         |events, _| {
@@ -500,7 +517,10 @@ fn once_exits_after_the_first_batch_of_lines() {
         &recorded,
         &scope,
         &mut state,
-        true,
+        Options {
+            once: true,
+            ..Options::default()
+        },
         clock(),
         |_| {
             waits += 1;
@@ -531,7 +551,7 @@ fn a_closed_output_or_a_rejected_token_ends_the_watch_and_writes_are_refused() {
         &recorded,
         &scope,
         &mut state,
-        false,
+        Options::default(),
         clock(),
         |_| true,
         |_, _| bail!("write a line"),
@@ -558,7 +578,7 @@ fn a_closed_output_or_a_rejected_token_ends_the_watch_and_writes_are_refused() {
         &Rejected,
         &scope,
         &mut state,
-        false,
+        Options::default(),
         clock(),
         |_| unreachable!(),
         |_, _| Ok(()),
@@ -589,7 +609,7 @@ fn a_closed_output_or_a_rejected_token_ends_the_watch_and_writes_are_refused() {
         &limited,
         &scope,
         &mut state,
-        false,
+        Options::default(),
         clock(),
         |delay| {
             waits.push(delay);

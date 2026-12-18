@@ -33,7 +33,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -205,7 +205,7 @@ impl State {
 
 /// The lines of `diff`, in its order: each repository's items by number,
 /// then the runs.
-pub fn events(diff: &Diff) -> Vec<Event> {
+fn events(diff: &Diff, run_targets: Option<&BTreeSet<String>>) -> Vec<Event> {
     let mut events = vec![];
     for repository in &diff.repositories {
         let part = repository.repository.to_ascii_lowercase();
@@ -295,6 +295,12 @@ pub fn events(diff: &Diff) -> Vec<Event> {
     }
     if let Some(runs) = &diff.runs {
         for run in &runs.runs {
+            if let Some(targets) = run_targets
+                && !crate::runs::dispatch_run_title(&run.title)
+                    .is_some_and(|(_, repo, _)| targets.contains(&repo.to_ascii_lowercase()))
+            {
+                continue;
+            }
             events.push(Event {
                 item: format!("{} run {}", runs.repository, run.id),
                 change: What::RunEnded,
@@ -319,6 +325,7 @@ pub fn step<C: Rest + Transport>(
     scope: &Scope,
     state: &mut State,
     now: OffsetDateTime,
+    run_targets: Option<&BTreeSet<String>>,
 ) -> Result<(Vec<Event>, Duration)> {
     let one = |repositories, runs| Scope {
         repositories,
@@ -382,7 +389,7 @@ pub fn step<C: Rest + Transport>(
             diff.commit(&mut changes);
         }
         state.changes = changes;
-        for event in events(&diff) {
+        for event in events(&diff, run_targets) {
             if !state.reported.contains_key(&event.key) {
                 state.reported.insert(event.key.clone(), diff.now.clone());
                 fresh.push(event);
@@ -433,6 +440,14 @@ fn pace(sent: usize) -> Duration {
     Duration::from_secs(seconds).max(MIN_INTERVAL)
 }
 
+#[derive(Default)]
+pub struct Options<'a> {
+    pub once: bool,
+    /// Lower-case repositories to match against dispatch run targets, or all
+    /// runs if absent. The repository reads themselves are set by `Scope`.
+    pub run_targets: Option<&'a BTreeSet<String>>,
+}
+
 /// Read until `wait` says to stop, or with `once` until a read has lines.
 /// `publish` prints each read's lines and saves the state they leave; it
 /// failing (a closed pipe) or a rejected token ends the loop with an error,
@@ -442,18 +457,18 @@ pub fn run<C: Rest + Transport>(
     client: &C,
     scope: &Scope,
     state: &mut State,
-    once: bool,
+    options: Options<'_>,
     now: impl Fn() -> OffsetDateTime,
     mut wait: impl FnMut(Duration) -> bool,
     mut publish: impl FnMut(&[Event], &State) -> Result<()>,
 ) -> Result<()> {
     loop {
         let mut next = state.clone();
-        let delay = match step(client, scope, &mut next, now()) {
+        let delay = match step(client, scope, &mut next, now(), options.run_targets) {
             Ok((events, delay)) => {
                 publish(&events, &next)?;
                 *state = next;
-                if once && !events.is_empty() {
+                if options.once && !events.is_empty() {
                     return Ok(());
                 }
                 delay
