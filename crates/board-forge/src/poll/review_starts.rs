@@ -930,6 +930,18 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         Ok(format!("started on {pool}"))
     }
 
+    pub(super) fn rerun_pool(
+        &mut self,
+        pool: Option<String>,
+        fix: &[String],
+    ) -> std::result::Result<Option<String>, String> {
+        let candidates = match &pool {
+            Some(pool) => vec![pool.clone()],
+            None => fix_pools(fix, self.config),
+        };
+        self.paced(pool, &candidates)
+    }
+
     /// Reruns `repo`'s run `id` as `client`, paced
     /// as a round on `pool`, or where it names none, on the fix pools. A
     /// refusal, such as of a run too old to re-run, is said on its line and
@@ -942,11 +954,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         fix: &[String],
         jobs: RerunJobs,
     ) -> Result<String> {
-        let candidates = match &pool {
-            Some(pool) => vec![pool.clone()],
-            None => fix_pools(fix, self.config),
-        };
-        let pool = match self.paced(pool, &candidates) {
+        let pool = match self.rerun_pool(pool, fix) {
             Ok(pool) => pool,
             Err(why) => return Ok(format!("not re-run: {why}")),
         };

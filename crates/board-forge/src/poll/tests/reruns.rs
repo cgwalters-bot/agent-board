@@ -1386,6 +1386,9 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
             "fix",
         ),
         ("first failure", 1, "failure", false, "rerun"),
+        ("paced restart", 1, "failure", false, "rerun"),
+        ("paced recovery", 2, "skipped", true, "rerun"),
+        ("split receipt", 1, "failure", false, "rerun"),
         ("before the agent", 2, "skipped", true, "rerun"),
         ("registration failed", 2, "skipped", true, "rerun"),
         ("agent reports not started", 2, "failure", true, "rerun"),
@@ -1537,6 +1540,10 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
         );
         let mut cfg = config();
         cfg.policy.check_reruns = true;
+        if case.starts_with("paced ") || case == "split receipt" {
+            exercise_restart_pacing(fake, attempt, case == "split receipt");
+            continue;
+        }
         let dispatcher = Fake::default();
         let caps = caps::Caps::new(caps::Limits {
             dispatch: None,
@@ -1638,6 +1645,379 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
                     out.lines
                 );
             }
+        }
+    }
+}
+
+fn exercise_restart_pacing(mut fake: Fake, attempt: u64, split: bool) {
+    let actions = format!("repos/{REPO}/actions");
+    let comments = format!("repos/{REPO}/issues/470/comments?per_page=100");
+    let rollup = "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes";
+    let original = fake.pulls[&470].pointer(rollup).unwrap()[0].clone();
+    let context = |name: &str, run: u64, job: u64| {
+        let mut c = original.clone();
+        c["name"] = name.into();
+        c["detailsUrl"] = format!("https://github.com/{REPO}/actions/runs/{run}/job/{job}").into();
+        c
+    };
+    let review_url = format!("{API_ROOT}{actions}/runs/77");
+    let title = review_title(&fake.pulls[&470]);
+    fake.rest.get_mut(&review_url).unwrap().3["display_title"] = format!("{title} (openai)").into();
+    let pool = |used| {
+        json!({"used_percent": used, "window_minutes": 10080,
+        "resets_at": (now() + time::Duration::hours(84)).format(&Rfc3339).unwrap()})
+    };
+    let pace = |held| {
+        let mut pace =
+            pace::Pace::from_json(Some(&json!({"repository":"o/ops","issue":1,"bot":BOT})))
+                .unwrap()
+                .unwrap();
+        pace.snapshot = Some(
+            json!({"schema":"bot-usage/v1","updated_at":now().format(&Rfc3339).unwrap(),
+            "pools":{"claude":pool(if held {90} else {5}), "openai":pool(if held {5} else {90})}}),
+        );
+        Some(pace)
+    };
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../../../fixtures/pass/config.json")).unwrap();
+    input["pr"] = json!({"fixPools":["claude"],"reviewWorkflow":"review.yml","checkReruns":true});
+    let pass = crate::pass::Config::parse(&input.to_string()).unwrap();
+    let mut cfg = pass.poll(None);
+    cfg.policy.pace = pace(true);
+    let dispatcher = Fake::default();
+    let poll = |fake: &Fake, cfg: &Config, apply: bool, action: &str, posts: &[&str]| {
+        fake.writes.borrow_mut().clear();
+        let out = run(
+            fake,
+            fake,
+            cfg,
+            State::default(),
+            &[],
+            &[REPO.into()],
+            apply.then(|| {
+                let mut apply = applying(&dispatcher).unwrap();
+                apply.pools = pass.pr.fix_pools.clone();
+                apply
+            }),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(out.errors, 0, "{:?}", out.lines);
+        let step = out.steps.iter().find(|s| s.number == 470).unwrap();
+        assert_eq!(step.action, action, "{:?}", out.lines);
+        if posts == ["78/rerun-failed-jobs"]
+            && fake.pulls[&470]
+                .pointer(rollup)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .contains(&original)
+        {
+            assert!(step.reason.contains("claude"), "{}", step.reason);
+        }
+        let writes = fake.writes.borrow();
+        let prefix = format!("POST {API_ROOT}{actions}/runs/");
+        assert_eq!(
+            writes
+                .iter()
+                .filter_map(|(w, _)| w.strip_prefix(&prefix))
+                .collect::<Vec<_>>(),
+            posts
+        );
+        if !apply || action == "wait" {
+            assert!(writes.is_empty());
+        }
+        if action == "wait" {
+            assert_eq!(step.progress(), Progress::Waiting);
+        }
+        writes
+            .iter()
+            .filter(|(w, _)| w.starts_with("PATCH"))
+            .find_map(|(_, v)| parse_marker(MARKER, v["body"].as_str()?))
+    };
+    for apply in [false, true] {
+        poll(&fake, &cfg, apply, "wait", &[]);
+    }
+    cfg.policy.pace = pace(false);
+    if !split {
+        poll(&fake, &cfg, false, CHECK_RERUN, &[]);
+        let receipt = poll(&fake, &cfg, true, CHECK_RERUN, &["77/rerun"]).unwrap();
+        assert_eq!(receipt["checks_runs"], json!([77]));
+        assert_eq!(
+            receipt["checks_recovery"],
+            if attempt == 2 {
+                json!([77])
+            } else {
+                Value::Null
+            }
+        );
+        if attempt == 1 {
+            check_restart_accounting(fake, cfg);
+        }
+        return;
+    }
+    let matrix = context("matrix-a", 78, 89);
+    let matrix_b = context("matrix-b", 78, 90);
+    let fresh = context("fresh", 79, 91);
+    let deleted = context("deleted", 80, 92);
+    for (r, j) in [(78, 89), (78, 90), (79, 91)] {
+        fake.page(
+            &format!("{actions}/jobs/{j}"),
+            None,
+            None,
+            json!({"run_id":r}),
+        );
+        fake.page(&format!("{actions}/runs/{r}"),None,None,json!({"repository":{"full_name":REPO},"head_sha":HEAD,"status":"completed","conclusion":"failure","run_attempt":1,"workflow_id":43,"event":"push","created_at":"2026-10-11T02:01:00Z"}));
+    }
+    let set = |fake: &mut Fake, checks: Vec<Value>| {
+        *fake
+            .pulls
+            .get_mut(&470)
+            .unwrap()
+            .pointer_mut(rollup)
+            .unwrap() = json!(checks)
+    };
+    set(&mut fake, vec![matrix.clone(), matrix_b.clone()]);
+    let ci_only = poll(&fake, &cfg, true, CHECK_RERUN, &["78/rerun-failed-jobs"]).unwrap();
+    set(&mut fake, vec![matrix.clone(), original.clone(), matrix_b]);
+    let together = poll(
+        &fake,
+        &cfg,
+        true,
+        CHECK_RERUN,
+        &["77/rerun", "78/rerun-failed-jobs"],
+    )
+    .unwrap();
+    assert_eq!(together["checks_runs"], json!([77, 78]));
+    assert_eq!(nodes(&together, "/checks_keys").len(), 3);
+    cfg.policy.pace = pace(true);
+    poll(&fake, &cfg, false, CHECK_RERUN, &[]);
+    let split = poll(&fake, &cfg, true, CHECK_RERUN, &["78/rerun-failed-jobs"]).unwrap();
+    assert_eq!(split["checks_runs"], json!([78]));
+    assert_eq!(
+        split["checks_keys"],
+        json!([
+            json!([43, "push", "matrix-a"]).to_string(),
+            json!([43, "push", "matrix-b"]).to_string()
+        ])
+    );
+    assert_eq!(
+        split["checks_deferred"],
+        json!({"run":77,"attempt":1,"jobs":[88]})
+    );
+    let record = |fake: &mut Fake, state: &Value| {
+        fake.page(
+            &comments,
+            None,
+            None,
+            json!([{"id":5,"user":{"login":BOT},"body":marker_body(state,"Reserved.")} ]),
+        )
+    };
+    record(&mut fake, &split);
+    cfg.policy.pace = pace(false);
+    poll(&fake, &cfg, true, "wait", &[]);
+    let ci = format!("{API_ROOT}{actions}/runs/78");
+    let mut stale = split.clone();
+    stale["checks_at"] = "2026-10-12T01:00:00Z".into();
+    record(&mut fake, &stale);
+    poll(&fake, &cfg, false, "needs-human", &[]);
+    record(&mut fake, &split);
+    fake.rest.get_mut(&ci).unwrap().3["run_attempt"] = 2.into();
+    fake.rest.get_mut(&ci).unwrap().3["status"] = "in_progress".into();
+    poll(&fake, &cfg, true, "wait", &[]);
+    fake.rest.get_mut(&ci).unwrap().3["status"] = "completed".into();
+    fake.missing.push(format!("{API_ROOT}{actions}/jobs/92"));
+    for spent in [true, false] {
+        for reverse in [false, true] {
+            let mut contexts = vec![
+                if spent {
+                    matrix.clone()
+                } else {
+                    context("matrix-c", 78, 89)
+                },
+                deleted.clone(),
+                original.clone(),
+                fresh.clone(),
+            ];
+            if reverse {
+                contexts.reverse();
+            }
+            set(&mut fake, contexts);
+            cfg.policy.pace = pace(true);
+            if spent {
+                poll(&fake, &cfg, true, "wait", &[]);
+            } else {
+                let carried =
+                    poll(&fake, &cfg, true, CHECK_RERUN, &["79/rerun-failed-jobs"]).unwrap();
+                assert_eq!(carried["checks_deferred"], split["checks_deferred"]);
+            }
+            cfg.policy.pace = pace(false);
+            let posts: &[_] = if spent {
+                &["77/rerun"]
+            } else {
+                &["77/rerun", "79/rerun-failed-jobs"]
+            };
+            let consumed = poll(&fake, &cfg, true, CHECK_RERUN, posts).unwrap();
+            assert!(consumed["checks_deferred"].is_null());
+        }
+    }
+    set(
+        &mut fake,
+        vec![matrix.clone(), original.clone(), fresh.clone()],
+    );
+    for mismatch in [
+        json!({"run":78,"attempt":1,"jobs":[88]}),
+        json!({"run":77,"attempt":2,"jobs":[88]}),
+        json!({"run":77,"attempt":1,"jobs":[89]}),
+        Value::Null,
+    ] {
+        let mut old = split.clone();
+        old["checks_deferred"] = mismatch;
+        record(&mut fake, &old);
+        poll(&fake, &cfg, false, "fix", &[]);
+        old["rounds"] = 5.into();
+        record(&mut fake, &old);
+        poll(&fake, &cfg, false, "needs-human", &[]);
+    }
+    let legacy = json!({"checks_rerun":HEAD,"rounds":0});
+    let comment =
+        |id, state| json!({"id":id,"user":{"login":BOT},"body":marker_body(state,"Reserved.")});
+    // A newer CI-only receipt is not credit for a newly failed review, even
+    // with an older split receipt for that review on the same head.
+    for history in [
+        json!([comment(6, &ci_only)]),
+        json!([comment(6, &ci_only), comment(5, &split)]),
+    ] {
+        fake.page(&comments, None, None, history);
+        for contexts in [
+            vec![matrix.clone(), original.clone(), fresh.clone()],
+            vec![fresh.clone(), original.clone(), matrix.clone()],
+        ] {
+            set(&mut fake, contexts);
+            poll(&fake, &cfg, false, "fix", &[]);
+        }
+    }
+    record(&mut fake, &legacy);
+    poll(&fake, &cfg, false, "needs-human", &[]);
+    fake.page(&comments,None,None,json!([{"id":4,"user":{"login":BOT},"body":marker_body(&legacy,"Legacy.")},{"id":5,"user":{"login":BOT},"body":marker_body(&split,"Reserved.")}]));
+    poll(&fake, &cfg, false, "fix", &[]);
+    record(&mut fake, &split);
+    let created = fake.rest[&review_url].3["created_at"].clone();
+    fake.rest.get_mut(&review_url).unwrap().3["created_at"] = "2026-10-10T01:00:00Z".into();
+    poll(&fake, &cfg, false, "fix", &[]);
+    fake.rest.get_mut(&review_url).unwrap().3["created_at"] = created;
+    fake.missing.push(format!("{API_ROOT}{actions}/jobs/88"));
+    poll(&fake, &cfg, false, "fix", &[]);
+    fake.missing.pop();
+    fake.rest.get_mut(&ci).unwrap().3["conclusion"] = "success".into();
+    set(&mut fake, vec![original.clone()]);
+    poll(&fake, &cfg, true, CHECK_RERUN, &["77/rerun"]);
+}
+
+fn check_restart_accounting(mut fake: Fake, cfg: Config) {
+    // A second PR with its own failed review consults the same routing ledger.
+    let actions = format!("repos/{REPO}/actions");
+    let head = "f".repeat(40);
+    let mut pull = fake.pulls[&470].clone();
+    pull["number"] = 471.into();
+    pull["headRefOid"] = head.clone().into();
+    pull["commits"]["nodes"][0]["commit"]["oid"] = head.clone().into();
+    pull["reviews"]["nodes"] = json!([review("APPROVED", user("cgwalters"), &head, "Approved")]);
+    pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0]["detailsUrl"] =
+        format!("https://github.com/{REPO}/actions/runs/78/job/89").into();
+    fake.pulls.insert(471, pull);
+    fake.page(
+        &format!("repos/{REPO}/pulls?state=open&per_page=100"),
+        None,
+        None,
+        json!([{"number":470,"user":{"login":BOT}},{"number":471,"user":{"login":BOT}}]),
+    );
+    fake.page(
+        &format!("repos/{REPO}/issues/471/comments?per_page=100"),
+        None,
+        None,
+        json!([]),
+    );
+    let mut run_data = fake.rest[&format!("{API_ROOT}{actions}/runs/77")].3.clone();
+    run_data["head_sha"] = head.clone().into();
+    run_data["id"] = 78.into();
+    fake.page(&format!("{actions}/runs/78"), None, None, run_data.clone());
+    fake.page(&format!("{actions}/workflows/review.yml/runs?head_sha={head}&event={REVIEW_EVENT}&per_page={REVIEW_RUN_READS}"),None,None,json!({"workflow_runs":[run_data]}));
+    let mut job = fake.rest[&format!("{API_ROOT}{actions}/jobs/88")].3.clone();
+    job["run_id"] = 78.into();
+    job["id"] = 89.into();
+    fake.page(&format!("{actions}/jobs/89"), None, None, job);
+    let jobs = format!("attempts/1/jobs?per_page={}", drafts::MAX_REVIEW_JOBS);
+    fake.page(
+        &format!("{actions}/runs/78/{jobs}"),
+        None,
+        None,
+        fake.rest[&format!("{API_ROOT}{actions}/runs/77/{jobs}")]
+            .3
+            .clone(),
+    );
+    for (apply, routing, refused, capped, second) in [
+        (false, false, false, false, CHECK_RERUN),
+        (true, false, false, false, CHECK_RERUN),
+        (false, true, false, false, "wait"),
+        (true, true, false, false, "wait"),
+        (true, true, true, false, "wait"),
+        (true, true, false, true, CHECK_RERUN),
+    ] {
+        fake.writes.borrow_mut().clear();
+        fake.routed_starts = routing.then(RefCell::default);
+        fake.refuse_after_receipt.set(capped);
+        if refused {
+            fake.answers.borrow_mut().insert(
+                format!("{API_ROOT}{actions}/runs/77/rerun"),
+                vec![(422, json!({}))],
+            );
+        }
+        let dispatcher = Fake::default();
+        let out = run(
+            &fake,
+            &fake,
+            &cfg,
+            State::default(),
+            &[],
+            &[REPO.into()],
+            apply.then(|| {
+                let mut a = applying(&dispatcher).unwrap();
+                a.pools = cfg.policy.rerun_fix_pools.clone();
+                a
+            }),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.steps.iter().find(|s| s.number == 471).map(|s| s.action),
+            Some(second),
+            "{:?}",
+            out.lines
+        );
+        if let Some(starts) = &fake.routed_starts {
+            assert_eq!(starts.borrow().len(), 1, "{:?}", out.lines);
+        }
+        let posts = written(&fake.writes)
+            .into_iter()
+            .filter(|w| w.ends_with("/rerun"))
+            .count();
+        assert_eq!(
+            posts,
+            if apply {
+                if routing { 1 } else { 2 }
+            } else {
+                0
+            },
+            "{:?}",
+            out.lines
+        );
+        if capped {
+            assert!(
+                !written(&fake.writes)
+                    .iter()
+                    .any(|w| w.ends_with("/77/rerun"))
+            );
         }
     }
 }
@@ -2622,6 +3002,32 @@ fn the_pass_starts_a_review_of_a_head_with_no_run() {
         assert_eq!(written(&fake.writes), writes, "{name}");
         assert!(dispatcher.writes.borrow().is_empty(), "{name}");
         assert_eq!(outcome.reviewing, reviewing, "{name}");
+        if writes.iter().any(|w| w.ends_with("/rerun")) {
+            // The dispatch recorded claude. Headroom on openai cannot move it.
+            let mut pace =
+                pace::Pace::from_json(Some(&json!({"repository":"o/ops","issue":1,"bot":BOT})))
+                    .unwrap()
+                    .unwrap();
+            pace.snapshot = Some(
+                json!({"schema":"bot-usage/v1","updated_at":now().format(&Rfc3339).unwrap(),
+                "pools":{"claude":pool(90.0,84),"openai":pool(5.0,84)}}),
+            );
+            cfg.policy.pace = Some(pace);
+            fake.writes.borrow_mut().clear();
+            let held = run(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                &[],
+                &follow,
+                applying(&dispatcher),
+                now(),
+            )
+            .unwrap();
+            assert_eq!(held.errors, 0, "{:?}", held.lines);
+            assert!(fake.writes.borrow().is_empty());
+        }
         let step = outcome
             .steps
             .iter()

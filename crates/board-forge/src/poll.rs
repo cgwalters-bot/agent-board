@@ -281,10 +281,34 @@ enum RerunJobs {
     Failed,
 }
 
+#[derive(Default)]
 struct CheckRerun {
-    jobs: RerunJobs,
-    recovery: bool,
     checks: BTreeMap<String, String>,
+    restart: Option<DeferredReview>,
+    pool: Option<String>,
+}
+
+impl CheckRerun {
+    fn jobs(&self) -> RerunJobs {
+        if self.restart.is_some() {
+            RerunJobs::All
+        } else {
+            RerunJobs::Failed
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DeferredReview {
+    run: u64,
+    attempt: u64,
+    jobs: BTreeSet<u64>,
+}
+
+#[derive(Default)]
+struct CheckPlan {
+    runs: BTreeMap<u64, CheckRerun>,
+    held: Option<(DeferredReview, String)>,
 }
 
 impl RerunJobs {
