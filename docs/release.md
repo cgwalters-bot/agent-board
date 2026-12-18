@@ -8,7 +8,7 @@ repository): [agent-board `c343eae54bf4ddb8bc60e870c5509040b043f45a`](https://gi
 [actions `1b4539dd00edff3f89cb130e72e535e8d9c6a67a`](https://github.com/cgwalters-forge/actions/tree/1b4539dd00edff3f89cb130e72e535e8d9c6a67a).
 This is a read-only evidence refresh, not a release or live trial.
 
-The workspace version is `0.2.0`. [v0.1.0](https://github.com/cgwalters-forge/agent-board/releases/tag/v0.1.0)
+The workspace version is `0.2.1`. [v0.1.0](https://github.com/cgwalters-forge/agent-board/releases/tag/v0.1.0)
 was published on 2 November, and green main commits now have binary
 prereleases. Neither is v1.0 or acceptance of its gates. v1.0 is criterion 3 of
 [tracker#939](https://github.com/cgwalters-forge/tracker/issues/939), and
