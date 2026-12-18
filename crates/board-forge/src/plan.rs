@@ -715,6 +715,19 @@ pub fn no_plan(comments: &[Comment], writers: &[&str]) -> bool {
     no_fenced(comments, writers, PLAN_FENCE)
 }
 
+/// Whether the plan [`newest_plan`] would weigh in `comments` waits: no
+/// writer's dispatch record follows it. A newest plan it would refuse, such
+/// as one someone else edited, does not wait.
+pub(crate) fn plan_waiting(comments: &[Comment], writers: &[&str]) -> bool {
+    let Ok(Some(plan)) = newest_fenced_matching(comments, writers, PLAN_FENCE, |_| true) else {
+        return false;
+    };
+    let record = format!("<!-- {DISPATCH_MARKER}:");
+    !comments.iter().any(|c| {
+        c.created >= plan.changed && trusted(writers, &c.author) && c.body.starts_with(&record)
+    })
+}
+
 /// [`no_plan`] for any `fence`, such as an epic plan's.
 pub(crate) fn no_fenced(comments: &[Comment], writers: &[&str], fence: &str) -> bool {
     !comments.iter().any(|c| weighed(c, writers, fence))

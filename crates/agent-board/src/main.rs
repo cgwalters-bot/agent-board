@@ -1,6 +1,7 @@
 mod action;
 mod apps;
 mod ask;
+mod brief;
 mod broker;
 mod budget;
 mod changes;
@@ -130,6 +131,10 @@ enum Command {
     },
     /// What changed in the followed and midstream repositories of --config since each one's watermark, read-only: a summary by repository, or --json for the whole diff; --commit moves the watermarks (docs/changes.md). With --since, instead, what landed, closed, opened or changed hold on the live project since a time, each line a link.
     Changes(changes::Changes),
+    /// A repository controller's starting point for -R OWNER/REPO, read-only: each open pull request of the bot with the one thing it needs next (the poll's step), the dispatch runs in flight, and the open issues with a plan waiting or no pull request yet, newest first; --json for the whole brief (docs/operator.md#repository-brief).
+    #[command(after_long_help = "Examples:
+  agent-board brief -R example-org/widgets --config .github/pass.json --json")]
+    Brief(brief::Brief),
     /// List or inspect board items.
     Item {
         #[command(subcommand)]
@@ -955,6 +960,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 dispatch::init(&github(&cli)?, &mut io::stdout().lock())
             }
         }
+        Command::Brief(args) => brief::run(args, &cli),
         Command::Changes(args) => {
             let Some(since) = &args.since else {
                 ensure!(

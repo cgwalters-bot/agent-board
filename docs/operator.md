@@ -213,3 +213,43 @@ identity before writing, and checks the returned body/status receipt. It does no
 add a reporting-interval gate, retry a failed mutation, or prevent concurrent
 operator publications. No workflow, credential store or delegated authority is
 introduced.
+
+## Repository brief
+
+`agent-board brief -R OWNER/REPO --config .github/pass.json` is a repository
+controller's starting point. It prints three things for the one repository:
+each open pull request of the pass's `bot` with the one thing it needs next, the
+runs of the pass's dispatch workflow that are queued or running for its items,
+and its open issues that have a plan waiting or no open pull request that
+closes them, newest first. `--json` prints the whole brief as one object with
+`"schema": "agent-board/brief/v1"`, and `--jq` filters it. Credentials are
+taken as `changes` takes them.
+
+For each pull request it shows the head, whether it conflicts with its base,
+the newest verdict of the operator or the review job and the commit it
+reviewed, the head's combined check state, whether it is a draft, in the merge
+queue or has auto-merge set, and the dispatch run for it that is in flight. The
+next step (`next` in JSON) is one of `wait-run`, `wait-review`,
+`rerun-review`, `fix`, `rebase`, `merge`, `queue` or `person`, with the reason.
+It is the step the [poll](pass.md) would take: the brief runs the poll's
+preview on the repository with the configuration's `pr` settings, and on a
+midstream fork never merges, as the pass does. So an approved head that
+conflicts says `rebase` only with `pr.rebaseRounds`, and `fix` otherwise. The
+poll's own reruns, triage, readiness and bookkeeping steps show as `wait-run`.
+The preview turns on the poll's `recoverAutoMergeQueue`, so that the poll
+judges a head in our own space with auto-merge set but not in the merge queue
+through all its merge gates. Where the poll would then enqueue it, the brief
+says `queue`. Only two rules are the brief's own. A dispatch run in flight for
+the pull request is waited on unless the poll leaves the pull request to a
+person. A pull request the poll decided nothing for, because a
+read failed or its request budget ran out, needs a person, and the brief lists
+the error. The poll's operator-comment, notification, locking and
+maintainer-report reads are left out, because they reach beyond the
+repository, as is the pass's promotion setup.
+
+It writes nothing to GitHub and keeps no state: its client refuses every write.
+It reads one page each of 100 open pull requests, 50 open issues with their
+last 20 comments, and 100 dispatch runs of each active status, and says
+`more not read` (`more_pulls`, `more_issues`, `more_runs`) when a page is full.
+An issue's plan waits when the plan `dispatch` would take from the operator or
+the bot has no dispatch record after it among those comments.

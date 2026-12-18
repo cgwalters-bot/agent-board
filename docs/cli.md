@@ -21,6 +21,7 @@ Commands:
 - [`check`](#agent-board-check): Check proposals without applying them
 - [`project`](#agent-board-project): Inspect a project's summary and schema
 - [`changes`](#agent-board-changes): What changed in the followed and midstream repositories of --config since each one's watermark, read-only: a summary by repository, or --json for the whole diff; --commit moves the watermarks (docs/changes.md). With --since, instead, what landed, closed, opened or changed hold on the live project since a time, each line a link
+- [`brief`](#agent-board-brief): A repository controller's starting point for -R OWNER/REPO, read-only: each open pull request of the bot with the one thing it needs next (the poll's step), the dispatch runs in flight, and the open issues with a plan waiting or no pull request yet, newest first; --json for the whole brief (docs/operator.md#repository-brief)
 - [`item`](#agent-board-item): List or inspect board items
 - [`ask`](#agent-board-ask): Ask the operator a question as an issue, list or resolve asks
 - [`run`](#agent-board-run): Propose run field updates, or write them with --apply
@@ -297,6 +298,23 @@ Options:
 - `--format <FORMAT>`: --since's output format (possible values: `markdown`, `json`) (default: `markdown`)
 - `--public-only`: Leave out of --since's list the issues and pull requests of private repositories, for a list that will be published
 - `--max-chars <N>`: Trim --since's Markdown to at most N characters as a generated status update is trimmed: the longest sections lose their last lines first, each ending with `+K more`
+
+## agent-board brief
+
+A repository controller's starting point for -R OWNER/REPO, read-only: each open pull request of the bot with the one thing it needs next (the poll's step), the dispatch runs in flight, and the open issues with a plan waiting or no pull request yet, newest first; --json for the whole brief (docs/operator.md#repository-brief)
+
+```text
+agent-board brief [OPTIONS]
+```
+
+Options:
+
+- `--config <FILE>`: The pass configuration (docs/pass.md) whose operator, bot, dispatch workflow and `pr` settings the poll decides with; from a trusted checkout, with credentials as `changes` takes them [default: .github/pass.json]
+
+```text
+Examples:
+  agent-board brief -R example-org/widgets --config .github/pass.json --json
+```
 
 ## agent-board item
 

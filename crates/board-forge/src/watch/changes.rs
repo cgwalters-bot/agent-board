@@ -457,6 +457,11 @@ impl<C: Rest> Rest for ReadOnly<C> {
         self.0.network_requests()
     }
 
+    /// A GET too, such as the poll's read of a run's artifact in a brief.
+    fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        self.0.download(url, limit)
+    }
+
     fn send(&self, method: &str, url: &str, _: &Value) -> Result<(u16, Value)> {
         bail!("watch is read-only, and does not {method} {url}")
     }
