@@ -381,6 +381,16 @@ impl std::error::Error for RestExhausted {}
 
 pub trait Transport {
     fn graphql(&self, query: &str, variables: Value) -> Result<Value>;
+
+    /// Send one mutation without retrying. Evaluate `variables` after write
+    /// admission, so a final read can guard the write against stale evidence.
+    fn graphql_once(
+        &self,
+        _query: &str,
+        _variables: &mut dyn FnMut() -> Result<Value>,
+    ) -> Result<Value> {
+        anyhow::bail!("transport does not support one-shot GraphQL writes")
+    }
 }
 
 /// The async [`Transport`], which the snapshot reads through. Its futures
@@ -1709,6 +1719,20 @@ fn decode_response_data(response: Value, classify_execution: bool) -> Result<Val
 
 impl Transport for Client {
     fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
+        self.graphql_request(query, variables, true)
+    }
+
+    fn graphql_once(
+        &self,
+        query: &str,
+        variables: &mut dyn FnMut() -> Result<Value>,
+    ) -> Result<Value> {
+        self.graphql_request(query, variables()?, false)
+    }
+}
+
+impl Client {
+    fn graphql_request(&self, query: &str, variables: Value, retry: bool) -> Result<Value> {
         let read = graphql_read(query);
         let operation = Operation::graphql(read);
         let request = json!({"query":query,"variables":variables});
@@ -1736,6 +1760,15 @@ impl Transport for Client {
             let wait = rate_limited(status, &limits, &body, SystemTime::now());
             Ok(((status, body), wait))
         };
+        if !retry {
+            let ((status, body), wait) = send()?;
+            if wait.is_some() {
+                return Err(
+                    RateLimited(format!("GitHub HTTP status {status}; not retried")).into(),
+                );
+            }
+            return http_response_data(status, body);
+        }
         let ((status, body), gave_up) = retrying(self.backoff(read), send, std::thread::sleep)?;
         http_response_data(status, body).map_err(|error| given_up(error, gave_up))
     }

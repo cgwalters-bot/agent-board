@@ -749,6 +749,26 @@ impl<C: Transport, L: Rest> Transport for Fenced<'_, C, L> {
         self.admit(is_mutation(query))?;
         self.inner.graphql(query, variables)
     }
+
+    fn graphql_once(
+        &self,
+        query: &str,
+        variables: &mut dyn FnMut() -> Result<Value>,
+    ) -> Result<Value> {
+        self.admit(true)?;
+        self.inner.graphql_once(query, &mut || {
+            let variables = variables()?;
+            // A guarded read can renew the lease and discover that it was
+            // lost. Check the local fence without another network round trip.
+            if let Some((controller, _)) = self.lease
+                && let Some(why) = controller.lost.borrow().as_ref()
+            {
+                controller.refused.set(controller.refused.get() + 1);
+                return Err(Lost(why.clone()).into());
+            }
+            Ok(variables)
+        })
+    }
 }
 
 impl<C: crate::github::GraphQl, L: Rest> crate::github::GraphQl for Fenced<'_, C, L> {

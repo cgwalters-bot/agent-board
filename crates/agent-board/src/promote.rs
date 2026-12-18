@@ -20,7 +20,7 @@ pub struct Promote {
     /// One-time repair of bare references in bot-owned midstream drafts, not publication. Preview by default; --apply --max-writes 1..10 edits bodies and logs each repair. Ambiguous sources hold.
     #[arg(long, conflicts_with = "repair_bodies")]
     pub repair_drafts: bool,
-    /// Whole-step publication cap (three writes, or four with a rebase/sign-off branch); with --repair-bodies, the most draft bodies edited.
+    /// Publication needs three writes (four with a rebase/sign-off branch). Reserve two more to mark ready and recover a raced write. With --repair-bodies, the most draft bodies edited.
     #[arg(long, requires = "apply")]
     pub max_writes: Option<usize>,
     /// One-time repair instead of promotion (agent-board#1002): normalize source bookkeeping in the bot's open drafts in verified midstream forks to one full-URL source line, dropping forge-internal reference lines, and log each before/after or why a draft is left for manual repair. Preview by default; --apply --max-writes N edits at most N fork draft bodies, never anything upstream, and does not need promote.publish.

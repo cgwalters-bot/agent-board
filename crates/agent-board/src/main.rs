@@ -232,7 +232,12 @@ Reads the snapshot on cgwalters-forge/bot-ops#1 with your GitHub token. Uses GH_
     CiHealth(ci_health::CiHealth),
     /// Open issues of the board's work repositories that are candidates to close (overtaken, duplicate, stale or triaged done), each with its reasons and evidence, unless labelled keep (read-only; docs/prune.md).
     Prune(prune::Prune),
-    /// Preview operator /promote command evidence on configured forks, or with promote.onApproval the operator's current-head approval of a draft; standalone, not a pass stage. Policy and human-text provenance must pass. With promote.publish=true, --apply and --max-writes, revalidate all gates and the operator's current-head approval, rebase cleanly and add operator sign-offs where needed, then create an upstream draft or update an existing same-head PR with approved fork title/body, less the body's one standalone full-URL source line (Part of or Fixes https://github.com/FORK/issues/N) and generated dispatch footer, appending a closing reference for the source issue's optional Upstream: #N link. At most one candidate and four writes; one fork status comment and a create-only publication branch, no approved-ref updates, readiness changes or fork closure. Conflicting rebases hold. Bot-fork acceptance still needs recorded staging verification (docs/architecture.md#promote).
+    /// Preview operator /promote command evidence on configured forks, or with promote.onApproval the operator's current-head approval of a draft; standalone, not a pass stage. Policy and human-text provenance must pass. With promote.publish=true, --apply and --max-writes, revalidate all gates and the operator's current-head approval, rebase cleanly and add operator sign-offs where needed, then create an upstream draft or update an existing same-head PR with approved fork title/body, less the body's one standalone full-URL source line (Part of or Fixes https://github.com/FORK/issues/N) and generated dispatch footer, appending a closing reference for the source issue's optional Upstream: #N link. Try to mark newly created drafts with bot-owned heads ready only after read-back and within the write cap. At most one candidate; no approved-ref updates or fork closure. Conflicting rebases hold. Bot-fork acceptance still needs recorded staging verification (docs/architecture.md#promote).
+    // Shadow the global output flags on this text-only command.
+    #[command(
+        arg(unsupported_promote_output("json")),
+        arg(unsupported_promote_output("jq"))
+    )]
     Promote(promote::Promote),
     /// The controller's supervisor: a read-only health pass, whether its agent runs, and the executor of its dispatch requests.
     Supervise(supervise::Supervise),
@@ -518,8 +523,28 @@ enum Test {
     Project(live::Options),
 }
 
+fn unsupported_promote_output(name: &'static str) -> clap::Arg {
+    clap::Arg::new(name)
+        .long(name)
+        .hide(true)
+        .num_args(0..=1)
+        .default_missing_value("*")
+        .value_parser(|_: &str| -> Result<String, &'static str> {
+            Err("promote only supports text output")
+        })
+}
+
 fn main() {
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse().and_then(|cli| {
+        if matches!(cli.command, Command::Promote(_)) && cli.json.is_some() {
+            // Also reject the global spelling before the subcommand name.
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::UnknownArgument,
+                "promote does not accept --json or --jq",
+            ));
+        }
+        Ok(cli)
+    }) {
         Ok(cli) => cli,
         Err(error) => {
             let code = if error.use_stderr() { 1 } else { 0 };
@@ -1506,8 +1531,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         }
         Command::Promote(args) => {
             ensure!(
-                cli.json.is_none()
-                    && cli.repo.is_none()
+                cli.repo.is_none()
                     && cli.snapshot.is_none()
                     && cli.owner.is_none()
                     && cli.project.is_none()
