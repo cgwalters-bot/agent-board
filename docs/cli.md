@@ -1336,7 +1336,8 @@ Options:
 - `--config <FILE>`: Instead of notifications, read the changes diff (docs/changes.md) of this pass configuration's repositories and dispatch workflow, with credentials as `changes` takes them, and print one TSV line for each pull request opened, verdict on its current or an earlier head, new head, failed checks without a verdict, merge or close, and finished dispatch run: item, what changed, link; --json prints each as a JSON object
 - `--repo <OWNER/REPO>`: With --config, watch only this followed repository and dispatch runs targeting it; repeat to select more than one
 - `--state <DIR>`: Where --config's watermarks are kept: watch.json, or a separate file per --repo selection [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board]
-- `--once`: Exit after the first read that prints a line
+- `--status`: With --config, also print errors and recoveries as separate watch-status/v1 lines
+- `--once`: Exit after the first read that prints activity (not status)
 
 ```text
 Examples:

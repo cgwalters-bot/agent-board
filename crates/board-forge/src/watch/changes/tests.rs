@@ -211,24 +211,35 @@ fn clock() -> impl Fn() -> OffsetDateTime {
 
 #[test]
 fn each_change_prints_once_and_an_old_head_verdict_is_not_the_current_one() {
+    for status in [false, true] {
+        check_poll_sequence(status);
+    }
+}
+
+fn check_poll_sequence(status: bool) {
     let (recorded, scope, mut state) = fixture();
     let mut batches = vec![];
+    let mut statuses = vec![];
     let mut saved = vec![];
     let mut waits = vec![];
     run(
         &recorded,
         &scope,
         &mut state,
-        Options::default(),
+        Options {
+            status,
+            ..Options::default()
+        },
         clock(),
         |delay| {
             waits.push(delay.as_secs());
             waits.len() < 6
         },
-        |events, state| {
+        |lines, events, state| {
+            statuses.push(serde_json::to_value(lines)?);
             batches.push(events.iter().map(ToString::to_string).collect::<Vec<_>>());
             // As the CLI saves it, and loads it on the next start.
-            saved.push(State::from_json(&state.to_json()?)?);
+            saved.push(State::from_json(&state.unwrap().to_json()?)?);
             Ok(())
         },
     )
@@ -257,6 +268,15 @@ fn each_change_prints_once_and_an_old_head_verdict_is_not_the_current_one() {
             vec![],
         ]
     );
+    let mut expected = vec![json!([]); 6];
+    if status {
+        for (index, kind) in [(4, "error"), (5, "recovered")] {
+            expected[index] = json!([{
+                "schema": "agent-board/watch-status/v1", "part": REPO, "status": kind
+            }]);
+        }
+    }
+    assert_eq!(statuses, expected);
     assert_eq!(waits, [60; 6]);
     assert!(recorded.graphql.borrow().is_empty());
     let since = |state: &State| {
@@ -316,6 +336,7 @@ fn each_change_prints_once_and_an_old_head_verdict_is_not_the_current_one() {
         &mut later,
         at("2026-12-17T17:00:00Z"),
         None,
+        None,
     )
     .unwrap();
     assert_eq!(events, []);
@@ -347,7 +368,15 @@ fn each_change_prints_once_and_an_old_head_verdict_is_not_the_current_one() {
         ])),
         graphql: RefCell::default(),
     };
-    step(&quiet, &scope, &mut stale, at("2026-12-17T17:00:00Z"), None).unwrap();
+    step(
+        &quiet,
+        &scope,
+        &mut stale,
+        at("2026-12-17T17:00:00Z"),
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(
         stale.reported.keys().collect::<Vec<_>>(),
         ["o/kept merged o/kept#1", "runs run 5 1"]
@@ -409,7 +438,7 @@ fn failed_checks_without_a_verdict_print_once() {
     let now = clock();
     let batches: Vec<Vec<String>> = (0..5)
         .map(|_| {
-            let (events, _) = step(&recorded, &scope, &mut state, now(), None).unwrap();
+            let (events, _) = step(&recorded, &scope, &mut state, now(), None, None).unwrap();
             events.iter().map(ToString::to_string).collect()
         })
         .collect();
@@ -459,6 +488,7 @@ fn another_dispatch_workflow_starts_afresh() {
         &mut state,
         at("2026-12-17T16:00:00Z"),
         None,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -488,7 +518,7 @@ fn json_lines_carry_the_facts_of_the_text() {
         },
         clock(),
         |_| true,
-        |events, _| {
+        |_, events, _| {
             lines.extend(events.iter().map(|e| serde_json::to_value(e).unwrap()));
             Ok(())
         },
@@ -526,7 +556,7 @@ fn once_exits_after_the_first_batch_of_lines() {
             waits += 1;
             true
         },
-        |events, _| {
+        |_, events, _| {
             published.push(events.len());
             Ok(())
         },
@@ -554,7 +584,7 @@ fn a_closed_output_or_a_rejected_token_ends_the_watch_and_writes_are_refused() {
         Options::default(),
         clock(),
         |_| true,
-        |_, _| bail!("write a line"),
+        |_, _, _| bail!("write a line"),
     )
     .unwrap_err();
     assert!(format!("{error:#}").contains("write a line"));
@@ -581,7 +611,7 @@ fn a_closed_output_or_a_rejected_token_ends_the_watch_and_writes_are_refused() {
         Options::default(),
         clock(),
         |_| unreachable!(),
-        |_, _| Ok(()),
+        |_, _, _| Ok(()),
     )
     .unwrap_err();
     assert!(error.is::<AuthenticationRequired>());
@@ -615,7 +645,7 @@ fn a_closed_output_or_a_rejected_token_ends_the_watch_and_writes_are_refused() {
             waits.push(delay);
             false
         },
-        |_, _| unreachable!(),
+        |_, _, _| unreachable!(),
     )
     .unwrap();
     assert_eq!((limited.0.get(), waits), (1, vec![FAILURE_WAIT]));
