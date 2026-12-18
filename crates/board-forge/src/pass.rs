@@ -5226,6 +5226,35 @@ pub async fn run_with_response_cache<C: Rest + Transport + crate::github::GraphQ
     now: OffsetDateTime,
     cache_bytes: Option<usize>,
 ) -> Result<Report> {
+    run_with_save(
+        (client, dispatcher),
+        config,
+        state,
+        (mode, limits),
+        now,
+        cache_bytes,
+        None,
+    )
+    .await
+}
+
+type Save<'a> = dyn FnMut(&mut Report, &dyn Fn() -> bool) + 'a;
+
+/// Like [`run_with_response_cache`], but run an applying caller's local save
+/// before releasing the controller lease. Skip the save if an expected lease
+/// was not taken or can no longer be confirmed. The callback checks the lease
+/// again before each subsequent publication, in case an earlier one stalled.
+/// The caller handles save errors separately so they do not prevent release
+/// or hide the pass's outcome.
+pub async fn run_with_save<C: Rest + Transport + crate::github::GraphQl + Broker>(
+    clients: (&C, &C),
+    config: &Config,
+    state: State,
+    within: (Mode<'_>, Limits),
+    now: OffsetDateTime,
+    cache_bytes: Option<usize>,
+    save: Option<&mut Save<'_>>,
+) -> Result<Report> {
     if let Some(bytes) = cache_bytes {
         ensure!(
             config.state.is_some(),
@@ -5238,13 +5267,13 @@ pub async fn run_with_response_cache<C: Rest + Transport + crate::github::GraphQ
         );
     }
     run_pass(
-        client,
-        dispatcher,
+        clients,
         config,
         state,
-        (mode, limits),
+        within,
         now,
         (false, cache_bytes, None),
+        save,
     )
     .await
 }
@@ -5260,25 +5289,25 @@ pub async fn run_replay(
 ) -> Result<Report> {
     let seed = seed.or_else(|| config.shuffle_walk.then_some(0));
     run_pass(
-        replay,
-        replay,
+        (replay, replay),
         config,
         State::default(),
         (Mode::Preview, limits),
         replay.now,
         (attribute_root, None, seed),
+        None,
     )
     .await
 }
 
 async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
-    client: &C,
-    dispatcher: &C,
+    (client, dispatcher): (&C, &C),
     config: &Config,
     state: State,
     (mode, limits): (Mode<'_>, Limits),
     now: OffsetDateTime,
     (attribute_root, separate_limit, seed): (bool, Option<usize>, Option<u64>),
+    save: Option<&mut Save<'_>>,
 ) -> Result<Report> {
     ensure!(
         config.forgejo_board().is_none(),
@@ -5373,7 +5402,7 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
             let lease = controller.as_ref().map(|held| (held, &client));
             let fenced = |inner| controller::Fenced { inner, lease };
             let (fenced_client, fenced_dispatcher) = (fenced(&client), fenced(&dispatcher));
-            let ran = run_within(
+            let mut ran = run_within(
                 &fenced_client,
                 if same_client {
                     &fenced_client
@@ -5385,6 +5414,19 @@ async fn run_pass<C: Rest + Transport + crate::github::GraphQl + Broker>(
                 &bounds,
             )
             .await;
+            let still_held = || {
+                controller
+                    .as_ref()
+                    .is_none_or(|held| held.may_save(&client))
+            };
+            if let (Ok(report), Some(save)) = (&mut ran, save)
+                && !skipped
+                && !matches!(mode, Mode::Preview)
+                && config.thread.is_none()
+                && still_held()
+            {
+                save(report, &still_held);
+            }
             match &controller {
                 Some(held) => held.finish(&client, ran),
                 None => ran,

@@ -127,6 +127,15 @@ impl std::fmt::Display for Lost {
 
 impl std::error::Error for Lost {}
 
+/// Why a check did not confirm the lease.
+enum Unconfirmed {
+    /// A read found that another writer moved it.
+    Lost(String),
+    /// It could not tell: the lease was unreadable, its renewal failed, or
+    /// too little time is left before its expiry.
+    Unsure(String),
+}
+
 /// Why a take found the lease held or changed by another writer: nothing was
 /// written to the board, and a pass ends successfully, as there is no
 /// fault. A take whose write lost the race may leave unused Git objects in
@@ -264,6 +273,9 @@ pub struct Controller {
     /// From before the request that took or last renewed it.
     renewed: Cell<Instant>,
     lost: RefCell<Option<String>>,
+    /// Why a check before a local save could not confirm it, which skips
+    /// that save and every later one but not the release.
+    unsaved: RefCell<Option<String>>,
     admitted: Cell<usize>,
     refused: Cell<usize>,
     /// Its own requests, outside the pass's request budget: at most one a
@@ -316,6 +328,7 @@ impl Controller {
             sha: RefCell::new(written),
             renewed: Cell::new(started),
             lost: RefCell::new(None),
+            unsaved: RefCell::new(None),
             admitted: Cell::new(0),
             refused: Cell::new(0),
             requests,
@@ -327,7 +340,7 @@ impl Controller {
     /// later write is too.
     pub fn check(&self, client: &impl Rest) -> Result<()> {
         if self.lost.borrow().is_none()
-            && let Err(why) = self.confirm(client)
+            && let Err(Unconfirmed::Lost(why) | Unconfirmed::Unsure(why)) = self.confirm(client)
         {
             *self.lost.borrow_mut() = Some(why);
         }
@@ -339,6 +352,27 @@ impl Controller {
         Ok(())
     }
 
+    /// Before each local save: whether it may be written. Only a read that
+    /// finds another writer moved it loses the lease; one that cannot tell
+    /// skips the save and leaves the release to try, as a pass that saved
+    /// nothing would.
+    pub(super) fn may_save(&self, client: &impl Rest) -> bool {
+        if self.lost.borrow().is_some() || self.unsaved.borrow().is_some() {
+            return false;
+        }
+        match self.confirm(client) {
+            Ok(()) => true,
+            Err(Unconfirmed::Lost(why)) => {
+                *self.lost.borrow_mut() = Some(why);
+                false
+            }
+            Err(Unconfirmed::Unsure(why)) => {
+                *self.unsaved.borrow_mut() = Some(why);
+                false
+            }
+        }
+    }
+
     /// Before any request: renews it once that is due, so a pass that
     /// reads long before it writes keeps it.
     pub fn keep(&self, client: &impl Rest) {
@@ -346,7 +380,7 @@ impl Controller {
         if self.lost.borrow().is_none()
             && elapsed >= Duration::from_secs(RENEW_SECONDS)
             && elapsed < Duration::from_secs(LEASE_SECONDS - STOP_SECONDS)
-            && let Err(why) = self.renew(client)
+            && let Err(Unconfirmed::Lost(why) | Unconfirmed::Unsure(why)) = self.renew(client)
         {
             *self.lost.borrow_mut() = Some(why);
         }
@@ -368,36 +402,41 @@ impl Controller {
         Ok(())
     }
 
-    fn confirm(&self, client: &impl Rest) -> std::result::Result<(), String> {
-        self.in_time()?;
+    fn confirm(&self, client: &impl Rest) -> std::result::Result<(), Unconfirmed> {
+        let in_time = || self.in_time().map_err(Unconfirmed::Unsure);
+        in_time()?;
         if self.renewed.get().elapsed() >= Duration::from_secs(RENEW_SECONDS) {
             self.renew(client)?;
             // Its requests may have taken long enough to use the margin.
-            return self.in_time();
+            return in_time();
         }
         let unreadable = |e: anyhow::Error| format!("unreadable: {e:#}");
-        let sha = read_ref(client, &self.setting, &self.requests).map_err(unreadable)?;
+        let sha = read_ref(client, &self.setting, &self.requests)
+            .map_err(|e| Unconfirmed::Unsure(unreadable(e)))?;
         if sha.as_deref() == Some(self.sha.borrow().as_str()) {
             // So may the read's, with its retries.
-            return self.in_time();
+            return in_time();
         }
+        // The ref moved, so it is lost whatever its commit says.
         let lease = match &sha {
             Some(sha) => read_lease(client, &self.setting, sha, &self.requests),
             None => Ok(None),
         };
-        Err(match lease.map_err(unreadable)? {
-            Some(lease) => format!("{} holds it", lease.holder),
-            None => "another writer released or deleted it".into(),
-        })
+        Err(Unconfirmed::Lost(match lease {
+            Ok(Some(lease)) => format!("{} holds it", lease.holder),
+            Ok(None) => "another writer released or deleted it".into(),
+            Err(e) => unreadable(e),
+        }))
     }
 
-    fn renew(&self, client: &impl Rest) -> std::result::Result<(), String> {
+    fn renew(&self, client: &impl Rest) -> std::result::Result<(), Unconfirmed> {
         let started = Instant::now();
         let now = OffsetDateTime::now_utc();
         let mut lease = self.lease.borrow().clone();
         let expires = lease::stamp(now + seconds(LEASE_SECONDS));
-        lease.expires_at = expires.map_err(|e| format!("{e:#}"))?;
-        let message = serde_json::to_string(&lease).map_err(|e| e.to_string())?;
+        let unsure = Unconfirmed::Unsure;
+        lease.expires_at = expires.map_err(|e| unsure(format!("{e:#}")))?;
+        let message = serde_json::to_string(&lease).map_err(|e| unsure(e.to_string()))?;
         let parent = self.sha.borrow().clone();
         match write(
             client,
@@ -412,8 +451,10 @@ impl Controller {
                 self.renewed.set(started);
                 Ok(())
             }
-            Ok(None) => Err("another writer moved it before its renewal".into()),
-            Err(e) => Err(format!("renewing it failed: {e:#}")),
+            Ok(None) => Err(Unconfirmed::Lost(
+                "another writer moved it before its renewal".into(),
+            )),
+            Err(e) => Err(unsure(format!("renewing it failed: {e:#}"))),
         }
     }
 
@@ -449,7 +490,8 @@ impl Controller {
 
     /// The pass's report with what the lease did: taken, released, and,
     /// where it was lost, a failure saying how many writes were admitted
-    /// under it and how many were refused.
+    /// under it and how many were refused, or where a save was skipped as
+    /// it could not be confirmed, a failure saying so.
     pub(super) fn finish(&self, client: &impl Rest, ran: Result<Report>) -> Result<Report> {
         let released = self.release(client);
         let lost = self.lost().map(|why| {
@@ -475,6 +517,10 @@ impl Controller {
         report.prepend_lines(vec![self.line.clone()]);
         if let Some(lost) = lost {
             report.failure(lost);
+        } else if let Some(why) = self.unsaved.borrow().as_ref() {
+            report.failure(format!(
+                "controller lease not confirmed before saving: {why}; local files from then on not saved"
+            ));
         }
         match released {
             Ok(line) => report.lines.push(line),
