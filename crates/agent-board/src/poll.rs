@@ -118,7 +118,8 @@ pub fn run(
         args,
         board,
         || {
-            let client = Client::from_env()?;
+            let fallback = crate::credentials::Fallback::unless_applying(args.apply);
+            let client = crate::credentials::github(fallback)?;
             Ok((client, Client::from_var("DISPATCH_TOKEN")))
         },
         time::OffsetDateTime::now_utc,
@@ -136,7 +137,12 @@ fn run_with_client<C: Rest + Transport, W: Write>(
     let value = args
         .config
         .as_deref()
-        .map(crate::config::read)
+        .map(|path| {
+            crate::config::read(
+                path,
+                crate::credentials::Fallback::unless_applying(args.apply),
+            )
+        })
         .transpose()?;
     let pools = args.pools.as_deref().map(read).transpose()?;
     let now = clock();

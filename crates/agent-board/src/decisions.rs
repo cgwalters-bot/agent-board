@@ -1,7 +1,7 @@
 //! One operator-editable issue; the baseline is local, never hidden in its body.
 use anyhow::{Context, Result, ensure};
 use board_forge::decisions::{BODY_LIMIT, decision_id, entries, parse};
-use board_forge::github::{Client, Transport};
+use board_forge::github::Transport;
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -105,7 +105,7 @@ pub fn run(settings: &Settings, operation: Operation<'_>, apply: bool) -> Result
         Err(e) => return Err(e).context("read decisions state"),
     };
     let result = execute(
-        &Client::from_env()?,
+        &crate::credentials::github(crate::credentials::Fallback::unless_applying(apply))?,
         &target,
         state.as_ref().map(|s| s.body.as_str()),
         state.as_ref().map_or(0, |s| s.high_water),

@@ -21,7 +21,8 @@ impl Discovery {
     fn new() -> Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(RESOLUTION_SECONDS);
         Ok(Self {
-            client: Client::from_env()?.retry_within(deadline),
+            client: crate::credentials::github(crate::credentials::Fallback::Gh)?
+                .retry_within(deadline),
             remaining: Cell::new(REQUEST_LIMIT),
         })
     }

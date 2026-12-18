@@ -33,7 +33,7 @@ pub fn run<C: Rest + Transport>(
     let read = |path: &PathBuf| {
         std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
     };
-    let config = crate::config::pass(&read(&args.config)?)
+    let config = crate::config::pass(&read(&args.config)?, crate::credentials::Fallback::Gh)
         .with_context(|| format!("{}", args.config.display()))?;
     prune::check(&config, args.stale_days).with_context(|| format!("{}", args.config.display()))?;
     let cache = match &args.cache {

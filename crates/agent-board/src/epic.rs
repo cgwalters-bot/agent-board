@@ -79,7 +79,7 @@ pub struct Apply {
     config: std::path::PathBuf,
     /// Write with the configured bot's token.
     #[arg(long)]
-    apply: bool,
+    pub(crate) apply: bool,
     /// Refuse unless the newest trusted plan has this request identifier.
     #[arg(long, value_name = "ID")]
     expect_request: Option<String>,
@@ -107,7 +107,10 @@ pub fn apply<T: Transport + board_forge::poll::Rest>(
     let value =
         serde_json::from_str(&std::fs::read_to_string(&args.config).context("read epic config")?)
             .context("decode epic config")?;
-    let value = crate::config::expand(value)?;
+    let value = crate::config::expand(
+        value,
+        crate::credentials::Fallback::unless_applying(args.apply),
+    )?;
     let config = board_forge::epic_apply::Config::from_json(&value)?;
     let expected = board_forge::epic_apply::Preconditions {
         request: args.expect_request.clone(),

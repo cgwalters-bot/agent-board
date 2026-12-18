@@ -27,7 +27,7 @@ pub struct Apply {
     dry_run: bool,
     /// Apply with your GH_TOKEN; this is the operator's acceptance of the list.
     #[arg(long)]
-    apply: bool,
+    pub(crate) apply: bool,
     /// Maximum write requests for the whole list, 0..100; refused before any writes if exceeded.
     #[arg(long, default_value_t = 20)]
     max_writes: usize,

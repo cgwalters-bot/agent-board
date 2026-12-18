@@ -256,7 +256,7 @@ pub fn run(options: &Options, runtime: &Runtime) -> Result<()> {
                     ],
                 }
             } else {
-                let client = Client::from_env();
+                let client = crate::credentials::github(crate::credentials::Fallback::Gh);
                 inspect(&config, |query, vars| match &client {
                     Ok(client) => client.graphql(query, vars),
                     Err(_) => anyhow::bail!("credentials unavailable"),

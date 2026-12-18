@@ -798,6 +798,11 @@ impl Client {
         Ok(Self::with_token(token))
     }
 
+    /// The client for a token its caller found; an empty one is refused.
+    pub fn from_token(token: String) -> Result<Self> {
+        Ok(Self::with_token(select_token(Some(token), None)?))
+    }
+
     /// The client for `name` when that variable holds a token.
     pub fn from_var(name: &str) -> Option<Self> {
         let token = std::env::var(name).ok().filter(|t| !t.is_empty())?;
@@ -4220,6 +4225,12 @@ mod tests {
                     .is::<AuthenticationRequired>()
             );
         }
+        assert!(
+            Client::from_token(String::new())
+                .err()
+                .unwrap()
+                .is::<AuthenticationRequired>()
+        );
         for (status, authentication) in [(401, true), (403, false), (429, false), (500, false)] {
             let error =
                 transport_error(ureq::Error::StatusCode(status), Operation::Read("REST GET"))

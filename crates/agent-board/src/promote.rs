@@ -1,7 +1,6 @@
 //! Standalone promotion; preview by default, publication explicitly opted in.
 use anyhow::{Context, Result, ensure};
 use board_forge::{
-    github::Client,
     pass::{Config, PASS_SECONDS_LIMIT, Recorder, Replay},
     promote,
 };
@@ -49,8 +48,9 @@ pub fn run(args: &Promote, out: &mut impl Write) -> Result<()> {
         writeln!(out, "promote: off")?;
         return Ok(());
     }
+    let fallback = crate::credentials::Fallback::unless_applying(args.apply);
     if args.repair_bodies {
-        let client = Client::from_env()?
+        let client = crate::credentials::github(fallback)?
             .retry_within(Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT));
         let mut lines = Vec::new();
         let resolved = config.resolve(&client, &mut lines)?;
@@ -94,7 +94,7 @@ pub fn run(args: &Promote, out: &mut impl Write) -> Result<()> {
         }
     } else {
         let now = time::OffsetDateTime::now_utc();
-        let client = Client::from_env()?
+        let client = crate::credentials::github(fallback)?
             .retry_within(Instant::now() + Duration::from_secs(PASS_SECONDS_LIMIT));
         if let Some(path) = &args.record {
             let recorder = Recorder::new(&client);

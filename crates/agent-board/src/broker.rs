@@ -8,7 +8,7 @@ use std::io::Write;
 
 pub const PROBE_ABOUT: &str = "Probe the inference broker and keep one outage issue open while it is unreachable.
 
-Run from a scheduled workflow that can reach the broker, for example every 15 minutes from the tailnet. GH_TOKEN (the bot's) is required even for preview: it reads the token's login and the open outage issues. Without --apply, each intended write is printed as 'would: ...'; with --apply, open or refresh an outage issue while unreachable, or close it and comment on recovery.
+Run from a scheduled workflow that can reach the broker, for example every 15 minutes from the tailnet. A token is required even for preview, which also takes GITHUB_TOKEN or, outside CI, gh auth token; --apply needs GH_TOKEN (the bot's) or GITHUB_TOKEN in the environment. The probe reads the token's login and the open outage issues. Without --apply, each intended write is printed as 'would: ...'; with --apply, open or refresh an outage issue while unreachable, or close it and comment on recovery.
 
 The probe tries TCP, then one unauthenticated HTTP GET, without redirects or an environment proxy. Each TCP connection attempt and the HTTP request have a 10-second timeout. Any HTTP response, including 401, 404, 500 or a redirect, counts as reachable. The first line is 'broker: reachable' or 'broker: unreachable'. An unreachable broker exits 1 after any writes; other errors also fail the command.
 
@@ -24,7 +24,7 @@ pub struct Probe {
     config: std::path::PathBuf,
     /// Open, refresh or close the outage issue with GH_TOKEN, the bot's; without it the probe reads and prints each write.
     #[arg(long)]
-    apply: bool,
+    pub(crate) apply: bool,
 }
 
 /// The configuration is checked before a token is read.

@@ -19,7 +19,7 @@ pub struct Send {
     dry_run: bool,
     /// Send with the configured bot's token.
     #[arg(long)]
-    apply: bool,
+    pub(crate) apply: bool,
     /// The operator's approval is their ticking the body's checkbox, not a
     /// /send comment: the `issues: edited` event payload of that edit, such
     /// as $GITHUB_EVENT_PATH, which binds the send to the body it left.
@@ -43,7 +43,10 @@ pub fn send<T: Transport + Rest>(
     let value =
         serde_json::from_str(&std::fs::read_to_string(&args.config).context("read review config")?)
             .context("decode review config")?;
-    let value = crate::config::expand(value)?;
+    let value = crate::config::expand(
+        value,
+        crate::credentials::Fallback::unless_applying(args.apply),
+    )?;
     let config = Config::from_json(&value)?;
     let approval = match &args.approved_by_edit {
         Some(path) => {

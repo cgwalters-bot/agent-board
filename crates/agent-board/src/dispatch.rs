@@ -36,7 +36,7 @@ pub struct FromPlan {
     /// Print the workflow_dispatch request instead of sending it.
     #[arg(long, conflicts_with = "apply")]
     dry_run: bool,
-    /// Send it, unless this plan has been dispatched already, and record the run in one comment on the issue, with GH_TOKEN; the run is started with DISPATCH_TOKEN if set.
+    /// Send it, unless this plan has been dispatched already, and record the run in one comment on the issue, with the token from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token (docs/pass/credentials.md); the run is started with DISPATCH_TOKEN if set.
     #[arg(long)]
     apply: bool,
     /// Repository whose --workflow the request starts; from the caller's configuration.
@@ -659,7 +659,11 @@ pub fn from_plan<T: Transport + Rest>(
             anyhow::Ok(routing)
         })
         .transpose()?;
-    let config = args.config.as_ref().map(crate::lease::config).transpose()?;
+    let config = args
+        .config
+        .as_ref()
+        .map(|path| crate::lease::config(path, crate::credentials::Fallback::Gh))
+        .transpose()?;
     let planless = args.planless(config.as_ref())?;
     let direct = args
         .brief

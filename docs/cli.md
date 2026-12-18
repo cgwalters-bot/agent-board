@@ -78,7 +78,8 @@ For agents:
   pass next, project init, project status-update, admit, release, supervise execute, supervise restart, apps create and test project.
   Changes saves local state even without --commit; --commit advances the watermarks.
   Use --json for machine output where supported; dispatch --dry-run already prints JSON.
-  Set GH_TOKEN (or GITHUB_TOKEN). The main pass and the changes example above can fall back to gh auth token.
+  Set GH_TOKEN (or GITHUB_TOKEN). Outside CI, reads, dispatch, pass --apply and migrate --apply fall back to gh auth token;
+  other writes take the token from the environment only (docs/pass/credentials.md).
   DISPATCH_TOKEN overrides the token used to start jobs with dispatch and pass.
   Dispatch won't start a plan that already has a dispatch record.
   Longer guide: docs/setup.md.
@@ -289,7 +290,7 @@ agent-board changes [OPTIONS]
 
 Options:
 
-- `--config <FILE>`: The pass configuration (docs/pass.md) whose `follow` list and `midstream` owner name the repositories, and whose `operator` has comments flagged; from a trusted checkout, with credentials from GH_TOKEN, GITHUB_TOKEN or gh auth token [default: .github/pass.json]
+- `--config <FILE>`: The pass configuration (docs/pass.md) whose `follow` list and `midstream` owner name the repositories, and whose `operator` has comments flagged; from a trusted checkout, with credentials from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token [default: .github/pass.json]
 - `--state <DIR>`: Where the watermarks and ETags are kept, in changes.json [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board]
 - `--commit`: Move every read repository's watermark to this read's time; without it the next run lists the same changes again
 - `--replay <FILE>`: Read a recorded diff (a replay fixture) at its clock instead of the forge; needs no token, and --state, so that a fixture's watermarks never land in the cache
@@ -591,7 +592,7 @@ Arguments:
 Options:
 
 - `--dry-run`: Print the workflow_dispatch request instead of sending it
-- `--apply`: Send it, unless this plan has been dispatched already, and record the run in one comment on the issue, with GH_TOKEN; the run is started with DISPATCH_TOKEN if set
+- `--apply`: Send it, unless this plan has been dispatched already, and record the run in one comment on the issue, with the token from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token (docs/pass/credentials.md); the run is started with DISPATCH_TOKEN if set
 - `--caller <OWNER/REPO>`: Repository whose --workflow the request starts; from the caller's configuration
 - `--workflow <FILE>`: Workflow file in --caller that takes a plan's inputs, such as dispatch.yml
 - `--ref <GIT_REF>`: Ref of the caller to run --workflow from (default: `main`)
@@ -881,7 +882,7 @@ Commands:
 
 Options:
 
-- `--config <FILE>`: The pass configuration (docs/pass.md), from a trusted default-branch checkout [default: .github/pass.json in the current directory]. Credentials come from GH_TOKEN, GITHUB_TOKEN or gh auth token (in that order), never the file; DISPATCH_TOKEN overrides the token for starts
+- `--config <FILE>`: The pass configuration (docs/pass.md), from a trusted default-branch checkout [default: .github/pass.json in the current directory]. Credentials come from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token (in that order), never the file; DISPATCH_TOKEN overrides the token for starts
 - `--cache <FILE>`: Keep GitHub responses in a separate disposable file instead of the configured state file. A live preview reads it; only --apply replaces it. Restore only a trusted previous pass's file
 - `--cache-bytes <BYTES>`: Positive byte budget for --cache entries (default 25165824 bytes, or 24 MiB)
 - `--pull <OWNER/REPO#N>`: Decide only this open GitHub PR through stage 2, skipping all other scheduling and publication. Preview by default; --apply retains pacing, holds, overlap, leases, WIP, bounds and caps. The repository must be followed by the trusted config. Example: agent-board pass --pull 'OWNER/REPO#123'; apply locally with --apply --max-dispatch 1 --max-writes 3
@@ -895,7 +896,7 @@ Options:
 - `--seed <N>`: Replay the GitHub pass shuffle with this unsigned 64-bit seed, overriding the recording's seed
 - `--attribute-rest-root`: During GitHub replay, count charged REST root reads by normalized path and repeated successful decision metadata reads
 - `--record <FILE>`: Preview live, and save every read and its answer to FILE as a replay fixture
-- `--check-config`: Only check --config and --fix-bounds as a pass would, and exit. Explicit repository lists need no token or forge reads; organization entries need GH_TOKEN to resolve their bounded listing before policy validation. For a caller's pull request CI, so a configuration the pass refuses fails review instead of every pass after merge
+- `--check-config`: Only check --config and --fix-bounds as a pass would, and exit. Explicit repository lists need no token or forge reads; organization entries need a token, as --config says, to resolve their bounded listing before policy validation. For a caller's pull request CI, so a configuration the pass refuses fails review instead of every pass after merge
 - `--passes-out <FILE>`: Where the pass fails, write its outcome (docs/pass/outcome.md) to FILE, which must not exist yet: its run, mode, result and confirmed starts as an agent-board/passes/v1 document. Writes nothing to the forge. GitHub live passes only
 - `--verbose`: Show repository resolution details as well as counts
 
@@ -978,7 +979,7 @@ Options:
 
 Report one UTC day's agent spend by kind, model, repository and item. Use this for daily accounting, including reviews that are not board items; use budget for the board's epic roll-up instead.
 
-Reads completed GitHub Actions runs created on --date and their agent-run summaries in the pass configuration's workRepositories, follow and dispatchRepo. Supply --config from a trusted default-branch checkout and GH_TOKEN with read access to those repositories' Actions runs and artifacts. The date must be YYYY-MM-DD and not after today (UTC).
+Reads completed GitHub Actions runs created on --date and their agent-run summaries in the pass configuration's workRepositories, follow and dispatchRepo. Supply --config from a trusted default-branch checkout and a token (GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token) with read access to those repositories' Actions runs and artifacts. The date must be YYYY-MM-DD and not after today (UTC).
 
 Prints agent-board/cost-day/v1 JSON to stdout by default; --human prints a short table. Missing model prices produce null costs, not zero. Unread artifacts are reported under unread; failed requests, exhausted read bounds or cache errors fail the command rather than silently omit runs. Reads are bounded to 1,000 requests and ten minutes.
 
@@ -990,7 +991,7 @@ agent-board cost [OPTIONS] --config <FILE> --date <DATE>
 
 Options:
 
-- `--config <FILE>`: The pass configuration (docs/pass.md), from a trusted default-branch checkout: its `workRepositories`, `follow` and `dispatchRepo`, whose runs count, and its `prices`. GH_TOKEN reads their Actions runs and artifacts
+- `--config <FILE>`: The pass configuration (docs/pass.md), from a trusted default-branch checkout: its `workRepositories`, `follow` and `dispatchRepo`, whose runs count, and its `prices`. The token reads their Actions runs and artifacts
 - `--date <DATE>`: The UTC day, YYYY-MM-DD, whose completed runs count; not after today
 - `--human`: Print a short table instead of the agent-board/cost-day/v1 JSON
 - `--cache <DIR>`: Existing directory that keeps summaries as RUN_ID.json, so a cached run is never downloaded again; omitted by default
@@ -1006,14 +1007,14 @@ Examples:
   Reuse summaries between reads (create the cache directory first):
     agent-board cost --config agent-board.json --date 2026-10-28 --cache cost-cache
 
-  All examples read GitHub and require GH_TOKEN; none publishes a report.
+  All examples read GitHub and need that token; none publishes a report.
 ```
 
 ## agent-board ci-health
 
 Report rolling 30-day CI observations for explicit GitHub repositories and workflow files. Use this for historical first-attempt rates and recurring failure evidence, not supervise health's one-day signature check or latest-main verdict.
 
-Supply --config from a trusted local checkout and GH_TOKEN or GITHUB_TOKEN with read access to the targets' Actions runs, jobs and logs. There is no organization discovery or implicit board scope. The exclusive --until date must be YYYY-MM-DD and no later than today (UTC); it defaults to today's UTC midnight.
+Supply --config from a trusted local checkout and GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token with read access to the targets' Actions runs, jobs and logs. There is no organization discovery or implicit board scope. The exclusive --until date must be YYYY-MM-DD and no later than today (UTC); it defaults to today's UTC midnight.
 
 Prints agent-board/ci-health/v1 JSON to stdout by default; --format human prints a concise summary. Exit zero means a report was produced, not that CI is healthy or coverage complete. Check complete at both report and target levels and display warnings before using rates. Invalid configuration or authentication setup fails the command. Consumers must use JSON, not scrape the human format.
 
@@ -1377,7 +1378,7 @@ Commands:
 
 Probe the inference broker and keep one outage issue open while it is unreachable.
 
-Run from a scheduled workflow that can reach the broker, for example every 15 minutes from the tailnet. GH_TOKEN (the bot's) is required even for preview: it reads the token's login and the open outage issues. Without --apply, each intended write is printed as 'would: ...'; with --apply, open or refresh an outage issue while unreachable, or close it and comment on recovery.
+Run from a scheduled workflow that can reach the broker, for example every 15 minutes from the tailnet. A token is required even for preview, which also takes GITHUB_TOKEN or, outside CI, gh auth token; --apply needs GH_TOKEN (the bot's) or GITHUB_TOKEN in the environment. The probe reads the token's login and the open outage issues. Without --apply, each intended write is printed as 'would: ...'; with --apply, open or refresh an outage issue while unreachable, or close it and comment on recovery.
 
 The probe tries TCP, then one unauthenticated HTTP GET, without redirects or an environment proxy. Each TCP connection attempt and the HTTP request have a 10-second timeout. Any HTTP response, including 401, 404, 500 or a redirect, counts as reachable. The first line is 'broker: reachable' or 'broker: unreachable'. An unreachable broker exits 1 after any writes; other errors also fail the command.
 
