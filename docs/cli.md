@@ -28,6 +28,7 @@ Commands:
 - [`request`](#agent-board-request): Prepare an operator-approved workflow dispatch (no network writes)
 - [`dispatch`](#agent-board-dispatch): Start the job an issue's newest accepted plan comment proposes, once (--dry-run prints the request)
 - [`chat`](#agent-board-chat): Start an interactive hosted session and attach with agentic-job (preview unless --apply)
+- [`tui`](#agent-board-tui): Show the pass's published Needs you list in the terminal (Unix only; read-only)
 - [`pools`](#agent-board-pools): Resolve deployment-owned pool settings (offline; no inference or writes)
 - [`eval`](#agent-board-eval): Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md)
 - [`overlap`](#agent-board-overlap): The open pull requests of -R, of any author, and the implement runs in flight that share a path with a change, with their age and last activity and which drafts are stale, as the dispatch overlap check reads them (read-only; docs/job-plans.md#the-overlap-command)
@@ -637,6 +638,16 @@ Options:
 - `--session-issue <ISSUE>`: Override the publication issue number in the caller repository
 - `--wait-seconds <WAIT_SECONDS>`: Seconds to wait for the address after dispatch (1–1200) (default: `1200`)
 - `--apply`: Start the workflow and attach; by default only preview it
+
+## agent-board tui
+
+Show the pass's published Needs you list in the terminal (Unix only; read-only).
+
+Reads the snapshot on cgwalters-forge/bot-ops#1 with your GitHub token. Uses GH_TOKEN, then GITHUB_TOKEN, then gh auth token outside CI. Requires a foreground terminal and access to the issue. Up/Down scroll, q quits, and Ctrl-Z suspends until resumed with fg. No JSON output or forge writes.
+
+```text
+agent-board tui [OPTIONS]
+```
 
 ## agent-board pools
 

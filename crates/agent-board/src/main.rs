@@ -37,6 +37,8 @@ mod review_setup;
 mod supervise;
 mod triage;
 #[cfg(unix)]
+mod tui;
+#[cfg(unix)]
 mod watch;
 mod why;
 
@@ -171,6 +173,13 @@ enum Command {
     Dispatch(dispatch::FromPlan),
     /// Start an interactive hosted session and attach with agentic-job (preview unless --apply).
     Chat(chat::Chat),
+    /// Show the pass's published Needs you list in the terminal (Unix only; read-only).
+    #[command(
+        long_about = "Show the pass's published Needs you list in the terminal (Unix only; read-only).
+
+Reads the snapshot on cgwalters-forge/bot-ops#1 with your GitHub token. Uses GH_TOKEN, then GITHUB_TOKEN, then gh auth token outside CI. Requires a foreground terminal and access to the issue. Up/Down scroll, q quits, and Ctrl-Z suspends until resumed with fg. No JSON output or forge writes."
+    )]
+    Tui,
     /// Resolve deployment-owned pool settings (offline; no inference or writes).
     Pools(pools::Args),
     /// Summarize an offline role evaluation against its frozen manifest (offline; no inference, dispatch or writes; docs/eval.md).
@@ -852,6 +861,10 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             )
         }
         Command::Chat(args) => chat::run(args, &cli, runtime),
+        #[cfg(unix)]
+        Command::Tui => tui::run(&cli),
+        #[cfg(not(unix))]
+        Command::Tui => bail!("tui is only available on Unix"),
         Command::Overlap(args) => {
             ensure!(
                 cli.snapshot.is_none() && cli.owner.is_none() && cli.project.is_none(),
