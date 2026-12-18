@@ -42,6 +42,10 @@ pub const STATE_SCHEMA: &str = "agent-board/watch-state/v1";
 
 pub const EVENT_SCHEMA: &str = "agent-board/watch-event/v1";
 
+pub const STATUS_SCHEMA: &str = "agent-board/watch-status/v1";
+
+pub const STATE_PART: &str = "state";
+
 /// The requests an hour of reads keeps to on average, at most one read
 /// over: each read waits for the hour's share of what it sent.
 pub const HOURLY_BUDGET: u64 = 300;
@@ -163,6 +167,69 @@ impl fmt::Display for Event {
             plain(&change),
             plain(&self.url)
         )
+    }
+}
+
+/// An opt-in status line, separate from the activity protocol and watermarks.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Status {
+    schema: &'static str,
+    part: String,
+    status: Health,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Health {
+    Error,
+    Recovered,
+}
+
+impl Status {
+    pub fn error(part: &str) -> Self {
+        Self::new(part, Health::Error)
+    }
+
+    fn new(part: &str, status: Health) -> Self {
+        Self {
+            schema: STATUS_SCHEMA,
+            part: part.to_owned(),
+            status,
+        }
+    }
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let status = match self.status {
+            Health::Error => "error",
+            Health::Recovered => "recovered",
+        };
+        write!(
+            f,
+            "{}\t{}\t{status}",
+            self.schema,
+            super::plain_text(&self.part)
+        )
+    }
+}
+
+/// In-memory history for the current scope only. Successful reads clear
+/// the failure marker for their own part, even if they list no activity.
+#[derive(Default)]
+struct ReadHealth {
+    failed: BTreeSet<String>,
+    lines: Vec<Status>,
+}
+
+impl ReadHealth {
+    fn observe(&mut self, part: &str, ok: bool) {
+        if !ok {
+            self.failed.insert(part.to_owned());
+            self.lines.push(Status::error(part));
+        } else if self.failed.remove(part) {
+            self.lines.push(Status::new(part, Health::Recovered));
+        }
     }
 }
 
@@ -320,12 +387,13 @@ fn events(diff: &Diff, run_targets: Option<&BTreeSet<String>>) -> Vec<Event> {
 /// part that fails, but for a rejected token or a rate limit, which fail
 /// the read, is reported on stderr and left as it was, to be read again
 /// next time.
-pub fn step<C: Rest + Transport>(
+fn step<C: Rest + Transport>(
     client: &C,
     scope: &Scope,
     state: &mut State,
     now: OffsetDateTime,
     run_targets: Option<&BTreeSet<String>>,
+    mut health: Option<&mut ReadHealth>,
 ) -> Result<(Vec<Event>, Duration)> {
     let one = |repositories, runs| Scope {
         repositories,
@@ -344,15 +412,21 @@ pub fn step<C: Rest + Transport>(
     // Forget each line once no window of its part, as the state has it
     // before this read, can list its change again: the line was printed at
     // most SKEW before the change's time on the forge's clock.
-    let mut windows = BTreeMap::new();
-    for (part, _) in &parts {
-        let mark = match part.as_str() {
-            RUNS_PART => state.changes.runs.clone(),
-            name => state.changes.repositories.get(name).cloned(),
-        };
-        let start = diff::window(&mut mark.unwrap_or_default(), part, now)?;
-        windows.insert(part.clone(), format_time(parse_time(&start)? - SKEW)?);
+    let windows = parts
+        .iter()
+        .map(|(part, _)| {
+            let mark = match part.as_str() {
+                RUNS_PART => state.changes.runs.clone(),
+                name => state.changes.repositories.get(name).cloned(),
+            };
+            let start = diff::window(&mut mark.unwrap_or_default(), part, now)?;
+            Ok((part.clone(), format_time(parse_time(&start)? - SKEW)?))
+        })
+        .collect::<Result<BTreeMap<_, _>>>();
+    if let Some(health) = &mut health {
+        health.observe(STATE_PART, windows.is_ok());
     }
+    let windows = windows?;
     // A part out of scope keeps its lines as long as it keeps its watermark,
     // so that coming back into scope does not print them again.
     state.reported.retain(|key, at| {
@@ -371,7 +445,11 @@ pub fn step<C: Rest + Transport>(
     let mut fresh = vec![];
     for (part, scope) in &parts {
         let mut changes = state.changes.clone();
-        let diff = match diff::read(&charged, scope, &mut changes, now) {
+        let read = diff::read(&charged, scope, &mut changes, now);
+        if let Some(health) = &mut health {
+            health.observe(part, read.is_ok());
+        }
+        let diff = match read {
             Ok(diff) => diff,
             // Reading the other parts under a rate limit would only be
             // refused too, and GitHub may answer more with a longer one.
@@ -443,16 +521,17 @@ fn pace(sent: usize) -> Duration {
 #[derive(Default)]
 pub struct Options<'a> {
     pub once: bool,
+    pub status: bool,
     /// Lower-case repositories to match against dispatch run targets, or all
     /// runs if absent. The repository reads themselves are set by `Scope`.
     pub run_targets: Option<&'a BTreeSet<String>>,
 }
 
-/// Read until `wait` says to stop, or with `once` until a read has lines.
-/// `publish` prints each read's lines and saves the state they leave; it
-/// failing (a closed pipe) or a rejected token ends the loop with an error,
-/// where any other failure waits [`FAILURE_WAIT`] and reads again, from the
-/// state before the failed read.
+/// Read until `wait` says to stop, or with `once` until a read has activity.
+/// `publish` prints status and activity lines and saves state if supplied.
+/// Aborted reads can publish opt-in status but never save state. A publication
+/// failure or rejected token ends the loop. Other aborted reads wait
+/// [`FAILURE_WAIT`] and retry from the state before the failed read.
 pub fn run<C: Rest + Transport>(
     client: &C,
     scope: &Scope,
@@ -460,22 +539,44 @@ pub fn run<C: Rest + Transport>(
     options: Options<'_>,
     now: impl Fn() -> OffsetDateTime,
     mut wait: impl FnMut(Duration) -> bool,
-    mut publish: impl FnMut(&[Event], &State) -> Result<()>,
+    mut publish: impl FnMut(&[Status], &[Event], Option<&State>) -> Result<()>,
 ) -> Result<()> {
+    let mut health = options.status.then(ReadHealth::default);
     loop {
         let mut next = state.clone();
-        let delay = match step(client, scope, &mut next, now(), options.run_targets) {
+        let read = step(
+            client,
+            scope,
+            &mut next,
+            now(),
+            options.run_targets,
+            health.as_mut(),
+        );
+        let status = health
+            .as_mut()
+            .map_or_else(Vec::new, |health| std::mem::take(&mut health.lines));
+        let delay = match read {
             Ok((events, delay)) => {
-                publish(&events, &next)?;
+                publish(&status, &events, Some(&next))?;
                 *state = next;
                 if options.once && !events.is_empty() {
                     return Ok(());
                 }
                 delay
             }
-            Err(error) if error.is::<AuthenticationRequired>() => return Err(error),
+            Err(error) if error.is::<AuthenticationRequired>() => {
+                if !status.is_empty()
+                    && let Err(output) = publish(&status, &[], None)
+                {
+                    eprintln!("watch: {output:#}");
+                }
+                return Err(error);
+            }
             Err(error) => {
                 eprintln!("watch: {error:#}");
+                if !status.is_empty() {
+                    publish(&status, &[], None)?;
+                }
                 FAILURE_WAIT
             }
         };

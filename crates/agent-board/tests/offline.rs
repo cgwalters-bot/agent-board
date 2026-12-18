@@ -3451,6 +3451,109 @@ fn watch_rejects_unused_options_before_reading() {
 }
 
 #[test]
+#[cfg(unix)]
+fn watch_reports_terminal_config_and_state_errors_only_with_status() {
+    let config = include_str!("../../../fixtures/pass/config-v1.json");
+    for (part, config, state) in [("config", "{", None), ("state", config, Some("{"))] {
+        let dir = std::env::temp_dir().join(format!("watch-bad-{part}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        std::fs::write(&config_path, config).unwrap();
+        if let Some(state) = state {
+            std::fs::write(dir.join("watch.json"), state).unwrap();
+        }
+        for status in [false, true] {
+            let mut cmd = command();
+            cmd.args(["watch", "--once", "--json", "--config"])
+                .arg(&config_path)
+                .arg("--state")
+                .arg(&dir);
+            if status {
+                cmd.arg("--status");
+            }
+            let output = cmd
+                .timeout(std::time::Duration::from_secs(5))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            if status {
+                assert_watch_error_status(&output.stdout, part);
+            } else {
+                assert!(output.stdout.is_empty());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn assert_watch_error_status(stdout: &[u8], part: &str) {
+    let line: serde_json::Value = serde_json::from_slice(stdout).unwrap();
+    assert_eq!(
+        line,
+        serde_json::json!({
+            "schema": "agent-board/watch-status/v1", "part": part, "status": "error"
+        })
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn watch_reports_a_state_save_failure_without_replacing_prior_state() {
+    // The credential helper runs after state load. Make the path unavailable
+    // for the save without changing the prior file or relying on permissions.
+    let (dir, _) = stub_gh(
+        "watch-save",
+        r#"rm "$WATCH_STATE" && : > "$WATCH_STATE" || exit 1"#,
+    );
+    let prior_dir = dir.join("prior");
+    std::fs::create_dir(&prior_dir).unwrap();
+    let prior_path = prior_dir.join("watch.json");
+    let prior = board_forge::watch::changes::State::default()
+        .to_json()
+        .unwrap()
+        .to_string();
+    std::fs::write(&prior_path, &prior).unwrap();
+    let state_dir = dir.join("state");
+    std::os::unix::fs::symlink(&prior_dir, &state_dir).unwrap();
+    // A failed run listing is nonfatal and the poll still attempts to save.
+    let config = dir.join("config.json");
+    std::fs::write(
+        &config,
+        r#"{"operator":"owner","bot":"worker","dispatchRepo":"example/control","dispatchWorkflow":"dispatch.yml"}"#,
+    )
+    .unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let output = command()
+        .args(["watch", "--once", "--json", "--status", "--config"])
+        .arg(&config)
+        .arg("--state")
+        .arg(&state_dir)
+        .env("WATCH_STATE", &state_dir)
+        .env("PATH", path)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("https_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .timeout(std::time::Duration::from_secs(5))
+        .output()
+        .unwrap();
+    let saved = std::fs::read_to_string(prior_path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(state_dir.to_str().unwrap()), "{stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{stdout}");
+    assert_watch_error_status(lines[0].as_bytes(), "runs");
+    assert_watch_error_status(lines[1].as_bytes(), "state");
+    assert_eq!(saved, prior);
+}
+
+#[test]
 fn cli_reference_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md");
     let output = command().arg("help-markdown").assert().success();

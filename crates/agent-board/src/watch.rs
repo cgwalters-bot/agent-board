@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use board_forge::changes::diff::Workflow;
 use board_forge::github::{NotificationsReader, Transport};
 use board_forge::poll::Rest;
-use board_forge::watch::changes::{self, Event, ReadOnly, State};
+use board_forge::watch::changes::{self, Event, ReadOnly, STATE_PART, State, Status};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -31,7 +31,7 @@ pub fn run(args: &Watch, json: bool, runtime: &Runtime) -> Result<()> {
                 std::thread::sleep(delay);
                 true
             },
-            move |events| write_events(events, json, std::io::stdout().lock()),
+            move |status, events| write_lines(status, events, json, std::io::stdout().lock()),
         )
     })
 }
@@ -59,79 +59,126 @@ fn run_with_changes(
 }
 
 /// Watch the changes diff of `--config` until SIGTERM, or with `--once`
-/// until a read prints a line, saving the state after each read's lines.
+/// until a read prints activity, saving the state after each read's lines.
 fn run_changes<C: Rest + Transport>(
     args: &Watch,
     runtime: &Runtime,
     make_client: impl FnOnce() -> Result<C> + Send + 'static,
     now: impl Fn() -> OffsetDateTime + Send + 'static,
     wait: impl FnMut(Duration) -> bool + Send + 'static,
-    mut output: impl FnMut(&[Event]) -> Result<()> + Send + 'static,
+    mut output: impl FnMut(&[Status], &[Event]) -> Result<()> + Send + 'static,
 ) -> Result<()> {
-    let config = crate::changes::load_config(args.config.as_deref())?;
-    let dir = crate::changes::state_dir(args.state.as_deref())?;
+    let status = args.status;
+    let config = report_failure(status, "config", &mut output, || {
+        crate::changes::load_config(args.config.as_deref())
+    })?;
     let requested = args.repositories.clone();
     let selected: BTreeSet<_> = requested.iter().map(|r| r.to_ascii_lowercase()).collect();
-    let path = if selected.is_empty() {
-        dir.join(STATE_FILE)
-    } else {
-        // A selection must not acknowledge any other selection's events.
-        // Hash the set for a fixed-length name independent of order and case.
-        let key = Sha256::digest(serde_json::to_vec(&selected)?);
-        dir.join(format!("watch-{key:x}.json"))
-    };
-    let mut state = match crate::changes::load_json(&path)? {
-        Some(value) => State::from_json(&value).with_context(|| format!("{}", path.display()))?,
-        None => State::default(),
-    };
+    let (path, mut state) = report_failure(status, STATE_PART, &mut output, || {
+        let dir = crate::changes::state_dir(args.state.as_deref())?;
+        let path = if selected.is_empty() {
+            dir.join(STATE_FILE)
+        } else {
+            // A selection must not acknowledge any other selection's events.
+            // Hash the set for a fixed-length name independent of order and case.
+            let key = Sha256::digest(serde_json::to_vec(&selected)?);
+            dir.join(format!("watch-{key:x}.json"))
+        };
+        let state = match crate::changes::load_json(&path)? {
+            Some(value) => {
+                State::from_json(&value).with_context(|| format!("{}", path.display()))?
+            }
+            None => State::default(),
+        };
+        Ok((path, state))
+    })?;
     let once = args.once;
     runtime.block_on(until_terminated(move || {
-        let client = ReadOnly(make_client()?);
+        let client = ReadOnly(report_failure(status, "client", &mut output, make_client)?);
         let runs = (!config.dispatch_repo.is_empty()).then(|| Workflow {
             repository: config.dispatch_repo.clone(),
             file: config.dispatch_workflow.clone(),
         });
-        let mut scope = crate::changes::scope(config, &client)?;
-        scope.runs = runs;
         let run_targets = (!selected.is_empty()).then_some(&selected);
-        if let Some(selected) = run_targets {
-            for repo in &requested {
-                ensure!(
-                    scope
-                        .repositories
-                        .iter()
-                        .any(|r| r.name.eq_ignore_ascii_case(repo)),
-                    "watch: repository {repo:?} is not followed by the configuration"
-                );
+        let scope = report_failure(status, "scope", &mut output, || {
+            let mut scope = crate::changes::scope(config, &client)?;
+            scope.runs = runs;
+            if let Some(selected) = run_targets {
+                for repo in &requested {
+                    ensure!(
+                        scope
+                            .repositories
+                            .iter()
+                            .any(|r| r.name.eq_ignore_ascii_case(repo)),
+                        "watch: repository {repo:?} is not followed by the configuration"
+                    );
+                }
+                scope
+                    .repositories
+                    .retain(|r| selected.contains(&r.name.to_ascii_lowercase()));
             }
-            scope
-                .repositories
-                .retain(|r| selected.contains(&r.name.to_ascii_lowercase()));
-        }
+            Ok(scope)
+        })?;
         changes::run(
             &client,
             &scope,
             &mut state,
-            changes::Options { once, run_targets },
+            changes::Options {
+                once,
+                status,
+                run_targets,
+            },
             now,
             wait,
-            |events, state| {
-                output(events)?;
-                crate::changes::save_json(&path, &state.to_json()?)
+            |lines, events, state| {
+                output(lines, events)?;
+                if let Some(state) = state {
+                    report_failure(status, STATE_PART, &mut output, || {
+                        crate::changes::save_json(&path, &state.to_json()?)
+                    })?;
+                }
+                Ok(())
             },
         )
     }))
 }
 
-fn write_events(events: &[Event], json: bool, mut out: impl Write) -> Result<()> {
-    for event in events {
+/// Report a terminal failure without replacing the error the CLI diagnoses.
+fn report_failure<T>(
+    status: bool,
+    part: &str,
+    output: &mut impl FnMut(&[Status], &[Event]) -> Result<()>,
+    work: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let result = work();
+    if status
+        && result.is_err()
+        && let Err(error) = output(&[Status::error(part)], &[])
+    {
+        eprintln!("watch: {error:#}");
+    }
+    result
+}
+
+fn write_lines(status: &[Status], events: &[Event], json: bool, mut out: impl Write) -> Result<()> {
+    fn write_line(
+        out: &mut impl Write,
+        line: &(impl serde::Serialize + std::fmt::Display),
+        json: bool,
+    ) -> Result<()> {
         if json {
-            serde_json::to_writer(&mut out, event)?;
+            serde_json::to_writer(&mut *out, line)?;
             writeln!(out)
         } else {
-            writeln!(out, "{event}")
+            writeln!(out, "{line}")
         }
-        .context("write a line")?;
+        .context("write a line")
+    }
+    for line in status {
+        write_line(&mut out, line, json)?;
+    }
+    for event in events {
+        write_line(&mut out, event, json)?;
     }
     out.flush().context("write a line")
 }
@@ -277,7 +324,7 @@ mod tests {
                 || Ok(Recorded(0)),
                 || board_forge::changes::parse_time("2026-12-17T16:02:00Z").unwrap(),
                 |_| false,
-                move |events| write_events(events, json, &mut out),
+                move |status, events| write_lines(status, events, json, &mut out),
             )
         })
         .unwrap();
@@ -388,7 +435,7 @@ mod tests {
                         assert!(quiet);
                         false
                     },
-                    move |events| write_events(events, true, &mut out),
+                    move |status, events| write_lines(status, events, true, &mut out),
                 )
             });
             let mut items: Vec<_> = std::fs::read_to_string(output)

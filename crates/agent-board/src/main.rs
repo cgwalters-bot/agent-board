@@ -357,7 +357,10 @@ struct Watch {
     /// Where --config's watermarks are kept: watch.json, or a separate file per --repo selection [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board].
     #[arg(long, value_name = "DIR", requires = "config")]
     state: Option<PathBuf>,
-    /// Exit after the first read that prints a line.
+    /// With --config, also print errors and recoveries as separate watch-status/v1 lines.
+    #[arg(long, requires = "config")]
+    status: bool,
+    /// Exit after the first read that prints activity (not status).
     #[arg(long, requires = "config")]
     once: bool,
     /// The global --json, which clap fills here too, hidden so that help

@@ -19,6 +19,15 @@ instead prints what [`changes`](docs/changes.md#watching-changes) reads: pull
 requests opened, reviewed, pushed, merged or closed, and dispatch runs that
 finished, each once.
 
+Add `--status` to distinguish a quiet poll from a failed one:
+
+```sh
+agent-board watch --config pass.json --json --status
+```
+
+Status lines use `agent-board/watch-status/v1`; leave off `--status` to read
+only `agent-board/watch-event/v1` activity.
+
 With a plan writer's token, this previews, as JSON, the run a brief would
 start; `--apply` posts the plan and starts it
 ([from a brief](docs/job-plans.md#from-a-brief)):

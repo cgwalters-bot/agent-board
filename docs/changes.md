@@ -148,8 +148,8 @@ without a verdict), `head HEAD`,
 checks, which the diff follows until they settle, settle as failed and the
 same read lists no verdict on that head: that is how a reader learns of a
 review job that died without a verdict. Watch treats approvals and requests
-for changes as verdicts; it does not read review bodies. `--once` exits after the first read
-that prints a line, so a session can wait on it.
+for changes as verdicts; it does not read review bodies. `--once` exits after
+the first read that prints activity, not status, so a session can wait on it.
 
 Repeat `--repo OWNER/REPO` to watch only the selected repositories, for example
 `agent-board watch --config pass.json --repo example/api --repo example/web`.
@@ -191,12 +191,23 @@ output ends it.
 
 ### JSON lines
 
-Each JSON line has `schema: "agent-board/watch-event/v1"`, `item`, `change`,
+Each activity line has `schema: "agent-board/watch-event/v1"`, `item`, `change`,
 `detail`, and `url`. `change` is one of `opened`, `verdict`, `old_verdict`,
 `comment`, `head`, `checks_failed`, `merged`, `closed`, or `run_ended`.
 `detail` is human-readable. When applicable, `by` gives the author or
 reviewer, `state` the review or check state or run conclusion, `commit` the
 abbreviated commit, and `head` the observed head alongside a review.
+
+With `--status`, watch also prints `error` on failed reads and `recovered`
+on the first successful read of the same part. A part is a repository name,
+`runs`, or `state`; terminal setup errors can also name `config`, `client`,
+or `scope`. A state save failure reports `state` and exits with an error.
+Diagnostics still go to stderr. Status does not advance watermarks and its
+history does not survive a restart.
+
+Status JSON lines have `schema: "agent-board/watch-status/v1"`, `part`, and
+`status`. In TSV the same three fields appear in that order. Without
+`--status`, stdout contains only activity lines.
 
 ## Limits
 
