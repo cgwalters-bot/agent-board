@@ -2719,6 +2719,8 @@ struct PublishingForge {
     /// The head repository's `bot/promote/*` branch: absent until a fake
     /// rewrite pushes it, or a scenario plants it.
     promote_ref: Rc<RefCell<Option<String>>>,
+    /// The head commit's message on that branch, if not the approved one's.
+    pushed_message: Option<String>,
     /// Upstream PRs listed for that branch.
     promoted: RefCell<Vec<Value>>,
     publication_checks: Value,
@@ -2874,23 +2876,34 @@ impl Rest for PublishingForge {
                     .any(|r| r["request"]["get"] == url)
             })
         {
-            let branch = self
-                .replay
-                .get(
-                    &format!("{API}repos/composefs/composefs-rs/branches/main"),
-                    None,
-                )?
-                .body;
-            assert_eq!(branch["commit"]["sha"], base);
             let refname = encode(&format!(
                 "cgwalters-bot:{}",
                 self.fresh["head"]["ref"].as_str().unwrap()
             ));
             let mut compare = self.replay.get(&format!("{API}repos/composefs/composefs-rs/compare/main...{refname}?per_page=100&page=1"), None)?.body;
-            assert_eq!(
-                compare["commits"].as_array().unwrap().last().unwrap()["sha"],
-                head
-            );
+            let last = compare["commits"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap();
+            if self.promote_ref.borrow().as_deref() == Some(head) {
+                // A pushed rewrite: the approved commits replayed on `base`.
+                last["sha"] = json!(head);
+                if let Some(message) = &self.pushed_message {
+                    last["commit"]["message"] = json!(message);
+                }
+                compare["merge_base_commit"]["sha"] = json!(base);
+            } else {
+                assert_eq!(last["sha"], head);
+                let branch = self
+                    .replay
+                    .get(
+                        &format!("{API}repos/composefs/composefs-rs/branches/main"),
+                        None,
+                    )?
+                    .body;
+                assert_eq!(branch["commit"]["sha"], base);
+            }
             compare["base_commit"]["sha"] = json!(base);
             Some(compare)
         } else if let Some(compare) = fork_comparison(&self.replay, url) {
@@ -3085,6 +3098,7 @@ fn publication() -> (PublishingForge, Config) {
         returned_number: false,
         late_reviews: None,
         promote_ref: Rc::new(RefCell::new(None)),
+        pushed_message: None,
         promoted: RefCell::new(vec![]),
         publication_checks: json!({"contexts":{"totalCount":1,"nodes":[{
             "__typename":"CheckRun","databaseId":1,"name":"ci","status":"COMPLETED","conclusion":"SUCCESS",
@@ -3123,6 +3137,101 @@ fn metadata_only_preview_and_publication_use_the_parent_default() {
     assert!(forge.writes.borrow().is_empty());
     assert!(apply(&forge, &config, forge.replay.now, 3).unwrap()[0].starts_with("promoted"));
     assert_eq!(forge.writes.borrow()[1].2["base"], "main");
+}
+
+/// agent-board#1504: each commit's message, as it would be published, holds
+/// preview and publication alike on a fork-only reference, an internal
+/// trailer or a run's fence or marker, naming the commit and line; ordinary
+/// trailers, prose and URLs pass.
+#[test]
+fn commit_messages_hold_fork_only_text() {
+    const SIGNOFF: &str = "Signed-off-by: Preview fixture <preview@example.invalid>";
+    let trailers = "Co-authored-by: Someone <someone@example.invalid>\nReviewed-by: Other <other@example.invalid>\nAssisted-by: AI\nGenerated-by: https://github.com/cgwalters/#llms";
+    for (message, held) in [
+        (format!("Implement\n\nWork.\n\n{trailers}\n{SIGNOFF}"), None),
+        ("Fix session handback".into(), None),
+        ("Fix the handback validator".into(), None),
+        // Run wording is ordinary prose; only a run's structure holds.
+        (
+            "Implement\n\nLeft undone: the second commit.\nThe history remains UNDONE.\nHandback validator passed; see the checkpoint.".into(),
+            None,
+        ),
+        (
+            format!(
+                "Implement\n\nSee [the guide](https://example.org/guide(v2)#2026), <https://example.org/guide(v2)#2026> or guide=https://example.org/guide#2026.\nAlso https://example.org/a(b#2026) and (https://example.org/a(b#2026)).\n\n{trailers}"
+            ),
+            None,
+        ),
+        // Promote's sign-off is added, not counted as a problem.
+        (format!("Implement\n\n{trailers}"), None),
+        (
+            "Implement\n\nPart of https://github.com/cgwalters-forge/tracker/issues/12".into(),
+            Some(
+                "line 3: text references cgwalters-forge/tracker, inside the midstream, which upstream readers cannot follow",
+            ),
+        ),
+        (
+            "Implement\n\nFixes: #236".into(),
+            Some("line 3: text has a bare #N reference that changes repository upstream"),
+        ),
+        (
+            format!("Implement\n\nWork.\n\nagent-RUN: https://example.invalid/runs/1\n{SIGNOFF}"),
+            Some("line 5: internal trailer `Agent-run:`"),
+        ),
+        (
+            "Implement\n\n```checkpoint\n{\"reason\": \"budget\"}\n```".into(),
+            Some("line 3: run note fence `checkpoint`"),
+        ),
+        (
+            "Implement\n\nWork.\n\n  ~~~~ agent-board-plan\n{}\n~~~~".into(),
+            Some("line 5: run note fence `agent-board-plan`"),
+        ),
+        (
+            "Implement\n\n```agent-board-recommendation\n{}\n```".into(),
+            Some("line 3: run note fence `agent-board-recommendation`"),
+        ),
+        (
+            "Implement\n\nWork. <!-- agentic-job-applied: 1/0/abc -->".into(),
+            Some("line 3: run marker `<!-- agentic-job-`"),
+        ),
+        (
+            "Implement\n\n<!-- gh-aw-workflow-id: agentic-job -->".into(),
+            Some("line 3: run marker `<!-- gh-aw-`"),
+        ),
+    ] {
+        let (mut forge, config) = publication();
+        let compare = body(&mut forge.replay, "/compare/");
+        let mut first = compare["commits"][0].clone();
+        let mut second = first.clone();
+        first["sha"] = json!("a".repeat(40));
+        second["parents"] = json!([{"sha":first["sha"]}]);
+        second["commit"]["message"] = json!(message);
+        compare["commits"] = json!([first, second]);
+        compare["ahead_by"] = json!(2);
+        compare["total_commits"] = json!(2);
+        let preview = preview(&forge, &config, forge.replay.now).unwrap();
+        let mut git = FakeRewrite::new(&forge);
+        let applied = publish::apply_with(&forge, &config, forge.replay.now, 4, &mut git).unwrap();
+        let Some(held) = held else {
+            assert!(
+                preview[0].starts_with("would promote"),
+                "{message}: {preview:?}"
+            );
+            assert!(applied[0].starts_with("promoted"), "{message}: {applied:?}");
+            continue;
+        };
+        let reason = format!(
+            ": commit {} (Implement), {held}; fix the message in the fork",
+            &HEAD[..7]
+        );
+        for lines in [&preview, &applied] {
+            assert!(
+                lines[0].starts_with("hold promote") && lines[0].ends_with(&reason),
+                "{message}: {lines:?}"
+            );
+        }
+        assert!(forge.writes.borrow().is_empty(), "{message}");
+    }
 }
 
 /// A second hypothetical PR on another branch, derived from exactly the
@@ -3495,6 +3604,11 @@ fn publish_creates_or_updates_exact_text_and_one_fork_receipt() {
             source_evidence(&mut forge.replay, "cgwalters-bot", PUSH);
         }
         if existing {
+            if !author_reference {
+                body(&mut forge.replay, "/compare/")["commits"][0]["commit"]["message"] = json!(
+                    "Implement\n\nFixes: #236\n\nSigned-off-by: Preview fixture <preview@example.invalid>"
+                );
+            }
             let mut pr = upstream_pr();
             pr["base"] = json!({"ref":"main","repo":{"full_name":"composefs/composefs-rs"}});
             *upstream(&mut forge.replay) = json!([pr]);
@@ -4162,37 +4276,61 @@ fn publication_never_waits_for_fork_ci() {
     }
 }
 
+/// A retained rewrite resumes on the messages read at its pushed head, and
+/// holds, its branch kept, when one of them has a fork-only reference.
 #[test]
 fn retained_publication_without_checks_resumes_without_a_rebase() {
-    let (mut forge, config) = publication();
-    body(&mut forge.replay, "/compare/")["behind_by"] = json!(1);
-    forge.publication_checks = Value::Null;
-    // A previous invocation pushed its branch but lost the upstream response.
-    forge.fail = Some(2);
-    let mut git = FakeRewrite::new(&forge);
-    assert!(publish::apply_with(&forge, &config, forge.replay.now, 4, &mut git).is_err());
-    let writes = forge.writes.take();
-    assert_eq!(writes.len(), 3);
-    comments(&mut forge.replay)
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "id":99,"user":{"login":"cgwalters-bot"},"created_at":COMMAND,"updated_at":COMMAND,
-            "body":writes.last().unwrap().2["body"]
-        }));
-    sync_metadata(&mut forge.replay);
-    forge.fail = None;
-    let second = publish::apply_with(&forge, &config, forge.replay.now, 3, &mut git).unwrap();
-    assert_eq!(second.len(), 1, "{second:?}");
-    assert!(
-        second[0].starts_with(&format!("promoted {REPO}#34")),
-        "{second:?}"
-    );
-    assert_eq!(git.prepared.len(), 1);
-    let writes = forge.writes.borrow();
-    assert_eq!(writes.len(), 3);
-    assert!(writes[0].1.ends_with("/issues/comments/99"));
-    assert!(forge.checked_heads.borrow().is_empty());
+    for pushed in [
+        None,
+        Some(
+            "Implement\n\nFixes: #236\n\nSigned-off-by: Preview fixture <preview@example.invalid>",
+        ),
+    ] {
+        let (mut forge, config) = publication();
+        body(&mut forge.replay, "/compare/")["behind_by"] = json!(1);
+        forge.publication_checks = Value::Null;
+        // A previous invocation pushed its branch but lost the upstream response.
+        forge.fail = Some(2);
+        let mut git = FakeRewrite::new(&forge);
+        assert!(publish::apply_with(&forge, &config, forge.replay.now, 4, &mut git).is_err());
+        let writes = forge.writes.take();
+        assert_eq!(writes.len(), 3);
+        comments(&mut forge.replay)
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":99,"user":{"login":"cgwalters-bot"},"created_at":COMMAND,"updated_at":COMMAND,
+                "body":writes.last().unwrap().2["body"]
+            }));
+        sync_metadata(&mut forge.replay);
+        forge.fail = None;
+        forge.pushed_message = pushed.map(str::to_owned);
+        let published = forge.promote_ref.borrow().clone().unwrap();
+        let second = publish::apply_with(&forge, &config, forge.replay.now, 3, &mut git).unwrap();
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(git.prepared.len(), 1);
+        assert_eq!(git.pushes, 1);
+        assert_eq!(forge.promote_ref.borrow().as_ref(), Some(&published));
+        assert!(forge.checked_heads.borrow().is_empty());
+        let writes = forge.writes.borrow();
+        if pushed.is_some() {
+            assert_eq!(
+                second[0],
+                format!(
+                    "hold promote {REPO}#34: commit {} (Implement), line 3: text has a bare #N reference that changes repository upstream; fix the message in the fork",
+                    &published[..7]
+                )
+            );
+            assert!(writes.is_empty());
+        } else {
+            assert!(
+                second[0].starts_with(&format!("promoted {REPO}#34")),
+                "{second:?}"
+            );
+            assert_eq!(writes.len(), 3);
+            assert!(writes[0].1.ends_with("/issues/comments/99"));
+        }
+    }
 }
 
 /// The fork's own marker commit under the PR's, zero behind: the PR's base,
@@ -4738,7 +4876,10 @@ fn pending_direct_can_confirm_a_verified_pr_after_upstream_advances() {
         pr["draft"] = json!(true);
         *upstream(&mut forge.replay) = json!([pr]);
         advance_base(&mut forge);
-        body(&mut forge.replay, "/compare/")["behind_by"] = json!(1);
+        let compare = body(&mut forge.replay, "/compare/");
+        compare["behind_by"] = json!(1);
+        // Model a draft published before the commit-message gate existed.
+        compare["commits"][0]["commit"]["message"] = json!("Implement\n\nFixes: #236");
         if rewind {
             // The comparison that proved no fork-only commits must still
             // hold when the recovered draft is confirmed.

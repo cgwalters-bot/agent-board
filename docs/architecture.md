@@ -438,6 +438,17 @@ draft-only publication below are unchanged by this.
   `#N` references, closing references to the fork and any other reference
   into the midstream owner (the fork, its tracker) hold, in the title or the
   body as it would be published (see the source line below); they never get rewritten.
+  Each commit to publish is checked too, its message as published (with the
+  sign-off a replay adds): the same reference check line by line, trailer
+  values included, then the internal trailer keys and a run's structural
+  notes (its `checkpoint`, `agent-board-plan` or `agent-board-recommendation`
+  fence, or an agentic-job or gh-aw HTML comment marker) listed in
+  `promote/text.rs` (agent-board#1504). Run wording is not matched: ordinary
+  prose uses it too. A hit holds preview and `--apply` alike, naming the
+  commit's short hash, subject, line and rule, for a person to fix in the
+  fork; the message is never rewritten. A rewrite already pushed without its
+  upstream PR resumes only after its messages, read at the receipt's pinned
+  head, pass the same check.
    All reads use the existing budget and complete bounded pagination (ten
    100-row pages); unreadable/incomplete evidence holds.
    The source issue may carry one whole `Upstream: #N` line. Only the number

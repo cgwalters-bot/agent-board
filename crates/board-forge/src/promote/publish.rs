@@ -58,6 +58,36 @@ fn recorded_onto(
     Ok((onto, tip))
 }
 
+/// Check the messages of a rewrite pushed for `record` without its upstream
+/// PR, as published: read at its pinned head, with the sign-off of the run
+/// that pushed it, so that resuming it publishes nothing unchecked.
+fn pushed_messages(
+    client: &impl Rest,
+    (repo, target): (&str, &pass::promote::Fork),
+    record: &Promoting,
+    onto: &str,
+    commits: &rewrite::Commits,
+) -> Result<()> {
+    let published = &record.published_oid;
+    let compare = comparison(
+        client,
+        &format!("repos/{}/compare/{onto}...{published}", target.upstream),
+        published,
+    )
+    .with_context(|| format!("reading the commits pushed to {}", record.published_branch))?;
+    let rows = compare["commits"]
+        .as_array()
+        .context("missing pushed commits")?;
+    ensure!(
+        compare["base_commit"]["sha"] == onto
+            && compare["merge_base_commit"]["sha"] == onto
+            && rows.len() == commits.rows().len(),
+        "rewrite pushed to {} does not carry the approved commits on {onto}",
+        record.published_branch
+    );
+    message_rows(repo, &target.upstream, rows, None)
+}
+
 /// Bound the Git replay used to validate a confirmed receipt without a cut.
 const MIGRATION_COMMITS: usize = 10;
 
@@ -627,6 +657,15 @@ fn prepare<C: Rest + Transport>(
                             &record.published_branch,
                         )?;
                         ensure!(existing.len() <= 1, "multiple upstream pull requests");
+                        if existing.is_empty() {
+                            pushed_messages(
+                                client,
+                                (repo, target),
+                                &record,
+                                &onto,
+                                &range.commits,
+                            )?;
+                        }
                         Some(Publication {
                             published: record.published_oid,
                             branch: record.published_branch,
@@ -649,7 +688,15 @@ fn prepare<C: Rest + Transport>(
                 Some(what) => what,
                 None => {
                     match rebuild(
-                        client, config, target, &fresh, &head, &range, max_writes, git, None,
+                        client,
+                        config,
+                        (repo, target),
+                        &fresh,
+                        &head,
+                        &range,
+                        max_writes,
+                        git,
+                        None,
                     )? {
                         Ok(what) => what,
                         Err(needed) => return Ok(Step::Held(held(repo, number, needed))),
@@ -674,7 +721,15 @@ fn prepare<C: Rest + Transport>(
                 );
             }
             match rebuild(
-                client, config, target, &fresh, &head, &range, max_writes, git, None,
+                client,
+                config,
+                (repo, target),
+                &fresh,
+                &head,
+                &range,
+                max_writes,
+                git,
+                None,
             )? {
                 Ok(what) => what,
                 Err(needed) => return Ok(Step::Held(held(repo, number, needed))),
@@ -871,7 +926,7 @@ fn repair<C: Rest + Transport>(
     let result = rebuild(
         client,
         config,
-        target,
+        (repo, target),
         fresh,
         head,
         range,
@@ -899,7 +954,7 @@ fn repair<C: Rest + Transport>(
 fn rebuild<C: Rest + Transport>(
     client: &C,
     config: &Config,
-    target: &pass::promote::Fork,
+    (repo, target): (&str, &pass::promote::Fork),
     fresh: &Value,
     head: &str,
     range: &Range,
@@ -926,6 +981,7 @@ fn rebuild<C: Rest + Transport>(
         return Ok(Err(needed));
     }
     let (published, branch) = if rewriting {
+        commit_messages(config, repo, &target.upstream, &range.commits)?;
         ensure!(
             upstream_pulls(client, &target.upstream, owner, original_branch)?.is_empty(),
             "existing upstream PR needs manual migration before rewriting"
@@ -948,6 +1004,11 @@ fn rebuild<C: Rest + Transport>(
     };
     let existing = upstream_pulls(client, &target.upstream, owner, &branch)?;
     ensure!(existing.len() <= 1, "multiple upstream pull requests");
+    // An existing direct PR must already have the approved head (verified
+    // by prepare). Updating its text does not publish the commits again.
+    if !rewriting && existing.is_empty() {
+        commit_messages(config, repo, &target.upstream, &range.commits)?;
+    }
     Ok(Ok(Publication {
         published,
         branch,
