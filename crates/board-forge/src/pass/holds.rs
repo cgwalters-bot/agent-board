@@ -1158,7 +1158,7 @@ pub fn alarm(snapshot: &mut Snapshot, previous: Option<&Value>, watch: &Watch) -
 }
 
 /// How much of one source of the needs-you list this pass read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Read {
     /// Read whole: nothing from it waits on the operator but what is listed.
@@ -1345,6 +1345,7 @@ pub struct AskGroup {
     pub numbers: Vec<u64>,
 }
 
+pub mod reader;
 pub mod requests;
 
 /// The needs-you list ([`NEEDS_YOU_SCHEMA`]).
