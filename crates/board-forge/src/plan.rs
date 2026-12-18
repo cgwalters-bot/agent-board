@@ -1038,6 +1038,14 @@ pub fn plan_id(comment: &Comment) -> Result<String> {
     Ok(format!("{id}@{}", comment.changed.format(&Rfc3339)?))
 }
 
+/// A pinned dispatch must stop rather than start a different newest plan.
+pub fn check_plan_id(id: &str, expected: Option<&str>) -> Result<()> {
+    if let Some(expected) = expected {
+        ensure!(id == expected, "the newest plan is {id}, not {expected}");
+    }
+    Ok(())
+}
+
 pub(crate) fn comment_id(url: &str) -> Option<u64> {
     url.rsplit_once("#issuecomment-")?.1.parse().ok()
 }
@@ -1252,6 +1260,9 @@ pub fn dispatch<C: Transport + Rest, D: Rest>(
 /// it chose, read again here, and the pool it checked against pace.
 #[derive(Clone, Copy, Default)]
 pub struct Scheduled<'a> {
+    /// Manual admission proved the fix target is the only open closing PR of
+    /// the source issue, whose run need not hold the fix.
+    pub sole_closer: bool,
     /// Operator's opt-in routing file, not a job-plan field.
     pub routing: Option<&'a crate::dispatch::Routing>,
     /// The plan id the pass chose; another newest plan dispatches nothing.
@@ -1344,12 +1355,7 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
         route.check_idle(client, legacy, plan.work_repository())?;
     }
     let id = plan_id(from)?;
-    if let Some(chosen) = scheduled.plan {
-        ensure!(
-            id == chosen,
-            "the newest plan is {id}, not {chosen} as the pass read it"
-        );
-    }
+    check_plan_id(&id, scheduled.plan)?;
     if let Some(pool) = scheduled.pool {
         ensure!(
             plan.pool.is_empty() || plan.pool == pool,
@@ -1416,7 +1422,15 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
         (None, true) => {
             overlap::decide_strict(client, (issue, &dest), &plan.brief, bot, target, strict)
         }
-        (None, false) => overlap::decide(client, issue, &dest, &plan.brief, bot, target),
+        (None, false) => overlap::decide(
+            client,
+            issue,
+            &dest,
+            &plan.brief,
+            bot,
+            target,
+            (plan.kind == "fix", scheduled.sole_closer),
+        ),
     };
     // Its record, as any stacked run's, carries no overlap unless it waits.
     let overlap = match chosen {
@@ -1622,6 +1636,13 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
             StartOutcome::NotStarted(error) if admission_failed && !sent.get() => {
                 Err(Refused(format!("{error:#}")).into())
             }
+            // A brief has already posted a plan the caller can retry. Release
+            // its claim only when the backend knows nothing started.
+            StartOutcome::NotStarted(error)
+                if scheduled.posted.is_some() && !error.is::<crate::pass::Degradation>() =>
+            {
+                Err(error.context(Refused("workflow start refused".into())))
+            }
             StartOutcome::NotStarted(error) | StartOutcome::Ambiguous(error) => Err(error),
         }
     })();
@@ -1671,6 +1692,9 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
             }
             return Err(match noted {
                 Ok(()) => error,
+                Err(also) if refused && scheduled.posted.is_some() => {
+                    error.context(ClaimReleaseUnconfirmed(also))
+                }
                 Err(also) if refused && also.is::<Lost>() => {
                     unsent(error.context(format!("its record was not updated: {also:#}")))
                 }
@@ -1914,22 +1938,19 @@ pub fn brief_issue(
 /// `bot`, what [`overlap::decide`] decided: a wait posts nothing.
 pub fn check_brief<C: Transport + Rest>(
     client: &C,
-    (issue, item, job, block): (&ItemRef, &ItemRef, &JobPlan, &Value),
+    (issue, item, job): (&ItemRef, &ItemRef, &JobPlan),
     writers: &[&str],
     target: &Target,
-    (bot, collaborators): (Option<&str>, Option<crate::input::Rule>),
+    (bot, collaborators, sole_closer): (Option<&str>, Option<crate::input::Rule>, bool),
 ) -> Result<Option<Decision>> {
     if let Some(bot) = bot {
         ensure!(is_github_login(bot), "invalid login {bot:?}");
     }
-    // The whole comment as posted: a marker in it, such as the supervisor
-    // note's, would make readers take the plan for another comment.
-    let opening = format!("```{PLAN_FENCE}\n");
+    // Some readers recognize markers even inside a plan's JSON string. A
+    // supervisor note, for example, would make them take it for another comment.
     ensure!(
-        !plan_body(BRIEF_INTRO, block)
-            .replacen(&opening, "", 1)
-            .contains(MARKER_PREFIX),
-        "the brief holds {MARKER_PREFIX} marker text, which its plan comment may not; nothing was posted"
+        !brief_has_marker(&job.brief),
+        "the brief contains a board marker, which its plan comment may not; nothing was posted"
     );
     job.check_start(target, None)?;
     let login = require_writer(client, writers)?;
@@ -1942,7 +1963,17 @@ pub fn check_brief<C: Transport + Rest>(
             check_inputs(client, item, item, &[], rule)?;
         }
     }
-    Ok(bot.map(|bot| overlap::decide(client, issue, item, &job.brief, bot, target)))
+    Ok(bot.map(|bot| {
+        overlap::decide(
+            client,
+            issue,
+            item,
+            &job.brief,
+            bot,
+            target,
+            (job.kind == "fix", sole_closer),
+        )
+    }))
 }
 
 /// Post a direct brief, then take the same claim and admission path as a plan
@@ -1955,14 +1986,14 @@ pub fn dispatch_brief<C: Transport + Rest, D: Rest>(
     (issue, item, job, block): (&ItemRef, &ItemRef, &JobPlan, &Value),
     writers: &[&str],
     target: &Target,
-    (bot, collaborators): (Option<&str>, Option<crate::input::Rule>),
+    (bot, collaborators, sole_closer): (Option<&str>, Option<crate::input::Rule>, bool),
 ) -> Result<Dispatched> {
     let checked = check_brief(
         client,
-        (issue, item, job, block),
+        (issue, item, job),
         writers,
         target,
-        (bot, collaborators),
+        (bot, collaborators, sole_closer),
     )?;
     if let Some(wait @ Decision::Wait(..)) = checked {
         return Ok(Dispatched {
@@ -1980,6 +2011,7 @@ pub fn dispatch_brief<C: Transport + Rest, D: Rest>(
         let scheduled = Scheduled {
             plan: Some(&id),
             posted: Some(&posted),
+            sole_closer,
             ..Default::default()
         };
         let options = (0, bot, collaborators, scheduled);
@@ -1992,25 +2024,147 @@ pub fn dispatch_brief<C: Transport + Rest, D: Rest>(
         "https://{}/{}/issues/{}#issuecomment-{comment}",
         issue.host, issue.repository, issue.number
     );
-    let why = match &done {
-        Ok(Dispatched { record: None, .. }) => "it waits".to_owned(),
-        Err(error) if error.is::<Refused>() => format!("{error:#}"),
+    let cause = match done {
+        Ok(Dispatched {
+            record: None,
+            overlap,
+            ..
+        }) => anyhow::anyhow!(
+            overlap
+                .as_ref()
+                .map_or_else(|| "it waits".to_owned(), Decision::sentence)
+        ),
+        Err(error)
+            if !error.is::<ClaimReleaseUnconfirmed>()
+                && (error.is::<Refused>() || error.is::<crate::pass::Degradation>()) =>
+        {
+            error
+        }
         _ => {
             return done
                 .with_context(|| format!("plan {url} was posted; inspect it before retrying"));
         }
     };
-    bail!(
-        "not dispatched ({why}); nothing was started. Its plan stays at {url}: start it later with `agent-board dispatch {}`, or delete the comment",
-        issue.display()
-    )
+    Err(cause.context(BriefNotStarted { plan_id: id, url }))
+}
+
+/// A brief left its plan on the issue without starting a run or holding its claim.
+#[derive(Debug)]
+pub struct BriefNotStarted {
+    pub plan_id: String,
+    url: String,
+}
+
+impl std::fmt::Display for BriefNotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no job was started; the plan stays at {}", self.url)
+    }
+}
+
+impl std::error::Error for BriefNotStarted {}
+
+#[derive(Debug)]
+struct ClaimReleaseUnconfirmed(anyhow::Error);
+
+impl std::fmt::Display for ClaimReleaseUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no job was started; its claim could not be confirmed released: {:#}",
+            self.0
+        )
+    }
 }
 
 /// What the plan [`dispatch_brief`] posts says first.
 const BRIEF_INTRO: &str = "Plan submitted by `agent-board dispatch`.";
 
-/// What every fence and hidden marker agent-board reads starts with.
-const MARKER_PREFIX: &str = "agent-board-";
+fn brief_has_marker(brief: &str) -> bool {
+    // These are protocol tags, not a ban on the `agent-board-` namespace in
+    // prose or in the names of files, repositories and ordinary code blocks.
+    fn tag(s: &str) -> &str {
+        s.split(|ch: char| ch.is_ascii_whitespace() || ch == ':')
+            .next()
+            .unwrap_or_default()
+    }
+    crate::input::is_supervisor_note(brief)
+        || brief.split("<!-- agent-board-").skip(1).any(|rest| {
+            matches!(
+                tag(rest),
+                "alarm"
+                    | "batch"
+                    | "claim"
+                    | "closed-target"
+                    | "decision"
+                    | "dependencies"
+                    | "diagnosis"
+                    | "direction"
+                    | "dispatch"
+                    | "epic-apply"
+                    | "epic-children"
+                    | "epic-done"
+                    | "epic-fingerprint"
+                    | "epic-parent"
+                    | "failure-signature"
+                    | "fix-claim"
+                    | "followed-upstream"
+                    | "hold"
+                    | "holds"
+                    | "inputs"
+                    | "intake"
+                    | "maintain-plan"
+                    | "maintainer-report"
+                    | "merged"
+                    | "notification"
+                    | "pass-recovery-requested"
+                    | "pass-restart"
+                    | "pin"
+                    | "plan-epic"
+                    | "promote-status"
+                    | "public-merge-queues"
+                    | "receipt"
+                    | "redispatched"
+                    | "release"
+                    | "result"
+                    | "review-refused"
+                    | "review-refresh"
+                    | "review-sent"
+                    | "run"
+                    | "stacked"
+                    | "status"
+                    | "status-records"
+                    | "status-state"
+                    | "supervisor-status"
+                    | "sweep"
+                    | "sweep-applied"
+                    | "sweep-apply"
+                    | "sweep-list"
+                    | "triage-released"
+                    | "verdict-apply"
+            )
+        })
+        || [
+            PLAN_FENCE,
+            crate::action::ACTION_FENCE,
+            crate::epic::EPIC_PLAN_FENCE,
+            crate::epic_apply::APPLY_MARKER,
+            crate::session::SESSION_FENCE,
+            crate::session_apply::APPLY_FENCE,
+            "agent-board-draft-review",
+            "agent-board-intake-source",
+            "agent-board-maintain-digest",
+            "agent-board-maintain-plan",
+            "agent-board-pr-triage",
+            "agent-board-promoted",
+            "agent-board-promoting",
+            "agent-board-recommendation",
+            "agent-board-sweep",
+            "agent-board-sweep-applied",
+            "agent-board-sweep-verdicts",
+        ]
+        .iter()
+        .any(|fence| !fence_spans(brief, fence).is_empty())
+}
 
 /// Kinds a planless dispatch builds a plan of (agent-board#1083): only
 /// what a fully specified issue asks for.

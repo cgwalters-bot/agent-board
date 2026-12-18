@@ -509,7 +509,7 @@ fn main() {
             let message = format!("{error:#}");
             eprintln!("error: {}", poll::escape_stalled_head_delimiter(&message));
         } else {
-            eprintln!("error: {error:#}");
+            eprintln!("error: {}", dispatch::error_message(&error));
         }
         std::process::exit(live::error_exit_code(&error));
     }

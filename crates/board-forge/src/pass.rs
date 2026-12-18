@@ -10427,6 +10427,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         };
         let ended = self.ended_runs();
         let scheduled = Scheduled {
+            sole_closer: false,
             routing: None,
             plan: Some(&chosen),
             posted: None,
@@ -12288,6 +12289,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         };
         // No overlap check: a triage run changes no files.
         let scheduled = Scheduled {
+            sole_closer: false,
             routing: None,
             // Do not dispatch the replaced plan if it becomes newest again.
             plan: posted.as_deref().filter(|_| replacing),

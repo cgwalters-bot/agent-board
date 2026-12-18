@@ -404,6 +404,9 @@ fn shared(named: &BTreeSet<String>, other: &BTreeSet<String>) -> Vec<String> {
 /// `dest`, the issue the plan names, waits for the `bot`'s open pull requests
 /// on `dest`'s repository or the implement runs in flight on `target` for it.
 /// The task text is read from `source`, which may be a tracker issue.
+/// If `fixing`, `dest` is the pull request being fixed, not a blocker.
+/// If `sole_closer`, admission proved it is the source issue's only open
+/// closing pull request, so the source issue's own run is not a blocker.
 pub fn decide<C: Transport + Rest>(
     client: &C,
     source: &ItemRef,
@@ -411,16 +414,20 @@ pub fn decide<C: Transport + Rest>(
     brief: &str,
     bot: &str,
     target: &Target,
+    (fixing, sole_closer): (bool, bool),
 ) -> Decision {
     let waiver = Waiver::default();
     match check(
         client,
         (source, dest),
         brief,
-        bot,
-        target,
+        (bot, target),
         (&BTreeSet::new(), &waiver),
-        None,
+        (
+            None,
+            fixing.then_some(dest.number),
+            sole_closer.then_some(source),
+        ),
     ) {
         Ok(decision) => decision,
         // Without the check every run is independent; failing to read leaves that.
@@ -484,7 +491,15 @@ fn strict<C: Transport + Rest>(
     checks: (&BTreeSet<u64>, &Waiver),
     base: Option<u64>,
 ) -> Decision {
-    check(client, items, brief, bot, target, checks, base).unwrap_or_else(|error| {
+    check(
+        client,
+        items,
+        brief,
+        (bot, target),
+        checks,
+        (base, base, None),
+    )
+    .unwrap_or_else(|error| {
         Decision::Wait(
             format!("the overlap check could not read ({error:#})"),
             Vec::new(),
@@ -499,10 +514,9 @@ fn check<C: Transport + Rest>(
     client: &C,
     (source, dest): (&ItemRef, &ItemRef),
     brief: &str,
-    bot: &str,
-    target: &Target,
+    (bot, target): (&str, &Target),
     (ended, waiver): (&BTreeSet<u64>, &Waiver),
-    base: Option<u64>,
+    (base, own_pull, skip_run): (Option<u64>, Option<u64>, Option<&ItemRef>),
 ) -> Result<Decision> {
     let (mut named, mut cut) = bounded_paths(brief);
     let (more, more_cut) = bounded_paths(&text(client, source)?);
@@ -521,7 +535,7 @@ fn check<C: Transport + Rest>(
             IN_FLIGHT
         },
     };
-    let found = intersecting(client, &named, (dest, target), ended, scope)?;
+    let found = intersecting_except(client, &named, (dest, target), ended, scope, skip_run)?;
     // A run in flight has not pushed, and a batch cannot join a run that
     // started, so an overlap waits for its pull request.
     if let Some(run) = found.runs.first() {
@@ -545,19 +559,18 @@ fn check<C: Transport + Rest>(
     let (mut overlapping, mut ignored) = (Vec::new(), Vec::new());
     let mut reads = DRAFT_READS;
     for found in &found.pulls {
+        if own_pull == Some(found.number) {
+            continue;
+        }
         let pull = ItemRef {
             number: found.number,
             ..dest.clone()
         };
         let changes = format!("{} changes {}", pull.display(), shown(&found.shared));
         // Its base aside, nothing a stacked run overlaps is waived.
-        match base {
-            Some(base) if base == found.number => continue,
-            Some(_) => {
-                overlapping.push((found.number, changes));
-                continue;
-            }
-            None => {}
+        if base.is_some() {
+            overlapping.push((found.number, changes));
+            continue;
         }
         match waiver.waives(client, (dest, found.number), &found.shared, &mut reads)? {
             Some(why) => ignored.push(format!("{changes}, but {why}")),
@@ -687,8 +700,25 @@ pub fn intersecting<C: Transport + Rest>(
     ended: &BTreeSet<u64>,
     scope: Scope,
 ) -> Result<Overlap> {
+    intersecting_except(client, named, (dest, target), ended, scope, None)
+}
+
+fn intersecting_except<C: Transport + Rest>(
+    client: &C,
+    named: &BTreeSet<String>,
+    (dest, target): (&ItemRef, &Target),
+    ended: &BTreeSet<u64>,
+    scope: Scope,
+    skip_run: Option<&ItemRef>,
+) -> Result<Overlap> {
     let mut found = Overlap::default();
-    let (runs, full) = in_flight(client, dest, target, ended, scope.statuses)?;
+    let (mut runs, full) = in_flight(client, dest, target, ended, scope.statuses)?;
+    if let Some(skip) = skip_run {
+        runs.retain(|run| {
+            run.item.number != skip.number
+                || !run.item.repository.eq_ignore_ascii_case(&skip.repository)
+        });
+    }
     found.truncated = full || runs.len() > RUN_READS;
     for mut run in runs.into_iter().take(RUN_READS) {
         // Text against text, the same bare `.name` in both is as often an
@@ -1284,7 +1314,15 @@ mod tests {
                 fail: false,
             };
             assert_eq!(
-                decide(&forge, &issue, &issue, "Do it.", bot, &target),
+                decide(
+                    &forge,
+                    &issue,
+                    &issue,
+                    "Do it.",
+                    bot,
+                    &target,
+                    (false, false)
+                ),
                 expected,
                 "{name}"
             );
@@ -1332,7 +1370,15 @@ mod tests {
                 fail: false,
             };
             assert_eq!(
-                decide(&forge, &tracker, &dest, "Do it.", bot, &target),
+                decide(
+                    &forge,
+                    &tracker,
+                    &dest,
+                    "Do it.",
+                    bot,
+                    &target,
+                    (false, false)
+                ),
                 expected,
                 "{name}"
             );
@@ -1344,9 +1390,15 @@ mod tests {
             texts: Default::default(),
             fail: true,
         };
-        let Decision::Independent(why) =
-            decide(&forge, &issue, &issue, "Fix src/a.rs.", bot, &target)
-        else {
+        let Decision::Independent(why) = decide(
+            &forge,
+            &issue,
+            &issue,
+            "Fix src/a.rs.",
+            bot,
+            &target,
+            (false, false),
+        ) else {
             panic!("an unreadable check runs independently");
         };
         assert!(
