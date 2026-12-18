@@ -4422,6 +4422,7 @@ fn operator_paths_merge_only_on_the_operators_approval() {
 }
 
 mod action_first_walk;
+mod brief;
 mod fix_rounds;
 mod merges;
 mod pass_walk;

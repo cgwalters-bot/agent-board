@@ -1064,6 +1064,16 @@ fn live_project_cli_refusals() {
             vec!["changes", "--since", "2026-10-20T00:00:00Z", "--json", "x"],
             "--format json",
         ),
+        // One repository, read live, from the caller's checkout.
+        (vec!["brief"], "brief needs -R OWNER/REPO"),
+        (
+            vec!["brief", "-R", "example/widgets", "--json", "pulls"],
+            "bare --json",
+        ),
+        (
+            vec!["brief", "-R", "example/widgets"],
+            "read .github/pass.json",
+        ),
     ] {
         let output = command().args(args).assert().code(1).get_output().clone();
         assert!(String::from_utf8(output.stderr).unwrap().contains(reason));
