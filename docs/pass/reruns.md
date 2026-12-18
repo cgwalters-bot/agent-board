@@ -84,6 +84,15 @@ cancelled too.
   A first-attempt review agent failure reruns registration along with the
   agent only if the run history allows a full restart and a complete jobs
   read rules out publication. Otherwise it still retries the failed jobs.
+  A full restart, attempt 3's below included, starts a new review, so it
+  first asks the pace for the pool its run's title names or, for a legacy
+  run whose workflow picks its own, as for the review job's own rerun, on
+  `reviewPools` or, without them, the fix pools; a preview asks the same.
+  While that is held its run is left out of the receipt and the head waits
+  (`wait: the review job's run URL waits to restart all its jobs: why`),
+  unless other runs' failed jobs are retried, and the next pass decides
+  again. Where another run's retry was already spent, the restart still
+  comes first, waiting or not, and the fix or stop follows it.
   Subsequent polls read those runs: stale attempt 1 results and in-progress
   retries wait rather than spending a fix round or stopping. A completed
   second failure spends a fix round or stops as before, except for a failed

@@ -105,6 +105,7 @@ fn configured(
     policy
         .check_overrides(now, &effective.fix_pool)
         .context("decode pace overrides")?;
+    policy.fix_pools = effective.fix_pool.clone();
     Ok((effective, policy))
 }
 

@@ -874,8 +874,13 @@ The chance belongs to the head and check (workflow ID, event and check name),
 not its run ID and not the whole head. A different check failing later on the
 same head may get its chance; a fresh run of an already retried check cannot
 get another. If any failed check has already used its chance, the failure
-goes to the normal fix/stop decision instead of retrying its peers. Failed
+goes to the normal fix/stop decision instead of retrying its peers, after a
+failed review run's full restart, which still comes first. Failed
 jobs in a shared run are rerun together, once; attempt 2 is never rerun.
+A full restart of a failed review run waits while the pace holds the pool the
+run's title names or, for a legacy `pull_request_target` run whose workflow
+picks its own pool, `reviewPools` or else the fix pools, and the head waits
+with it rather than take a fix or stop ([reruns](pass/reruns.md#reruns)).
 
 As with rounds, the poll claims and records the reservation before the POST.
 Its authenticated `tracker-poll` comment records `checks_rerun` (head),

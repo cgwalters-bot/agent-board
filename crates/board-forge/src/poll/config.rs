@@ -413,6 +413,10 @@ pub struct PollPolicy {
     pub pace: Option<pace::Pace>,
     /// Pass-only preview inputs: applying rounds get these from `Apply`.
     pub preview_fix_pools: Option<Vec<String>>,
+    /// The rounds' `fixPools`, which an applying pass also has in `Apply`,
+    /// so that a preview paces a review restart as apply would
+    /// ([`Pass::review_rerun_pools`]).
+    pub fix_pools: Vec<String>,
     /// Pass-only intake allowlist, instead of a standalone kind's single pool.
     pub pass_triage_pools: Option<Vec<String>>,
     /// `lockCollaboratorItems`: the open, unlocked items in the followed
@@ -1410,6 +1414,7 @@ impl PollPolicy {
                 .unwrap_or(0),
             pace: pace::Pace::from_json(get("pace")?)?,
             preview_fix_pools: None,
+            fix_pools: Vec::new(),
             pass_triage_pools: None,
             lock_items: get("lockCollaboratorItems")?
                 .map(|n| {

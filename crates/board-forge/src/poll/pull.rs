@@ -785,18 +785,36 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             None
         };
-        let check_reruns = if retry_scope
+        let (check_reruns, held_restarts) = if retry_scope
             && retry_wait.is_none()
             && matches!(decision.action, "fix" | "needs-human" | "triage")
         {
             self.check_reruns(repo, &pull, &checks, &comments)?
         } else {
-            BTreeMap::new()
+            Default::default()
         };
         if let Some(wait) = retry_wait {
             decision = Decision {
                 queue: decision.queue.take(),
                 ..wait
+            };
+        }
+        // A held restart keeps its retry: neither a fix round nor a stop
+        // spends it while it waits for the pool.
+        if !held_restarts.is_empty() {
+            decision = Decision {
+                queue: decision.queue.take(),
+                ..step(
+                    "wait",
+                    held_restarts
+                        .iter()
+                        .map(|(run, why)| format!(
+                            "the review job's run https://github.com/{repo}/actions/runs/{run} waits to restart all its jobs: {why}"
+                        ))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
+                .followed(None)
             };
         }
         if !check_reruns.is_empty() {
@@ -1515,8 +1533,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             // The review job runs in the pull request's repository, and the
             // round's run in the caller's, as each was started. Without
             // `reviewPools`, a review rerun is a write step on the fix pools.
-            (Some(apply), None, _) if decision.action == REVIEW_RERUN => {
-                let (rest, pools) = (self.rest, apply.pools.clone());
+            (Some(_), None, _) if decision.action == REVIEW_RERUN => {
+                let (rest, pools) = (self.rest, self.review_rerun_pools());
                 let (run, pool) = review_rerun.context("a review rerun without its run")?;
                 self.rerun(rest, (repo, run), pool, &pools, RerunJobs::All)
                     .map(Some)

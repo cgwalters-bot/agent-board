@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// What [`Pass::check_reruns`] read of one failed check.
+struct CheckRead {
+    run: u64,
+    /// The check's identity in receipts.
+    key: String,
+    eligible: bool,
+    first: bool,
+    restart: bool,
+    recovery: bool,
+    /// A receipt already spent the check's retry.
+    spent: bool,
+    /// The pool the run's title names ([`review_starts::review_run_pool`]).
+    pool: Option<String>,
+}
+
 impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// Start a fix or continuation run with the caller's workflow, once this
     /// pass holds the claim on the round. The marker goes first: a pass that
@@ -759,13 +774,19 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// Resolve failed Actions jobs to their runs. Check URLs are untrusted:
     /// only this repository's jobs and runs of this head may be restarted.
     /// Reads are bounded by the already bounded check rollup and pass budget.
+    /// A full restart of a review run starts a new review, so while the pace
+    /// holds it, on the pool the run names or as it would the run's
+    /// dedicated rerun ([`Self::review_rerun_pools`]), its run is left out,
+    /// with no receipt to spend its retry, and why is returned beside the
+    /// runs; the next pass decides again. Where another run's retry was
+    /// spent, the restart still comes first, held or not.
     pub(super) fn check_reruns(
         &mut self,
         repo: &str,
         pull: &Value,
         checks: &Checks,
         comments: &[Value],
-    ) -> Result<BTreeMap<u64, CheckRerun>> {
+    ) -> Result<(BTreeMap<u64, CheckRerun>, BTreeMap<u64, String>)> {
         let head = text(pull, "/headRefOid");
         let receipts: Vec<Value> = comments
             .iter()
@@ -776,76 +797,48 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         // Older receipts spent the whole head's chance. Never give it back
         // on an upgrade, reset, or return to a previously seen head.
         if receipts.iter().any(|m| nodes(m, "/checks_keys").is_empty()) {
-            return Ok(BTreeMap::new());
+            return Ok(Default::default());
         }
         let mut runs: BTreeMap<u64, CheckRerun> = BTreeMap::new();
+        let mut held = BTreeMap::new();
+        let mut spent = false;
         let mut run_data = BTreeMap::new();
         for (name, url) in &checks.failed {
-            let Some(id) = url.as_deref().and_then(|url| job_id(repo, url)) else {
-                continue;
+            let read = self.check_rerun_read(repo, pull, &receipts, &mut run_data, name, url);
+            let CheckRead {
+                run,
+                key,
+                eligible,
+                first,
+                restart,
+                recovery,
+                spent: spent_here,
+                pool,
+            } = match read {
+                Ok(Some(read)) => read,
+                Ok(None) => continue,
+                // Once a retry is spent the fix/stop no longer depends on
+                // later jobs: they are read only for a held restart.
+                Err(_) if spent => break,
+                Err(error) => return Err(error),
             };
-            let job = self.get(&format!("repos/{repo}/actions/jobs/{id}"))?;
-            let Some(run) = job["run_id"].as_u64().filter(|id| *id > 0) else {
-                continue;
-            };
-            let data = match run_data.entry(run) {
-                MapEntry::Occupied(entry) => entry.into_mut(),
-                MapEntry::Vacant(entry) => {
-                    entry.insert(self.get(&format!("repos/{repo}/actions/runs/{run}"))?)
-                }
-            };
-            let Some(workflow) = data["workflow_id"].as_u64().filter(|id| *id > 0) else {
-                continue;
-            };
-            let event = text(data, "/event");
-            if event.is_empty() {
+            if spent_here {
+                // Recovery was decided for the run, not just this check:
+                // the fix/stop proceeds, unless a review run's restart
+                // comes first.
+                spent = true;
                 continue;
             }
-            // A fresh run ID or another workflow with a same-named job must
-            // not renew this check's chance or spend another check's chance.
-            // Keep the identity lossless, but safe inside the marker's HTML
-            // comment, including names containing its `} -->` delimiter.
-            let key = json!([workflow, event, name])
-                .to_string()
-                .replace('<', "\\u003c")
-                .replace('>', "\\u003e");
-            let matching: Vec<_> = receipts
-                .iter()
-                .filter(|m| nodes(m, "/checks_keys").contains(&json!(key)))
-                .collect();
-            let eligible = text(data, "/repository/full_name") == repo
-                && text(data, "/head_sha") == head
-                && data["status"] == "completed"
-                && data["conclusion"] == RERUN_CONCLUSION
-                && rerun_window(self.now, data);
-            let first = data["run_attempt"] == 1;
-            // Attempt 2 can fail at registration, changing the check shown
-            // in the rollup. Read the agent's outcome for the run, not just
-            // the currently failing check.
-            let recoverable = data["run_attempt"] == 2
-                && matching
-                    .iter()
-                    .all(|m| nodes(m, "/checks_runs").contains(&json!(run)))
-                && !receipts
-                    .iter()
-                    .any(|m| nodes(m, "/checks_recovery").contains(&json!(run)));
-            // History and publication evidence govern only a full restart,
-            // not the ordinary failed-job retry on attempt 1.
-            let restart = eligible
-                && (recoverable
-                    || (first && matching.is_empty() && review_starts::review_agent_failed(&job)))
-                && self.review_run_can_restart(repo, pull, data, run)
-                && self.check_review_restart_allowed(repo, pull, run, data, &receipts)?
-                && if first {
-                    self.unpublished_review_attempt(repo, run, 1)?.is_some()
-                } else {
-                    self.rerun_before_agent(repo, run)?
-                };
-            let recovery = restart && recoverable;
-            if !matching.is_empty() && !recovery {
-                // Recovery was decided for the run, not just this check.
-                // Let the fix/stop proceed without depending on later jobs.
-                return Ok(BTreeMap::new());
+            if held.contains_key(&run) {
+                continue;
+            }
+            // Paced on the pool a dispatched review run names. A legacy
+            // `pull_request_target` run names none, and its workflow picks
+            // its own, so it is paced as its dedicated rerun is.
+            if restart && let Err(why) = self.rerun_pool(pool, &self.review_rerun_pools()) {
+                runs.remove(&run);
+                held.insert(run, why);
+                continue;
             }
             if eligible && (first || recovery) {
                 let retry = runs.entry(run).or_insert_with(|| CheckRerun {
@@ -860,7 +853,101 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 retry.checks.insert(key, plain(name));
             }
         }
-        Ok(runs)
+        // Where a retry was spent, a review run's full restart, its own
+        // retry still unspent, comes first: held, the head waits for it,
+        // and once its pool has room it runs; no fix or stop goes ahead in
+        // its place. Failed-job retries wait for the fix or stop.
+        if spent {
+            runs.retain(|_, retry| matches!(retry.jobs, RerunJobs::All));
+        }
+        Ok((runs, held))
+    }
+
+    /// [`Self::check_reruns`]'s reads of the failed check `name` at `url`:
+    /// its run, read once each into `run_data`, and what its retry may be.
+    /// None where it is not an Actions job of a run with a workflow and an
+    /// event.
+    fn check_rerun_read(
+        &mut self,
+        repo: &str,
+        pull: &Value,
+        receipts: &[Value],
+        run_data: &mut BTreeMap<u64, Value>,
+        name: &str,
+        url: &Option<String>,
+    ) -> Result<Option<CheckRead>> {
+        let head = text(pull, "/headRefOid");
+        let Some(id) = url.as_deref().and_then(|url| job_id(repo, url)) else {
+            return Ok(None);
+        };
+        let job = self.get(&format!("repos/{repo}/actions/jobs/{id}"))?;
+        let Some(run) = job["run_id"].as_u64().filter(|id| *id > 0) else {
+            return Ok(None);
+        };
+        let data = match run_data.entry(run) {
+            MapEntry::Occupied(entry) => entry.into_mut(),
+            MapEntry::Vacant(entry) => {
+                entry.insert(self.get(&format!("repos/{repo}/actions/runs/{run}"))?)
+            }
+        };
+        let Some(workflow) = data["workflow_id"].as_u64().filter(|id| *id > 0) else {
+            return Ok(None);
+        };
+        let event = text(data, "/event");
+        if event.is_empty() {
+            return Ok(None);
+        }
+        // A fresh run ID or another workflow with a same-named job must
+        // not renew this check's chance or spend another check's chance.
+        // Keep the identity lossless, but safe inside the marker's HTML
+        // comment, including names containing its `} -->` delimiter.
+        let key = json!([workflow, event, name])
+            .to_string()
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e");
+        let matching: Vec<_> = receipts
+            .iter()
+            .filter(|m| nodes(m, "/checks_keys").contains(&json!(key)))
+            .collect();
+        let eligible = text(data, "/repository/full_name") == repo
+            && text(data, "/head_sha") == head
+            && data["status"] == "completed"
+            && data["conclusion"] == RERUN_CONCLUSION
+            && rerun_window(self.now, data);
+        let first = data["run_attempt"] == 1;
+        // Attempt 2 can fail at registration, changing the check shown
+        // in the rollup. Read the agent's outcome for the run, not just
+        // the currently failing check.
+        let recoverable = data["run_attempt"] == 2
+            && matching
+                .iter()
+                .all(|m| nodes(m, "/checks_runs").contains(&json!(run)))
+            && !receipts
+                .iter()
+                .any(|m| nodes(m, "/checks_recovery").contains(&json!(run)));
+        // History and publication evidence govern only a full restart,
+        // not the ordinary failed-job retry on attempt 1.
+        let restart = eligible
+            && (recoverable
+                || (first && matching.is_empty() && review_starts::review_agent_failed(&job)))
+            && self.review_run_can_restart(repo, pull, data, run)
+            && self.check_review_restart_allowed(repo, pull, run, data, receipts)?
+            && if first {
+                self.unpublished_review_attempt(repo, run, 1)?.is_some()
+            } else {
+                self.rerun_before_agent(repo, run)?
+            };
+        let recovery = restart && recoverable;
+        Ok(Some(CheckRead {
+            run,
+            key,
+            eligible,
+            first,
+            restart,
+            recovery,
+            spent: !matching.is_empty() && !recovery,
+            pool: review_starts::review_run_pool(pull, data),
+        }))
     }
 
     /// Dedicated review reruns and failed checks share one full restart per

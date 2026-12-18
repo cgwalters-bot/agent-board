@@ -2490,6 +2490,7 @@ impl Config {
             pace: self.poll_pace(snapshot),
             fix_bounds: self.fix_bounds.clone(),
             preview_fix_pools: self.pool_headroom.then(|| self.pr.fix_pools.clone()),
+            fix_pools: self.pr.fix_pools.clone(),
             pass_triage_pools: self.pool_headroom.then(|| self.triage_pools().to_vec()),
             fix_plans: self.fix_plans,
             reruns: self.reruns,

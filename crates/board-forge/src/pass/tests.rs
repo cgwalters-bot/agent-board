@@ -24418,6 +24418,9 @@ fn v1_representative_config() {
     assert_eq!(cfg.pr.merge_queue.as_ref().unwrap().tries, 3);
     assert!(!cfg.pr.poll.check_reruns && !cfg.poll(None).policy.check_reruns);
     assert!(cfg.reruns && cfg.poll(None).policy.reruns);
+    // A preview paces as apply does, which gets `pr.fixPools` in `Apply`.
+    assert!(!cfg.pool_headroom && !cfg.pr.fix_pools.is_empty());
+    assert_eq!(cfg.poll(None).policy.fix_pools, cfg.pr.fix_pools);
     assert!(cfg.grant().is_some());
     assert!(!cfg.leases && !cfg.triage_close && !cfg.body_plans);
     for (pointer, value) in [

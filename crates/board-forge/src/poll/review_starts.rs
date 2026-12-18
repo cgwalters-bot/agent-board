@@ -32,6 +32,17 @@ fn review_cites_run(pull: &Value, repo: &str, id: u64) -> bool {
     })
 }
 
+/// The pool a review `run` of `pull` the pass dispatched names in its
+/// title ([`review_title`]); none for a run that names none, such as a
+/// `pull_request_target` run, whose workflow picks its own.
+pub(super) fn review_run_pool(pull: &Value, run: &Value) -> Option<String> {
+    text(run, "/display_title")
+        .strip_prefix(&review_title(pull))
+        .and_then(|p| p.strip_prefix(" (")?.strip_suffix(')'))
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+}
+
 impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
     /// Only the configured base-owned review workflow can expand a
     /// failed-job retry, even if branch CI names a job like the review agent.
@@ -442,11 +453,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 )
             }));
         }
-        let pool = text(newest, "/display_title")
-            .strip_prefix(&review_title(pull))
-            .and_then(|p| p.strip_prefix(" (")?.strip_suffix(')'))
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned);
+        let pool = review_run_pool(pull, newest);
         let retry = self
             .review_rerun_of(repo, pull, &mine, true, comments)?
             .map(|(step, id)| (step, Some((id, pool))));
@@ -817,7 +824,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                     .run
                     .clone()
                     .context("a review rerun without its run")?;
-                let (rest, pools) = (self.rest, self.config.policy.review_pools.clone());
+                let (rest, pools) = (self.rest, self.review_rerun_pools());
                 let done = self.rerun(rest, (repo, run), pool, &pools, RerunJobs::All);
                 // Counted once asked for, as a start is: an answer lost on
                 // the way may still have re-run it.
@@ -930,6 +937,37 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         Ok(format!("started on {pool}"))
     }
 
+    /// The pools a dedicated review rerun is paced on where its run names
+    /// none ([`Self::rerun`]): [`PollPolicy::review_pools`], or without them
+    /// the rounds' fix pools, as a write step; a preview reads those from
+    /// [`PollPolicy::fix_pools`] to decide as apply would. A full restart of
+    /// a failed review run ([`Self::check_reruns`]) waits on the same answer.
+    pub(super) fn review_rerun_pools(&self) -> Vec<String> {
+        let policy = &self.config.policy;
+        if !policy.review_pools.is_empty() {
+            return policy.review_pools.clone();
+        }
+        self.apply
+            .as_ref()
+            .map_or(&policy.fix_pools, |a| &a.pools)
+            .clone()
+    }
+
+    /// The pool a rerun goes to ([`Self::rerun`]): `pool`, or where it
+    /// names none, the fix pools of `fix`, paced as a round; or why it
+    /// waits.
+    pub(super) fn rerun_pool(
+        &mut self,
+        pool: Option<String>,
+        fix: &[String],
+    ) -> std::result::Result<Option<String>, String> {
+        let candidates = match &pool {
+            Some(pool) => vec![pool.clone()],
+            None => fix_pools(fix, self.config),
+        };
+        self.paced(pool, &candidates)
+    }
+
     /// Reruns `repo`'s run `id` as `client`, paced
     /// as a round on `pool`, or where it names none, on the fix pools. A
     /// refusal, such as of a run too old to re-run, is said on its line and
@@ -942,11 +980,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         fix: &[String],
         jobs: RerunJobs,
     ) -> Result<String> {
-        let candidates = match &pool {
-            Some(pool) => vec![pool.clone()],
-            None => fix_pools(fix, self.config),
-        };
-        let pool = match self.paced(pool, &candidates) {
+        let pool = match self.rerun_pool(pool, fix) {
             Ok(pool) => pool,
             Err(why) => return Ok(format!("not re-run: {why}")),
         };

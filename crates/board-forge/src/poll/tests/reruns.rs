@@ -1386,6 +1386,16 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
             "fix",
         ),
         ("first failure", 1, "failure", false, "rerun"),
+        // A full restart starts a new review, so it waits as the review
+        // job's own rerun would, on `reviewPools` or without them the fix
+        // pools, with no receipt, and the next pass restarts it once the
+        // pool has room. Another run's failed jobs are retried meanwhile.
+        ("review pool held", 1, "failure", false, "wait"),
+        ("fix pools held", 1, "failure", false, "wait"),
+        ("mixed batch held", 1, "failure", false, "ci only"),
+        ("recovery pool held", 2, "skipped", true, "wait"),
+        // A run that names its pool is paced on it, not on another open one.
+        ("named pool held", 1, "failure", false, "wait"),
         ("before the agent", 2, "skipped", true, "rerun"),
         ("registration failed", 2, "skipped", true, "rerun"),
         ("agent reports not started", 2, "failure", true, "rerun"),
@@ -1434,12 +1444,35 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
             fake.missing
                 .push(format!("{API_ROOT}repos/{REPO}/actions/jobs/89"));
         }
+        if case == "mixed batch held" {
+            let nodes = fake.pulls.get_mut(&470).unwrap()["commits"]["nodes"][0]["commit"]
+                ["statusCheckRollup"]["contexts"]["nodes"]
+                .as_array_mut()
+                .unwrap();
+            let mut ci = nodes[0].clone();
+            ci["name"] = "ci".into();
+            ci["detailsUrl"] = format!("https://github.com/{REPO}/actions/runs/79/job/89").into();
+            nodes.push(ci);
+            fake.page(
+                &format!("repos/{REPO}/actions/jobs/89"),
+                None,
+                None,
+                json!({"run_id": 79}),
+            );
+            let mut ci_run = fake.rest[&format!("{API_ROOT}{run_path}")].3.clone();
+            ci_run["workflow_id"] = 43.into();
+            fake.page(&format!("repos/{REPO}/actions/runs/79"), None, None, ci_run);
+        }
+        let title = format!("{} (claude)", review_title(&fake.pulls[&470]));
         let data = &mut fake
             .rest
             .get_mut(&format!("{API_ROOT}{run_path}"))
             .unwrap()
             .3;
         data["run_attempt"] = attempt.into();
+        if case == "named pool held" {
+            data["display_title"] = title.into();
+        }
         if case != "lookalike CI job" {
             data["path"] = ".github/workflows/review.yml".into();
             data["event"] = REVIEW_EVENT.into();
@@ -1476,7 +1509,7 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
         );
         if prior {
             let mut comments = vec![receipt(4, &first)];
-            if attempt == 3 || expected == "wait" {
+            if attempt == 3 || case == "third request not yet visible" {
                 comments.push(receipt(5, &recovery));
             }
             fake.page(&comments_path, None, None, json!(comments));
@@ -1537,6 +1570,80 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
         );
         let mut cfg = config();
         cfg.policy.check_reruns = true;
+        // Half a week into the window: 90% used is ahead of its pace.
+        let usage_path = "repos/o/ops/issues/1/comments?per_page=100";
+        let usage = |claude: f64, openai: f64| {
+            let resets = now() + time::Duration::hours(84);
+            let updated = (now() - time::Duration::minutes(1))
+                .format(&Rfc3339)
+                .unwrap();
+            let pool = |used: f64| {
+                json!({"used_percent": used, "window_minutes": 7 * 24 * 60,
+                "resets_at": resets.format(&Rfc3339).unwrap()})
+            };
+            let snapshot = json!({"schema": "bot-usage/v1", "updated_at": updated,
+                "pools": {"claude": pool(claude), "openai": pool(openai)}});
+            json!([{"user": {"login": BOT}, "body": format!("<!-- bot-usage v1 -->\n```json\n{snapshot}\n```\n")}])
+        };
+        let held = matches!(
+            case,
+            "review pool held"
+                | "fix pools held"
+                | "mixed batch held"
+                | "recovery pool held"
+                | "named pool held"
+        );
+        if held {
+            let openai = if case == "named pool held" {
+                10.0
+            } else {
+                90.0
+            };
+            fake.page(usage_path, None, None, usage(90.0, openai));
+            cfg.policy.pace = pace::Pace::from_json(Some(
+                &json!({"repository": "o/ops", "issue": 1, "bot": BOT}),
+            ))
+            .unwrap();
+        }
+        if held && case != "fix pools held" {
+            cfg.policy.review_pools = vec!["claude".into()];
+            if case == "named pool held" {
+                cfg.policy.review_pools.push("openai".into());
+            }
+            fake.page(
+                &format!("repos/{REPO}/actions/workflows/review.yml/runs?event=workflow_dispatch&created=%3E%3D2026-10-11&per_page={REVIEW_DISPATCH_READS}"),
+                None,
+                None,
+                json!({"workflow_runs": []}),
+            );
+        }
+        if held {
+            // A preview decides as apply does, on the fix pools the pass
+            // lowers from `pr.fixPools` without `poolHeadroom`.
+            cfg.policy.fix_pools = vec!["claude".into(), "openai".into()];
+            let preview = run(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                &[],
+                &[REPO.to_owned()],
+                None,
+                now(),
+            )
+            .unwrap();
+            let shown = if expected == "ci only" {
+                "failed jobs ci (run 79)"
+            } else {
+                " wait: the review job's run"
+            };
+            assert!(
+                preview.lines.iter().any(|line| line.contains(shown)),
+                "{case}: {:?}",
+                preview.lines
+            );
+            assert!(fake.writes.borrow().is_empty(), "{case}");
+        }
         let dispatcher = Fake::default();
         let caps = caps::Caps::new(caps::Limits {
             dispatch: None,
@@ -1556,9 +1663,9 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
         .unwrap();
         assert_eq!(out.errors, 0, "{case}: {:?}", out.lines);
         if case == "spent before deleted job" {
+            // Read only for a held restart: its 404 does not keep the fix.
             assert!(
-                !fake
-                    .sent
+                fake.sent
                     .borrow()
                     .iter()
                     .any(|(url, _)| url.ends_with("/actions/jobs/89"))
@@ -1569,7 +1676,81 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
             .iter()
             .filter(|url| url.contains("/actions/runs/"))
             .collect();
-        if expected.starts_with("rerun") {
+        if expected == "ci only" {
+            // The CI run is retried as without the held restart, and its
+            // receipt leaves the review run's retry unspent.
+            let url = format!("POST repos/{REPO}/actions/runs/79/rerun-failed-jobs");
+            assert_eq!(posts, [&url], "{case}: {:?}", out.lines);
+            let writes = fake.writes.borrow();
+            let body = writes
+                .iter()
+                .find(|(method, _)| method.starts_with("PATCH"))
+                .unwrap()
+                .1["body"]
+                .as_str()
+                .unwrap();
+            let state = parse_marker(MARKER, body).unwrap();
+            assert_eq!(state["checks_runs"], json!([79]), "{case}: {body}");
+            drop(writes);
+            // The CI retry fails again while the pool still holds the
+            // restart: the head waits for it, with neither a fix nor a stop.
+            let mut ci_run = fake.rest[&format!("{API_ROOT}repos/{REPO}/actions/runs/79")]
+                .3
+                .clone();
+            ci_run["run_attempt"] = 2.into();
+            fake.page(&format!("repos/{REPO}/actions/runs/79"), None, None, ci_run);
+            fake.page(&comments_path, None, None, json!([receipt(4, &state)]));
+            let before = fake.writes.borrow().len();
+            let again = run(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                &[],
+                &[REPO.to_owned()],
+                applying(&dispatcher),
+                now(),
+            )
+            .unwrap();
+            assert_eq!(again.errors, 0, "{case}: {:?}", again.lines);
+            assert!(
+                again
+                    .lines
+                    .iter()
+                    .any(|line| line.contains(" wait: the review job's run")),
+                "{case}: {:?}",
+                again.lines
+            );
+            assert_eq!(fake.writes.borrow().len(), before, "{case}");
+            assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+            // Once the pool has room the restart runs, still before the
+            // fix or stop the spent CI retry leads to.
+            fake.page(usage_path, None, None, usage(10.0, 10.0));
+            let last = run(
+                &fake,
+                &fake,
+                &cfg,
+                State::default(),
+                &[],
+                &[REPO.to_owned()],
+                applying(&dispatcher),
+                now(),
+            )
+            .unwrap();
+            assert_eq!(last.errors, 0, "{case}: {:?}", last.lines);
+            let writes = written(&fake.writes);
+            let posts: Vec<_> = writes[before..]
+                .iter()
+                .filter(|url| url.contains("/actions/runs/"))
+                .collect();
+            assert_eq!(
+                posts,
+                [&format!("POST {run_path}/rerun")],
+                "{case}: {:?}",
+                last.lines
+            );
+            assert!(dispatcher.writes.borrow().is_empty(), "{case}");
+        } else if expected.starts_with("rerun") {
             let url = format!("POST {run_path}/{expected}");
             assert_eq!(posts, [&url], "{case}: {:?}", out.lines);
             let writes = fake.writes.borrow();
@@ -1636,6 +1817,35 @@ fn check_reruns_restart_registration_and_allow_one_pre_agent_recovery() {
                         .any(|line| line.contains(&format!(" {expected}:"))),
                     "{case}: {:?}",
                     out.lines
+                );
+            }
+            if held {
+                // Neither a receipt nor a claim spends the run's one retry,
+                // and the next pass restarts it once the pool has room.
+                assert!(writes.is_empty(), "{case}: {writes:?}");
+                fake.page(usage_path, None, None, usage(10.0, 10.0));
+                let again = run(
+                    &fake,
+                    &fake,
+                    &cfg,
+                    State::default(),
+                    &[],
+                    &[REPO.to_owned()],
+                    applying(&dispatcher),
+                    now(),
+                )
+                .unwrap();
+                assert_eq!(again.errors, 0, "{case}: {:?}", again.lines);
+                let writes = written(&fake.writes);
+                let posts: Vec<_> = writes
+                    .iter()
+                    .filter(|url| url.contains("/actions/runs/"))
+                    .collect();
+                assert_eq!(
+                    posts,
+                    [&format!("POST {run_path}/rerun")],
+                    "{case}: {:?}",
+                    again.lines
                 );
             }
         }
