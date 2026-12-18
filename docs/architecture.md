@@ -361,7 +361,7 @@ a head, not to the base the diff was shown against. The bounded fork-base
 comparison and base-movement holds in the candidate read gates below keep the
 published range close to the reviewed one without proving they are equal. The
 current-head authorization, destination and policy gates, write caps and
-draft-only publication below are unchanged by this.
+draft-first publication below are unchanged by this.
 
 * **Permission.** An exact operator-authored `/promote` or
   `/promote --human-text` conversation command after the observed push
@@ -630,7 +630,10 @@ draft-only publication below are unchanged by this.
 * **Publication effects.** Create a **draft** upstream PR from `OWNER:BRANCH`,
   or update the title/body of the unique open same-head upstream PR. Send the
   fork title/body bytes unchanged but for the source line, including for
-  human-text; add no attribution or sign-off paragraph. Existing readiness is unchanged. There is no ready,
+  human-text; add no attribution or sign-off paragraph. After writing the
+  success receipt, try to mark a newly created draft ready for review only
+  when its head repository is owned by the bot. Heads in the midstream
+  repository stay drafts. Existing PRs keep their readiness. There is no
   merge, reopen or approved-ref update operation. If any of the PR's remaining
   commits lacks the configured operator trailer, the head is behind, or it
   carries the fork's own commits, Git replays only the PR's remaining commits onto
@@ -688,6 +691,20 @@ draft-only publication below are unchanged by this.
   returned head, branch, base, repository and text before recording success.
   A mismatch records no success and closes nothing; a draft may have been
   created and needs inspection. This is not atomic snapshot publication.
+  GitHub's `markPullRequestReadyForReview` takes no expected head, so the
+  draft is read back after receipt and write admission, and the request is sent
+  only if it is still open as a draft at the approved publication head, branch
+  and repository, with maintainer edits disabled. The optional reads do not
+  trip the shared request breaker.
+  The read-back and mutation are not atomic: a push between them can briefly
+  ready an unapproved head. Creation sets `maintainer_can_modify=false`, so
+  only the bot can push a bot-owned head. Promote reads the PR again and
+  converts it back to draft if the head moved and it is no longer a draft. A
+  stray ready-for-review event that is immediately reverted is visible but
+  low-cost. Reserve both writes inside `--max-writes` before attempting either.
+  If the write cap or request budget prevents the attempt, promote leaves the
+  PR as a draft and reports the skip on the publication line. It does not
+  record or retry skipped readiness.
 * **Recovery and noise.** A single bot-authored status comment on the fork PR
   is the receipt. Before the first write it records the approved head and the
   head and branch about to be published, as an `agent-board-promoting` machine
@@ -793,7 +810,8 @@ The answers to the brief's open questions:
 4. **Stacks.** The plan's `stacks_on` is the source; a pull request with none
    is not stacked.
 5. **Drafts.** A draft fork pull request is never promoted, unless
-   `promote.onApproval` is set; it is then published as an upstream draft.
+   `promote.onApproval` is set. New upstream PRs open as drafts; promote can
+   mark bot-owned heads ready after a matching read-back, within its write cap.
 6. **Behind upstream.** Publication cleanly replays onto the observed upstream
    base using Git; conflicts hold. The upstream PR checks the replayed head.
 7. **A head in the bot's fork.** Whether an upstream takes a pull request

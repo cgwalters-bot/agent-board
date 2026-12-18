@@ -222,7 +222,8 @@ A pass captures one clock and performs these stages in order:
      a whole-step write cap and the operator's current-head approval; it
      revalidates all gates, creates an upstream draft or updates a same-head PR,
      and edits one fork status comment. Sign-off/rebase may publish a new ref;
-     it never marks ready or closes a fork. Its verified success comment carries
+      it can mark a bot-owned head ready after a matching read-back, reserving
+      both readiness and recovery writes within the cap. It never closes a fork. Its verified success comment carries
      the machine handoff described in the [architecture](../architecture.md#promote).
      Status and scheduling reuse that record plus live upstream identity,
      including when the fork is closed: open upstream work holds scheduling and

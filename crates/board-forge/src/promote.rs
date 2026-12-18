@@ -513,7 +513,9 @@ pub fn preview<C: Rest + Transport>(
                     now,
                 );
                 match evidence {
-                    Ok((command, _)) => {
+                    Ok((command, reviews)) => {
+                        // Apply's approval condition, which readiness needs.
+                        let approved = publish::operator_approved(config, &reviews, &command.head);
                         match assess(client, config, repo, &pull, target, &command, &mut policies) {
                             Ok((Gates::Promoted(result), _)) => {
                                 lines.push(format!("{result}; head={head} {command}; staging verification required for bot-fork head"));
@@ -524,9 +526,14 @@ pub fn preview<C: Rest + Transport>(
                                 },
                                 permission,
                             )) => {
+                                let ready = if approved {
+                                    "would try to mark a newly created bot-owned upstream draft ready for review only if two writes remain and it reads back at the approved publication head".to_owned()
+                                } else {
+                                    format!("no upstream draft or readiness until the operator's latest review approves {head}")
+                                };
                                 lines.push(match permission {
                                     Ok(verdict) => format!(
-                                          "would promote {repo}#{number} -> {} ({summary}) (policy {verdict}); preview only; publication revalidates approval and all gates; {detail}; head={head} {command}; staging verification required for bot-fork head",
+                                          "would promote {repo}#{number} -> {} ({summary}) (policy {verdict}); preview only; publication revalidates approval and all gates; {ready}; {detail}; head={head} {command}; staging verification required for bot-fork head",
                                          target.upstream
                                     ),
                                     Err(why) => format!("hold promote {repo}#{number} head={head}: {why}"),

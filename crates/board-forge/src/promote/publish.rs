@@ -169,6 +169,9 @@ enum Step {
     Publish(Box<Prepared>),
 }
 
+// Reserve both ready and the possible corrective conversion before either write.
+const READY_WRITES: usize = 2;
+
 /// The head and branch to publish, and the upstream PR already on that branch.
 struct Publication {
     published: String,
@@ -219,10 +222,11 @@ struct Prepared {
     confirmed: bool,
     /// The status comment to edit to pending first, else one is created.
     receipt: Option<u64>,
+    spare_writes: usize,
 }
 
-/// Explicit caller permission plus --apply; at most one publication and four
-/// writes per invocation. The caller's normal transport supplies credentials.
+/// Explicit caller permission plus --apply; at most one candidate and six
+/// writes, never more than `max_writes`. The caller supplies credentials.
 pub fn apply<C: Rest + Transport>(
     client: &C,
     config: &Config,
@@ -806,10 +810,26 @@ fn prepare<C: Rest + Transport>(
         cut: range.commits.cut(&what.onto),
         moved: range.moved,
         publication,
+        spare_writes: max_writes - needed,
         what,
         confirmed,
         receipt,
     })))
+}
+
+/// Publication's approval condition: the operator's latest deciding review
+/// approves `head`. A later COMMENTED review does not cancel a deciding one.
+pub(super) fn operator_approved(config: &Config, reviews: &[Value], head: &str) -> bool {
+    reviews
+        .iter()
+        .rev()
+        .find(|r| {
+            r["user"]["login"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&config.operator))
+                && r["state"] != "COMMENTED"
+        })
+        .is_some_and(|r| r["state"] == "APPROVED" && r["commit_id"] == head)
 }
 
 /// A review's identity, state, order and commit.
@@ -1099,7 +1119,7 @@ fn ref_head(client: &impl Rest, repo: &str, branch: &str) -> Result<Option<Strin
 /// PR, then the success receipt. Its writes are the invocation's one slot,
 /// so a failure here ends the invocation with the receipt saying why.
 fn publish<C: Rest + Transport>(
-    client: &C,
+    client: &pass::Budget<'_, C>,
     config: &Config,
     (repo, target): (&str, &pass::promote::Fork),
     git: &mut impl rewrite::Rewrite,
@@ -1116,6 +1136,7 @@ fn publish<C: Rest + Transport>(
         what,
         confirmed,
         receipt,
+        spare_writes,
     } = prepared;
     let number = fresh["number"].as_u64().context("invalid pull number")?;
     let owner = fresh["head"]["repo"]["owner"]["login"]
@@ -1249,9 +1270,10 @@ fn publish<C: Rest + Transport>(
             let mut payload = text;
             payload["head"] = json!(format!("{owner}:{}", what.branch));
             payload["base"] = json!(target.base);
-            // A mutable branch can move after our last read. Creating
-            // drafts avoids marking an unapproved raced head ready.
-            // There is deliberately no ready-for-review mutation here.
+            // A mutable branch can move after our last read. Creating a
+            // draft avoids opening an unapproved raced head for review;
+            // [`ready`] marks it ready only once it reads back at the
+            // approved head.
             payload["draft"] = json!(true);
             // Pushing to the bot fork's branch would let every upstream
             // writer edit its workflows and reach its secrets; say no
@@ -1290,9 +1312,9 @@ fn publish<C: Rest + Transport>(
             .filter(|n| *n > 0)
             .context("invalid upstream number")?;
         let url = format!("https://github.com/{}/pull/{n}", target.upstream);
-        Ok::<_, anyhow::Error>((url, n))
+        Ok::<_, anyhow::Error>((url, n, published["draft"] == true))
     })();
-    let (url, upstream_number) = match result {
+    let (url, upstream_number, draft) = match result {
         Ok(url) => url,
         Err(error) => {
             let Some(status_id) = status_id else {
@@ -1344,15 +1366,167 @@ fn publish<C: Rest + Transport>(
             what.published
         ));
     }
+    let mut readied = String::new();
+    let mut reserved = None;
+    if what.existing.is_none() && draft {
+        if !bot_owned_head(&publication, repo, &config.bot) {
+            readied = "; left as draft: head repository is not bot-owned".into();
+        } else if spare_writes < READY_WRITES {
+            readied = READY_CAP_SKIP.into();
+        } else {
+            match reserve_ready(client, target, upstream_number) {
+                Ok(budget) => reserved = Some(budget),
+                Err(error) => {
+                    readied = format!("; skipped ready for review: {error:#}");
+                }
+            }
+        }
+    }
     send(
         client,
         "PATCH",
         &format!("repos/{repo}/issues/comments/{status_id}"),
         json!({"body":body}),
     )?;
+    if let Some(budget) = reserved {
+        readied = ready(&budget, target, upstream_number, &publication);
+    }
     Ok(format!(
-        "promoted {repo}#{number} -> {url} head={head}{carried}"
+        "promoted {repo}#{number} -> {url} head={head}{carried}{readied}"
     ))
+}
+
+const READY: &str = "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }";
+const REDRAFT: &str = "mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } } }";
+const READY_CAP_SKIP: &str =
+    "; skipped ready for review: --max-writes cannot cover readiness and recovery";
+
+fn bot_owned_head(pr: &Value, midstream: &str, bot: &str) -> bool {
+    pr["head"]["repo"]["full_name"]
+        .as_str()
+        .is_some_and(|name| {
+            !name.eq_ignore_ascii_case(midstream)
+                && name
+                    .split_once('/')
+                    .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(bot))
+        })
+        && pr["head"]["repo"]["owner"]["login"]
+            .as_str()
+            .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
+}
+
+fn reserve_ready<'a, C: Rest + Transport>(
+    client: &'a pass::Budget<'_, C>,
+    target: &pass::promote::Fork,
+    number: u64,
+) -> Result<pass::PromotionReadiness<'a, C>> {
+    client.reserve_readiness(&readiness_url(target, number), [READY, REDRAFT])
+}
+
+fn readiness_url(target: &pass::promote::Fork, number: u64) -> String {
+    format!(
+        "{}repos/{}/pulls/{number}",
+        crate::github::API_ROOT,
+        target.upstream
+    )
+}
+
+fn ready<C: Rest + Transport>(
+    budget: &pass::PromotionReadiness<'_, C>,
+    target: &pass::promote::Fork,
+    number: u64,
+    publication: &Value,
+) -> String {
+    let upstream = &target.upstream;
+    let url = readiness_url(target, number);
+    let read = || -> Result<Value> {
+        let pr = budget
+            .read_back(&url)
+            .context("reading back the upstream PR")?;
+        ensure!(pr["number"] == number, "read back a different PR number");
+        Ok(pr)
+    };
+    let Some(head) = publication["head"]["sha"].as_str() else {
+        return "; skipped ready for review: missing approved publication head".into();
+    };
+    let mut attempted = None;
+    // GitHub takes no expected head for this mutation. Accept the remaining
+    // race for a bot-owned repository with maintainer edits disabled. Read
+    // again after the one-shot write and undo readiness if a push landed.
+    // A stray ready-for-review event is visible but low-cost when immediately
+    // reverted to draft.
+    let response = budget.mutation(READY, &mut || {
+        let pr = read()?;
+        let actual = pr["head"]["sha"].as_str().unwrap_or("(missing)");
+        ensure!(
+            actual == head,
+            "upstream head {actual} is not the approved head {head}"
+        );
+        verify_pr(&pr, head, publication, upstream, &target.base)?;
+        ensure!(pr["draft"] == true, "upstream PR is not a draft");
+        ensure!(
+            pr["maintainer_can_modify"] == false,
+            "upstream PR does not disallow maintainer edits"
+        );
+        let id = pr["node_id"].as_str().context("missing upstream node id")?;
+        budget.check_ready_deadline()?;
+        attempted = Some(id.to_owned());
+        Ok(json!({"id": id}))
+    });
+    if let Err(error) = &response
+        && error.is::<pass::controller::Lost>()
+    {
+        return format!("; skipped ready for review: {error:#}");
+    }
+    let Some(id) = attempted else {
+        return match response {
+            Err(error) => format!("; skipped ready for review: {error:#}"),
+            Ok(_) => "; ready for review unconfirmed: missing preflight".into(),
+        };
+    };
+    let observed = read().and_then(|pr| {
+        let actual = pr["head"]["sha"]
+            .as_str()
+            .filter(|s| oid(s))
+            .context("missing upstream head")?;
+        ensure!(pr["node_id"] == id, "read back a different PR node id");
+        let draft = pr["draft"]
+            .as_bool()
+            .context("missing upstream draft state")?;
+        Ok((actual.to_owned(), draft))
+    });
+    match observed {
+        Ok((actual, draft)) if actual != head => {
+            let race = format!("; upstream head changed from {head} to {actual} during readiness");
+            if draft {
+                return format!("{race}; reads back a draft");
+            }
+            match budget.mutation(REDRAFT, &mut || Ok(json!({"id": id}))) {
+                Ok(answer)
+                    if answer["convertPullRequestToDraft"]["pullRequest"]["isDraft"] == true =>
+                {
+                    format!("{race}; converted back to draft")
+                }
+                Ok(_) => format!("{race}; conversion back to draft unconfirmed"),
+                Err(error) => format!("{race}; conversion back to draft unconfirmed: {error:#}"),
+            }
+        }
+        Ok((_, false)) => match response {
+            Ok(answer)
+                if answer["markPullRequestReadyForReview"]["pullRequest"]["isDraft"] == false =>
+            {
+                "; marked ready for review".into()
+            }
+            _ => "; ready for review mutation unconfirmed; reads back ready".into(),
+        },
+        Ok((_, true)) => match response {
+            Ok(_) => "; reads back a draft after ready for review; not retried".into(),
+            Err(error) => format!(
+                "; reads back a draft after ready for review failed: {error:#}; not retried"
+            ),
+        },
+        Err(error) => format!("; ready for review unconfirmed: {error:#}"),
+    }
 }
 
 fn validate(
@@ -1388,18 +1562,11 @@ fn validate(
         now,
     )?;
     // An authenticated command alone must not ready a head the operator never
-    // approved. A later COMMENTED review does not cancel a deciding review.
-    reviews
-        .iter()
-        .rev()
-        .find(|r| {
-            r["user"]["login"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(&config.operator))
-                && r["state"] != "COMMENTED"
-        })
-        .filter(|r| r["state"] == "APPROVED" && r["commit_id"] == command.head)
-        .context("operator has not approved the current head")?;
+    // approved.
+    ensure!(
+        operator_approved(config, &reviews, &command.head),
+        "operator has not approved the current head"
+    );
     // The same cut preview reports: fixed before any review of the head.
     let gate = gates_impl(
         client,

@@ -4265,6 +4265,75 @@ impl<C> Budget<'_, C> {
     }
 }
 
+/// The terminal readiness phase has already paid for its two reads and
+/// both possible writes. Do not reapply the time or request floor after
+/// sending readiness: doing so could strand a raced PR in the ready state.
+pub(crate) struct PromotionReadiness<'a, C> {
+    inner: &'a C,
+    admit_by: Instant,
+}
+
+impl<C: Rest + Transport> Budget<'_, C> {
+    pub(crate) fn reserve_readiness(
+        &self,
+        url: &str,
+        mutations: [&str; 2],
+    ) -> Result<PromotionReadiness<'_, C>> {
+        let class = endpoint_class(url);
+        // Reserve both reads while they may still use the read allowance.
+        // Its WRITE_RESERVE leaves room for both mutations and the receipt
+        // write that must succeed before either mutation is sent.
+        self.spend(false, &class)?;
+        self.spend(false, &class)?;
+        for query in mutations {
+            let operation = graphql_operation(query);
+            self.spend_graphql(true, query, &operation)?;
+            let points = self.bounds.points.get().saturating_add(MUTATION_POINTS);
+            self.bounds.points.set(points);
+            self.bounds.estimated.set(true);
+            self.bounds.operation(&operation, |row| {
+                row.5 = row.5.saturating_add(MUTATION_POINTS);
+                row.6 += 1;
+            });
+        }
+        Ok(PromotionReadiness {
+            inner: self.inner,
+            admit_by: self.bounds.admit_by,
+        })
+    }
+}
+
+impl<C: Rest + Transport> PromotionReadiness<'_, C> {
+    /// An uncached read that does not change the shared breaker's state.
+    pub(crate) fn read_back(&self, url: &str) -> Result<Value> {
+        self.inner.check_request_admission()?;
+        let response = self.inner.get_fresh(url)?;
+        ensure!(
+            response.status == 200,
+            "GET {url}: GitHub HTTP status {}",
+            response.status
+        );
+        Ok(response.body)
+    }
+
+    pub(crate) fn mutation(
+        &self,
+        query: &str,
+        variables: &mut dyn FnMut() -> Result<Value>,
+    ) -> Result<Value> {
+        self.inner.check_request_admission()?;
+        self.inner.graphql_once(query, variables)
+    }
+
+    pub(crate) fn check_ready_deadline(&self) -> Result<()> {
+        ensure!(
+            Instant::now() <= self.admit_by,
+            "the promotion time bound is spent"
+        );
+        Ok(())
+    }
+}
+
 /// Whether GraphQL document `query` may write: whatever is not positively a
 /// query is taken for one, so the controller fence and the budget's write
 /// count see it. A query is one operation, an anonymous `{` selection or a

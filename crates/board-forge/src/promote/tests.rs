@@ -1330,6 +1330,213 @@ fn source_association_requires_trusted_text_before_the_command() {
 }
 
 #[test]
+fn upstream_draft_is_marked_ready_only_at_the_approved_head() {
+    use ReadyAnswer::*;
+    const RACED: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for (case, cap, preflight, answer, mutations, draft, reads) in [
+        ("created", 5, None, None, 1, false, 2),
+        ("cap", 3, None, None, 0, true, 0),
+        ("one spare write", 4, None, Some(Moved(RACED)), 0, true, 0),
+        ("preflight head moved", 5, Some(RACED), None, 0, true, 1),
+        ("read-back 429", 5, None, None, 0, true, 1),
+        ("mutation refused", 5, None, Some(Refused), 1, true, 2),
+        ("response lost", 5, None, Some(Lost), 1, true, 2),
+        (
+            "response lost after write",
+            5,
+            None,
+            Some(LostApplied),
+            1,
+            false,
+            2,
+        ),
+        ("raced mutation", 5, None, Some(Moved(RACED)), 2, true, 2),
+    ] {
+        let (mut forge, config) = publication();
+        let (baseline, _) = publication();
+        apply(&baseline, &config, baseline.replay.now, 3).unwrap();
+        forge.raced = preflight.map(str::to_owned);
+        forge.ready_answer = answer;
+        if case == "read-back 429" {
+            forge.replay.requests.push(json!({
+                "request":{"get":format!("{API}repos/composefs/composefs-rs/pulls/70")},
+                "answer":{"status":429,"body":{"message":"secondary rate limit"}}
+            }));
+        }
+        let lines = apply(&forge, &config, forge.replay.now, cap).unwrap();
+        assert!(lines[0].starts_with("promoted "), "{case}: {lines:?}");
+        let writes = forge.writes.borrow();
+        assert_eq!(&writes[..2], &baseline.writes.borrow()[..2], "{case}");
+        assert_eq!(writes.len(), 3 + mutations, "{case}: {writes:?}");
+        assert!(writes.len() <= cap, "{case}");
+        assert!(
+            writes[3..]
+                .iter()
+                .all(|w| w.0 == "GRAPHQL" && w.2 == json!({"id":"PR_70"})),
+            "{case}"
+        );
+        assert_eq!(
+            forge.read_back_after_writes.borrow().as_slice(),
+            &([3, 4][..reads]),
+            "{case}"
+        );
+        assert_eq!(
+            forge.created.borrow().as_ref().unwrap()["draft"],
+            draft,
+            "{case}"
+        );
+        if mutations == 2 {
+            assert_eq!(
+                forge.created.borrow().as_ref().unwrap()["head"]["sha"],
+                RACED
+            );
+        }
+    }
+}
+
+#[test]
+fn publication_with_a_midstream_head_stays_draft() {
+    let (mut forge, config) = publication();
+    forge.replay.requests.push(json!({
+        "request":{"get":format!("{API}repos/{REPO}/pulls/34")},
+        "answer":{"status":200,"body":forge.fresh}
+    }));
+    awaiting_ready(&mut forge.replay);
+    forge.fresh = awaiting_pull(&mut forge.replay).clone();
+    *pull(&mut forge.replay) = forge.fresh.clone();
+    let lines = apply(&forge, &config, forge.replay.now, 5).unwrap();
+    assert_eq!(forge.writes.borrow().len(), 3, "{lines:?}");
+    let created = forge.created.borrow();
+    let pr = created.as_ref().unwrap();
+    assert_eq!(pr["head"]["repo"]["full_name"], REPO);
+    assert_eq!(pr["draft"], true);
+    assert!(forge.read_back_after_writes.borrow().is_empty());
+}
+
+fn retain_readiness_receipt(forge: &mut PublishingForge) {
+    let writes = forge.writes.take();
+    let receipt = &writes
+        .iter()
+        .rev()
+        .find(|w| w.1.ends_with("/issues/comments/99"))
+        .unwrap()
+        .2["body"];
+    let existing = comments(&mut forge.replay).as_array_mut().unwrap();
+    existing.retain(|c| c["id"] != 99);
+    existing.push(json!({"id":99,"user":{"login":"cgwalters-bot"},"created_at":COMMAND,"updated_at":COMMAND,"body":receipt}));
+    sync_metadata(&mut forge.replay);
+    *upstream(&mut forge.replay) = json!([forge.created.borrow().clone().unwrap()]);
+}
+
+#[test]
+fn promote_does_not_retry_readiness_skipped_for_budget() {
+    let (mut forge, config) = publication();
+    apply(&forge, &config, forge.replay.now, 4).unwrap();
+    assert_eq!(forge.writes.borrow().len(), 3);
+    assert_eq!(forge.created.borrow().as_ref().unwrap()["draft"], true);
+    retain_readiness_receipt(&mut forge);
+    forge.replay.requests.push(json!({
+        "request":{"get":format!("{API}repos/composefs/composefs-rs/issues/70/timeline?per_page=100&page=1")},
+        "answer":{"status":200,"link":null,"body":[]}
+    }));
+    let lines = apply(&forge, &config, forge.replay.now, 5).unwrap();
+    assert!(forge.writes.borrow().is_empty(), "{lines:?}");
+    assert!(forge.read_back_after_writes.borrow().is_empty());
+    assert_eq!(forge.created.borrow().as_ref().unwrap()["draft"], true);
+}
+
+#[test]
+fn readiness_reserves_race_recovery_before_spending_its_write() {
+    // Walk the request share across the receipt and readiness boundaries.
+    // The first share that permits readiness must also let it undo a race.
+    let mut skipped_after_publication = false;
+    for limit in 20..120 {
+        let (mut forge, mut config) = publication();
+        request_share(&mut forge.replay, &mut config, limit);
+        forge.ready_answer = Some(ReadyAnswer::Moved(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ));
+        let Ok(lines) = apply(&forge, &config, forge.replay.now, 5) else {
+            continue;
+        };
+        if !lines.iter().any(|line| line.starts_with("promoted ")) {
+            continue;
+        }
+        let writes = forge.writes.borrow().len();
+        assert_eq!(
+            forge.created.borrow().as_ref().unwrap()["draft"],
+            true,
+            "{limit}: {lines:?}"
+        );
+        match writes {
+            3 => {
+                skipped_after_publication = true;
+                assert!(
+                    forge.read_back_after_writes.borrow().is_empty(),
+                    "{limit}: {lines:?}"
+                );
+            }
+            5 => {
+                assert!(skipped_after_publication);
+                assert_eq!(*forge.read_back_after_writes.borrow(), [3, 4]);
+                return;
+            }
+            _ => panic!("{limit}: unexpected write count {writes}: {lines:?}"),
+        }
+    }
+    panic!("no request share admitted readiness");
+}
+
+#[test]
+fn existing_upstream_drafts_are_not_marked_ready() {
+    for (receipt, changed, cap, expected_writes) in [
+        (false, false, 5, 3),
+        (true, false, 5, 0),
+        (true, true, 1, 1),
+        (true, true, 5, 1),
+    ] {
+        let (mut forge, config) = publication();
+        apply(&forge, &config, forge.replay.now, 5).unwrap();
+        forge.read_back_after_writes.take();
+        let writes = forge.writes.take();
+        let mut pr = upstream_pr();
+        pr["draft"] = json!(true);
+        pr["node_id"] = json!("PR_70");
+        pr["title"] = if changed {
+            json!("older title")
+        } else {
+            writes[1].2["title"].clone()
+        };
+        pr["body"] = writes[1].2["body"].clone();
+        if receipt {
+            comments(&mut forge.replay).as_array_mut().unwrap().push(json!({"id":99,"user":{"login":"cgwalters-bot"},"created_at":COMMAND,"updated_at":COMMAND,"body":writes[2].2["body"]}));
+        } else {
+            pr["user"]["login"] = json!("another-author");
+        }
+        *upstream(&mut forge.replay) = json!([pr]);
+        sync_metadata(&mut forge.replay);
+        *forge.created.borrow_mut() = None;
+        let lines = apply(&forge, &config, forge.replay.now, cap).unwrap();
+        assert!(
+            lines[0].starts_with(if expected_writes == 0 {
+                "already promoted "
+            } else {
+                "promoted "
+            }),
+            "{lines:?}"
+        );
+        let writes = forge.writes.borrow();
+        assert_eq!(writes.len(), expected_writes, "{lines:?}: {writes:?}");
+        assert!(
+            writes
+                .iter()
+                .all(|w| w.0 != "GRAPHQL" && w.2.get("draft").is_none())
+        );
+        assert!(forge.read_back_after_writes.borrow().is_empty());
+    }
+}
+
+#[test]
 fn confirmed_publication_cannot_retarget_from_a_later_source_edit() {
     let (mut forge, config) = publication();
     body(&mut forge.replay, "/issues/31")["body"] = json!("Upstream: #9");
@@ -1364,7 +1571,15 @@ fn confirmed_publication_cannot_retarget_from_a_later_source_edit() {
 
 fn candidate(human: bool) -> String {
     format!(
-        "would promote {REPO}#34 -> composefs/composefs-rs (sign-off on 1 of 1 commits) (policy bot-ok); preview only; publication revalidates approval and all gates; stack=none (no plan); dco=required; head={HEAD} command=https://github.com/{REPO}/pull/34#issuecomment-1 at={COMMAND} human-text={human} push={PUSH}; staging verification required for bot-fork head"
+        "would promote {REPO}#34 -> composefs/composefs-rs (sign-off on 1 of 1 commits) (policy bot-ok); preview only; publication revalidates approval and all gates; no upstream draft or readiness until the operator's latest review approves {HEAD}; stack=none (no plan); dco=required; head={HEAD} command=https://github.com/{REPO}/pull/34#issuecomment-1 at={COMMAND} human-text={human} push={PUSH}; staging verification required for bot-fork head"
+    )
+}
+
+/// [`candidate`] once the operator's latest review approves the head.
+fn approved_candidate() -> String {
+    candidate(false).replace(
+        &format!("no upstream draft or readiness until the operator's latest review approves {HEAD}"),
+        "would try to mark a newly created bot-owned upstream draft ready for review only if two writes remain and it reads back at the approved publication head",
     )
 }
 
@@ -2310,6 +2525,29 @@ fn candidate_read_gates() {
             ),
         ),
         (
+            "already promoted draft",
+            |r| {
+                let mut p = upstream_pr();
+                p["draft"] = json!(true);
+                *upstream(r) = json!([p]);
+            },
+            format!(
+                "already promoted {REPO}#34 -> composefs/composefs-rs#70; head={HEAD} command=https://github.com/{REPO}/pull/34#issuecomment-1 at={COMMAND} human-text=false push={PUSH}; staging verification required for bot-fork head"
+            ),
+        ),
+        (
+            "already promoted approved draft",
+            |r| {
+                let mut p = upstream_pr();
+                p["draft"] = json!(true);
+                *upstream(r) = json!([p]);
+                *reviews(r) = json!([{"id":5,"user":{"login":"cgwalters"},"state":"APPROVED","submitted_at":COMMAND,"commit_id":HEAD}]);
+            },
+            format!(
+                "already promoted {REPO}#34 -> composefs/composefs-rs#70; head={HEAD} command=https://github.com/{REPO}/pull/34#issuecomment-1 at={COMMAND} human-text=false push={PUSH}; staging verification required for bot-fork head"
+            ),
+        ),
+        (
             "different head",
             |r| {
                 let mut p = upstream_pr();
@@ -2725,6 +2963,24 @@ struct PublishingForge {
     promoted: RefCell<Vec<Value>>,
     publication_checks: Value,
     checked_heads: RefCell<Vec<String>>,
+    /// The upstream PR the last write returned, as a read-back answers it.
+    created: RefCell<Option<Value>>,
+    /// The head a read-back of the created PR shows, as if a push raced it.
+    raced: Option<String>,
+    ready_answer: Option<ReadyAnswer>,
+    /// Number of writes already sent at each read-back.
+    read_back_after_writes: RefCell<Vec<usize>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ReadyAnswer {
+    Refused,
+    /// The response is lost and the PR stays a draft.
+    Lost,
+    /// The response is lost after GitHub marked the PR ready.
+    LostApplied,
+    /// The branch moved just as the mutation took effect.
+    Moved(&'static str),
 }
 
 /// When [`PublishingForge::late_reviews`] starts answering.
@@ -2877,7 +3133,10 @@ impl Rest for PublishingForge {
             })
         {
             let refname = encode(&format!(
-                "cgwalters-bot:{}",
+                "{}:{}",
+                self.fresh["head"]["repo"]["owner"]["login"]
+                    .as_str()
+                    .unwrap(),
                 self.fresh["head"]["ref"].as_str().unwrap()
             ));
             let mut compare = self.replay.get(&format!("{API}repos/composefs/composefs-rs/compare/main...{refname}?per_page=100&page=1"), None)?.body;
@@ -2925,6 +3184,22 @@ impl Rest for PublishingForge {
                 }
         }) {
             Some(reviews.clone())
+        } else if url == format!("{API}repos/composefs/composefs-rs/pulls/70")
+            && self.promoted.borrow().is_empty()
+            && let Some(mut pr) = self.created.borrow().clone()
+        {
+            self.read_back_after_writes
+                .borrow_mut()
+                .push(self.writes.borrow().len());
+            if let Ok(recorded) = self.replay.get(url, validator)
+                && recorded.status == 429
+            {
+                return Err(crate::github::RateLimited(format!("GET {url}: HTTP 429")).into());
+            }
+            if let Some(head) = &self.raced {
+                pr["head"]["sha"] = json!(head);
+            }
+            Some(pr)
         } else if url == format!("{API}repos/composefs/composefs-rs/pulls/70")
             && !self.promoted.borrow().is_empty()
         {
@@ -3000,12 +3275,17 @@ impl Rest for PublishingForge {
                 .iter()
                 .find(|p| url.ends_with(&format!("/pulls/{}", p["number"])))
                 .cloned()
+                .or_else(|| {
+                    let created = self.created.borrow().clone();
+                    created.filter(|p| url.ends_with(&format!("/pulls/{}", p["number"])))
+                })
                 .unwrap_or_else(upstream_pr);
             result["base"] = json!({"ref":"main","repo":{"full_name":"composefs/composefs-rs"}});
             result["title"] = body["title"].clone();
             result["body"] = body["body"].clone();
             if let Some(head) = body["head"].as_str() {
                 result["head"]["ref"] = json!(head.split_once(':').unwrap().1);
+                result["head"]["repo"] = self.fresh["head"]["repo"].clone();
                 if head.contains(":bot/promote") {
                     result["head"]["sha"] = json!(self.promote_ref.borrow().clone());
                 }
@@ -3022,6 +3302,12 @@ impl Rest for PublishingForge {
             if self.returned_number {
                 result["number"] = json!(71);
             }
+            if body["draft"] == true {
+                result["draft"] = json!(true);
+                result["node_id"] = json!("PR_70");
+                result["maintainer_can_modify"] = body["maintainer_can_modify"].clone();
+            }
+            *self.created.borrow_mut() = Some(result.clone());
             Ok((200, result))
         } else {
             Ok((200, json!({"id":99})))
@@ -3030,6 +3316,44 @@ impl Rest for PublishingForge {
 }
 
 impl Transport for PublishingForge {
+    fn graphql_once(
+        &self,
+        query: &str,
+        variables: &mut dyn FnMut() -> Result<Value>,
+    ) -> Result<Value> {
+        let variables = variables()?;
+        self.writes
+            .borrow_mut()
+            .push(("GRAPHQL".into(), query.into(), variables));
+        let mut created = self.created.borrow_mut();
+        let pr = created.as_mut().context("mutation without a created PR")?;
+        if query.contains("markPullRequestReadyForReview") {
+            if !matches!(
+                self.ready_answer,
+                Some(ReadyAnswer::Refused | ReadyAnswer::Lost)
+            ) {
+                pr["draft"] = json!(false);
+            }
+            match self.ready_answer {
+                None | Some(ReadyAnswer::Moved(_)) => {
+                    if let Some(ReadyAnswer::Moved(head)) = self.ready_answer {
+                        pr["head"]["sha"] = json!(head);
+                    }
+                    Ok(json!({"markPullRequestReadyForReview":{"pullRequest":{"isDraft":false}}}))
+                }
+                Some(ReadyAnswer::Refused) => anyhow::bail!("simulated ready-for-review refusal"),
+                Some(ReadyAnswer::Lost | ReadyAnswer::LostApplied) => {
+                    Err(crate::github::test_transport_failure())
+                }
+            }
+        } else if query.contains("convertPullRequestToDraft") {
+            pr["draft"] = json!(true);
+            Ok(json!({"convertPullRequestToDraft":{"pullRequest":{"isDraft":true}}}))
+        } else {
+            anyhow::bail!("unexpected one-shot mutation")
+        }
+    }
+
     fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
         self.reads.borrow_mut().push(format!("{API}graphql"));
         if query.contains("object(expression:$head)") {
@@ -3105,6 +3429,10 @@ fn publication() -> (PublishingForge, Config) {
             "checkSuite":{"app":{"databaseId":42},"workflowRun":{"event":"push","workflow":{"databaseId":7}}}
         }],"pageInfo":{"hasNextPage":false,"endCursor":null}}}),
         checked_heads: RefCell::new(vec![]),
+        created: RefCell::new(None),
+        raced: None,
+        ready_answer: None,
+        read_back_after_writes: RefCell::new(vec![]),
     };
     let mut config = Config::parse(CONFIG).unwrap();
     config.promote.as_mut().unwrap().publish = true;
@@ -3626,12 +3954,9 @@ fn publish_creates_or_updates_exact_text_and_one_fork_receipt() {
             assert!(forge.writes.borrow().is_empty());
             continue;
         }
-        assert_eq!(
-            lines,
-            [format!(
-                "promoted {REPO}#34 -> https://github.com/composefs/composefs-rs/pull/70 head={HEAD}"
-            )]
-        );
+        assert!(lines[0].starts_with(&format!(
+            "promoted {REPO}#34 -> https://github.com/composefs/composefs-rs/pull/70 head={HEAD}"
+        )));
         let writes = forge.writes.borrow();
         assert_eq!(writes.len(), 3);
         let publication = &writes[1];
@@ -4168,7 +4493,7 @@ fn publication_human_text_requires_provenance_and_preserves_bytes() {
 
 #[test]
 fn publication_caps_and_existing_receipt_are_bounded() {
-    for cap in [0, 1, 2, 3, 100] {
+    for cap in [0, 1, 2, 3, 4, 5, 100] {
         let (mut forge, config) = publication();
         comments(&mut forge.replay).as_array_mut().unwrap().push(json!({"id":99,"user":{"login":"cgwalters-bot"},"created_at":COMMAND,"updated_at":COMMAND,"body":"Previous attempt: outcome unknown. <!-- agent-board-promote-status -->"}));
         sync_metadata(&mut forge.replay);
@@ -4180,37 +4505,52 @@ fn publication_caps_and_existing_receipt_are_bounded() {
             assert!(lines[0].starts_with("held by --max-writes"));
             assert!(forge.writes.borrow().is_empty());
         } else {
+            let ready = cap >= 5;
+            assert_eq!(
+                lines[0].ends_with("; marked ready for review"),
+                ready,
+                "{lines:?}"
+            );
             let writes = forge.writes.borrow();
-            assert_eq!(writes.len(), 3);
+            assert_eq!(writes.len(), 3 + usize::from(ready));
             assert!(writes[0].1.ends_with("/issues/comments/99"));
             assert!(writes[1].1.ends_with("/pulls"));
             assert!(writes[2].1.ends_with("/issues/comments/99"));
+            if ready {
+                assert!(writes[3].1.contains("markPullRequestReadyForReview"));
+                assert_eq!(writes[3].2, json!({"id":"PR_70"}));
+            }
         }
     }
 }
 
 #[test]
 fn confirmed_publication_does_not_starve_the_next_candidate() {
-    let (mut forge, config) = publication();
-    with_second(&mut forge);
-    let first = apply(&forge, &config, forge.replay.now, 3).unwrap();
-    assert!(first[0].contains("#34 ->"));
-    // Retain what the fake forge accepted: upstream PR and final fork receipt.
-    let writes = forge.writes.take();
-    let mut published = upstream_pr();
-    published["title"] = writes[1].2["title"].clone();
-    published["body"] = writes[1].2["body"].clone();
-    *upstream(&mut forge.replay) = json!([published]);
-    comments(&mut forge.replay).as_array_mut().unwrap().push(json!({"id":99,"user":{"login":"cgwalters-bot"},"created_at":COMMAND,"updated_at":COMMAND,"body":writes[2].2["body"]}));
-    sync_metadata(&mut forge.replay);
-    let second = apply(&forge, &config, forge.replay.now, 3).unwrap();
-    assert_eq!(
-        second[0],
-        format!("already promoted {REPO}#34 -> composefs/composefs-rs#70 head={HEAD}")
-    );
-    assert!(second[1].contains("#35 ->"), "{second:?}");
-    assert_eq!(forge.writes.borrow().len(), 3);
-    assert!(forge.writes.borrow()[0].1.contains("/issues/35/comments"));
+    // A ready or intentionally redrafted publication needs no further writes.
+    for draft in [false, true] {
+        let (mut forge, config) = publication();
+        with_second(&mut forge);
+        let first = apply(&forge, &config, forge.replay.now, 5).unwrap();
+        assert!(first[0].contains("#34 ->"));
+        // Retain what the fake forge accepted: upstream PR and final fork receipt.
+        let writes = forge.writes.take();
+        let mut published = upstream_pr();
+        published["title"] = writes[1].2["title"].clone();
+        published["body"] = writes[1].2["body"].clone();
+        published["draft"] = json!(draft);
+        *upstream(&mut forge.replay) = json!([published]);
+        comments(&mut forge.replay).as_array_mut().unwrap().push(json!({"id":99,"user":{"login":"cgwalters-bot"},"created_at":COMMAND,"updated_at":COMMAND,"body":writes[2].2["body"]}));
+        sync_metadata(&mut forge.replay);
+        let second = apply(&forge, &config, forge.replay.now, 3).unwrap();
+        assert_eq!(
+            second[0],
+            format!("already promoted {REPO}#34 -> composefs/composefs-rs#70 head={HEAD}"),
+            "{draft}"
+        );
+        assert!(second[1].contains("#35 ->"), "{draft}: {second:?}");
+        assert_eq!(forge.writes.borrow().len(), 3, "{draft}");
+        assert!(forge.writes.borrow()[0].1.contains("/issues/35/comments"));
+    }
 }
 
 #[test]
@@ -4641,7 +4981,7 @@ fn approval_carries_across_a_fork_base_move_only_with_an_unchanged_patch() {
             None => {
                 assert!(applied[0].starts_with("promoted "), "{case} {applied:?}");
                 assert_eq!(
-                    applied[0].ends_with(&format!(
+                    applied[0].contains(&format!(
                         "approval carried across fork base move to {moved} (rebased patch unchanged)"
                     )),
                     moves > 0,
@@ -6117,11 +6457,11 @@ fn on_approval_accepts_a_current_head_approval_after_the_push() {
         sync_metadata(&mut replay);
         let (result, _) = run(replay, &config);
         let expected = match held {
-            None => candidate(false).replace(
+            None => approved_candidate().replace(
                 &format!("https://github.com/{REPO}/pull/34#issuecomment-1"),
                 &review,
             ),
-            Some("command") => candidate(false),
+            Some("command") => approved_candidate(),
             Some(reason) => hold(reason),
         };
         assert_eq!(result.unwrap(), [expected, REMAINING.into()], "{name}");
@@ -6144,12 +6484,9 @@ fn on_approval_accepts_a_current_head_approval_after_the_push() {
     forge.fresh["draft"] = json!(true);
     timeline(&mut forge.replay, json!([]));
     let lines = apply(&forge, &config, forge.replay.now, 3).unwrap();
-    assert_eq!(
-        lines,
-        [format!(
-            "promoted {REPO}#34 -> https://github.com/composefs/composefs-rs/pull/70 head={HEAD}"
-        )]
-    );
+    assert!(lines[0].starts_with(&format!(
+        "promoted {REPO}#34 -> https://github.com/composefs/composefs-rs/pull/70 head={HEAD}"
+    )));
     let writes = forge.writes.borrow();
     let created = writes
         .iter()

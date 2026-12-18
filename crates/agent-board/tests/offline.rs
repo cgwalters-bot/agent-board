@@ -5207,7 +5207,7 @@ fn promote_would_promote_is_an_offline_scenario_not_public_authorization() {
         let expected = if hold {
             "hold promote cgwalters-forge/composefs-rs#34 head=866b6ce9050782c50eb0fec1c08b37cebec93dc6: needs-text: last body editor is not the operator or is missing".to_owned()
         } else {
-            "would promote cgwalters-forge/composefs-rs#34 -> composefs/composefs-rs (sign-off on 1 of 1 commits) (policy human-text; provenance verified); preview only; publication revalidates approval and all gates; stack=none (no plan); dco=required; head=866b6ce9050782c50eb0fec1c08b37cebec93dc6 command=https://github.com/cgwalters-forge/composefs-rs/pull/34#issuecomment-1 at=2026-10-23T00:00:00Z human-text=true push=2026-10-22T03:25:48Z; staging verification required for bot-fork head".to_owned()
+            "would promote cgwalters-forge/composefs-rs#34 -> composefs/composefs-rs (sign-off on 1 of 1 commits) (policy human-text; provenance verified); preview only; publication revalidates approval and all gates; no upstream draft or readiness until the operator's latest review approves 866b6ce9050782c50eb0fec1c08b37cebec93dc6; stack=none (no plan); dco=required; head=866b6ce9050782c50eb0fec1c08b37cebec93dc6 command=https://github.com/cgwalters-forge/composefs-rs/pull/34#issuecomment-1 at=2026-10-23T00:00:00Z human-text=true push=2026-10-22T03:25:48Z; staging verification required for bot-fork head".to_owned()
         };
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
