@@ -2303,8 +2303,10 @@ impl Pass<'_> {
             );
             self.request("POST", &path, &json!({"labels": [stalled]}))?;
         }
-        // Deduplication is best effort and must not spend the comment write.
-        if let Ok(comments) = self.comment_pages(issue, 1, None) {
+        // Preview has not spent the label request, so still reserve it.
+        // Deduplication is best effort and must not spend either write.
+        let reserved = HALT_REQUESTS - u32::from(self.apply);
+        if let Ok(comments) = self.comment_pages(issue, reserved, None) {
             let last = comments
                 .iter()
                 .rev()
@@ -2339,7 +2341,7 @@ impl Pass<'_> {
             let highest = through
                 .or_else(|| first.iter().copied().max())
                 .context("comment id")?;
-            comments = self.comment_pages(issue, reserved, through)?;
+            comments = self.comment_pages(issue, reserved, Some(highest))?;
             ensure!(
                 first
                     .into_iter()
@@ -2349,6 +2351,7 @@ impl Pass<'_> {
                 issue.html_url
             );
         }
+        // For preflight, count appends already fetched on the final page.
         if let Some(through) = through {
             comments.retain(|c| c["id"].as_u64().is_none_or(|id| id <= through));
         }

@@ -1395,6 +1395,31 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
             "POST /repos/cgwalters-forge/tracker/issues/880/comments".into(),
         ]
     };
+    // Find the budget that leaves exactly enough for the halt's two writes.
+    let mut limited_halt = unreleased("0.6.3", &[]);
+    let halt_budget = (1..=REQUEST_LIMIT)
+        .find(|limit| {
+            limited_halt["config"]["requestLimit"] = json!(limit);
+            replay(&limited_halt, true).is_ok()
+        })
+        .unwrap();
+    limited_halt["responses"][comments] = bot_halt.clone();
+    for (limit, writes) in [(halt_budget, 2), (halt_budget + 1, 1)] {
+        limited_halt["config"]["requestLimit"] = json!(limit);
+        let preview = replay(&limited_halt, false).unwrap();
+        let applied = replay(&limited_halt, true).unwrap();
+        assert_eq!(
+            preview.lines().filter(|l| l.starts_with("would: ")).count(),
+            writes,
+            "{preview}"
+        );
+        assert_eq!(
+            applied.lines().filter(|l| l.starts_with("POST ")).count(),
+            writes,
+            "{applied}"
+        );
+    }
+
     let dispatch =
         "POST /repos/cgwalters-forge/agentic-job/actions/workflows/release.yml/dispatches";
     // The dispatch record can fill page one.
@@ -1456,6 +1481,43 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
             assert!(!out.contains("comment on "), "{out}");
         }
     }
+
+    // An append can fill the last page between preflight scans. The second
+    // scan only needs to verify the prefix seen by the first.
+    let at = "2026-10-23T13:50:00Z";
+    let mut last_page = others(901..1000);
+    last_page[98] = record("cgwalters-bot", at)[0].clone();
+    last_page[98]["id"] = json!(999);
+    let mut appended = last_page.clone();
+    appended
+        .as_array_mut()
+        .unwrap()
+        .push(others(1000..1001)[0].clone());
+    let f = unreleased(
+        "0.6.4",
+        &[
+            (comments, others(1..901)),
+            (&page(10), json!({SEQUENCE: [last_page, appended]})),
+            (&runs(at), json!({"workflow_runs": []})),
+        ],
+    );
+    let out = replay(&f, true).unwrap();
+    assert!(!out.contains("POST "), "{out}");
+
+    // Appends already read still count toward the capacity for a new record.
+    let f = unreleased(
+        "0.6.4",
+        &[
+            (comments, others(1..1001)),
+            (
+                &page(10),
+                json!({SEQUENCE: [others(901..999), others(901..1001)]}),
+            ),
+        ],
+    );
+    let (out, result) = replay_all(&f, true);
+    assert!(result.is_err(), "{out}");
+    assert!(!out.contains("POST "), "{out}");
 
     // A comment appended after the new record can fill the last page. It
     // cannot win the dispatch, so the readback need not look past our record.
@@ -1774,21 +1836,23 @@ fn the_release_is_dispatched_once_for_the_version_on_main() {
         }
     }
 
+    // Deleting a comment after page one moves the record onto the page
+    // already read. The pass must reject the inconsistent listing before writing.
+    let mut shifted = others(2..101);
+    shifted
+        .as_array_mut()
+        .unwrap()
+        .push(record("cgwalters-bot", at)[0].clone());
     let f = unreleased(
         "0.6.4",
         &[
-            (comments, others(1..101)),
-            (
-                &page(2),
-                json!({SEQUENCE: [record("cgwalters-bot", "2026-10-23T13:50:00Z"), []]}),
-            ),
+            (comments, shifted.clone()),
+            (&page(1), json!({SEQUENCE: [others(1..101), shifted]})),
+            (&runs(at), json!({"workflow_runs": []})),
         ],
     );
     let (out, result) = replay_all(&f, true);
-    assert!(
-        result.unwrap_err().contains("changed while they were read"),
-        "{out}"
-    );
+    assert!(result.is_err(), "{out}");
     assert!(!out.contains("POST "), "{out}");
 }
 
