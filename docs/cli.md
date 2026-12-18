@@ -49,6 +49,7 @@ Commands:
 - [`status`](#agent-board-status): How loaded the --owner organization is: runner jobs, agent runs, pools, merge queues, needs-you and, with --project, the board (read-only; GH_TOKEN reads)
 - [`why`](#agent-board-why): What blocks each of the bot's open pull requests, from the pass's state store with no forge reads: each `open-pr-cap` chain followed to its root, grouped by what holds the root (display only; docs/pass/state-store.md#the-state-store)
 - [`watch`](#agent-board-watch): Read unread GitHub notifications until SIGTERM, printing one TSV line per wake, or with --config (or AGENT_BOARD_CALLER) the changes of its repositories and dispatch runs (Unix only; read-only)
+- [`inbox`](#agent-board-inbox): Report operator comments and bot mentions from the bot's account-wide GitHub inbox, including private repositories the token can see (read-only)
 - [`release-train`](#agent-board-release-train): One pass of the release train: cut a release and move its callers' pins, a step a pass (prints unless --apply)
 - [`digest`](#agent-board-digest): Gather weekly public material and file or reuse its issue; preview unless --apply (docs/digest.md)
 - [`broker`](#agent-board-broker): Probe the inference broker and keep one outage issue open while it is unreachable
@@ -1346,6 +1347,26 @@ Examples:
 
   Print each change to the pass configuration's pull requests and dispatch runs as JSON, with credentials as `changes` takes them:
     agent-board watch --config .github/pass.json --json
+```
+
+## agent-board inbox
+
+Report operator comments and bot mentions from the bot's account-wide GitHub inbox, including private repositories the token can see (read-only)
+
+```text
+agent-board inbox [OPTIONS]
+```
+
+Options:
+
+- `--config <FILE>`: Read the operator and bot from this pass configuration. Defaults to AGENT_BOARD_CALLER's configuration, or .github/pass.json when unset
+- `--state <FILE>`: Save inbox progress in this file, separate from watch [default: inbox.json in the agent-board cache directory]
+- `--once`: Exit after the first inbox read that prints activity
+
+```text
+Use the bot's classic personal access token in GH_TOKEN or GITHUB_TOKEN: notifications scope can read the inbox; use repo scope to also read private comments. The configuration supplies logins, not repository filters. Output is TSV (item, change and author, link) or one agent-board/watch-event/v1 JSON object per line with --json. Its change values are operator_comment and mention.
+
+Inbox reads only the latest comment on each thread on the first notifications page. It honors GitHub's polling interval while running and has its own state and request budget. It never marks anything read.
 ```
 
 ## agent-board release-train

@@ -841,16 +841,29 @@ impl Client {
         validator: Option<(&str, &str)>,
         follow_redirects: bool,
     ) -> Result<ureq::http::Response<ureq::Body>> {
+        self.rest_get_with_headers_once(url, validator.as_slice(), follow_redirects, None)
+    }
+
+    fn rest_get_with_headers_once(
+        &self,
+        url: &str,
+        validators: &[(&str, &str)],
+        follow_redirects: bool,
+        timeout: Option<Duration>,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
         let mut request = self
             .authorize(self.agent.get(url))
             .header("User-Agent", "agent-board")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
-        if let Some((name, value)) = validator {
-            request = request.header(name, value);
+        for (name, value) in validators {
+            request = request.header(*name, *value);
         }
         if !follow_redirects {
             request = request.config().max_redirects(0).build();
+        }
+        if let Some(timeout) = timeout {
+            request = request.config().timeout_global(Some(timeout)).build();
         }
         self.requests
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1972,7 +1985,74 @@ impl NotificationsReader {
     pub fn from_env() -> Result<Self> {
         Client::from_env().map(Self)
     }
+}
 
+impl crate::inbox::Inbox for Client {
+    fn get_once(
+        &self,
+        url: &str,
+        validators: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<crate::inbox::Reply> {
+        ensure!(
+            url.starts_with(API_ROOT),
+            "refusing to send the token outside {API_ROOT}"
+        );
+        let mut response =
+            self.rest_get_with_headers_once(url, validators, false, Some(timeout))?;
+        let status = response.status().as_u16();
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let etag = header("etag");
+        let last_modified = header("last-modified");
+        let poll_interval = header("x-poll-interval").and_then(|v| v.trim().parse().ok());
+        let limits = Limits::of(response.headers());
+        let retry_after = limits.retry_after();
+        let body = if retry_after.is_some() {
+            Value::Null
+        } else if status == 200 {
+            response_json(response.body_mut(), Operation::Read("inbox GET"), status)?
+        } else if status == 403 {
+            // A broken body read is not evidence of a permission refusal.
+            let bytes = response
+                .body_mut()
+                .with_config()
+                .limit(RESPONSE_BYTES as u64)
+                .read_to_vec()
+                .map_err(|error| {
+                    body_transport_error(error, Operation::Read("inbox GET"), status, false)
+                })?;
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let retry_after = retry_after.or_else(|| {
+            if !matches!(status, 403 | 429) {
+                return None;
+            }
+            rate_limited(status, &limits, &body, SystemTime::now()).and_then(|wait| match wait {
+                Wait::Asked(delay) => Some(delay),
+                _ if status == 403 => Some(SECONDARY_WAIT),
+                _ => None, // The inbox scheduler handles a bare 429.
+            })
+        });
+        Ok(crate::inbox::Reply {
+            status,
+            etag,
+            last_modified,
+            poll_interval,
+            retry_after,
+            body,
+        })
+    }
+}
+
+impl NotificationsReader {
     // The public reader always uses API_ROOT; inject the origin only in the wire test.
     fn read_at(&self, root: &str, etag: Option<&str>) -> Result<crate::watch::Reply> {
         const SCOPE: &str = "use a classic personal access token with notifications or repo scope";
