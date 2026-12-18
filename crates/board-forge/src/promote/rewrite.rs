@@ -218,6 +218,23 @@ pub(super) fn replayable(config: &Config, commits: &Commits) -> Result<()> {
     Ok(())
 }
 
+/// `message` as a replay publishes it: with the `signoff` trailer, unless its
+/// last paragraph has it already.
+pub(super) fn signed(message: &str, signoff: &pass::promote::Signoff) -> String {
+    let trailer = format!("Signed-off-by: {} <{}>", signoff.name, signoff.email);
+    if message
+        .trim_end()
+        .lines()
+        .rev()
+        .take_while(|l| !l.trim().is_empty())
+        .any(|l| l.eq_ignore_ascii_case(&trailer))
+    {
+        message.to_owned()
+    } else {
+        format!("{}\n\n{trailer}\n", message.trim_end())
+    }
+}
+
 /// A replayed commit's three-way merge failed: a conflicting rebase.
 #[derive(Debug)]
 struct Conflict;
@@ -709,18 +726,7 @@ impl Git {
                 .filter(|s| oid(s))
                 .context("invalid rebased tree")?;
             let message = c["commit"]["message"].as_str().context("missing message")?;
-            let trailer = format!("Signed-off-by: {} <{}>", signoff.name, signoff.email);
-            let message = if message
-                .trim_end()
-                .lines()
-                .rev()
-                .take_while(|l| !l.trim().is_empty())
-                .any(|l| l.eq_ignore_ascii_case(&trailer))
-            {
-                message.to_owned()
-            } else {
-                format!("{}\n\n{trailer}\n", message.trim_end())
-            };
+            let message = signed(message, signoff);
             let name = self.run(&["show", "-s", "--format=%an", sha], &[])?;
             let email = self.run(&["show", "-s", "--format=%ae", sha], &[])?;
             let author_date = self.run(&["show", "-s", "--format=%aI", sha], &[])?;

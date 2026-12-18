@@ -736,6 +736,10 @@ fn gates_impl(
     let stack = stack_gate(client, config, repo, pull, upstream, base)?;
     let dco = dco_gate(client, config, upstream, base, &commits)?;
     publication_text(repo, upstream, pull)?;
+    if observe_existing {
+        // Apply checks new publication after distinguishing it from recovery.
+        commit_messages(config, repo, upstream, &commits)?;
+    }
     let rebase = if behind > 0 || !direct {
         let skipped = if fork_only > 0 {
             format!(", skipping {fork_only} fork commits")
@@ -1246,6 +1250,56 @@ fn publication_text(repo: &str, upstream: &str, pull: &Value) -> Result<String> 
         text::check(repo, upstream, text)?;
     }
     Ok(published)
+}
+
+/// Hold the first commit to publish whose message, signed off as a replay
+/// would sign it, has a fork-only reference ([`text::check`]), an internal
+/// trailer or a run note, naming the commit, line and rule so that a person
+/// fixes it in the fork. A message is never rewritten (agent-board#1504).
+fn commit_messages(
+    config: &Config,
+    repo: &str,
+    upstream: &str,
+    commits: &rewrite::Commits,
+) -> Result<()> {
+    let signoff = config.promote.as_ref().and_then(|p| p.signoff.as_ref());
+    message_rows(repo, upstream, commits.rows(), signoff)
+}
+
+/// [`commit_messages`] for comparison `rows`, signed off with `signoff` if
+/// set; none for commits a replay already pushed.
+fn message_rows(
+    repo: &str,
+    upstream: &str,
+    rows: &[Value],
+    signoff: Option<&pass::promote::Signoff>,
+) -> Result<()> {
+    const SUBJECT_LIMIT: usize = 80;
+
+    for c in rows {
+        let sha = c["sha"]
+            .as_str()
+            .filter(|s| oid(s))
+            .context("invalid commit sha")?;
+        let message = c["commit"]["message"]
+            .as_str()
+            .context("missing commit message")?;
+        let message = signoff.map_or_else(|| message.to_owned(), |s| rewrite::signed(message, s));
+        if let Some((line, why)) = text::message_problem(repo, upstream, &message) {
+            let subject = message.lines().next().unwrap_or_default();
+            let (subject, suffix) = match subject.char_indices().nth(SUBJECT_LIMIT) {
+                Some((end, _)) => (&subject[..end], "…"),
+                None => (subject, ""),
+            };
+            let subject = subject.escape_debug();
+            hold!(
+                false,
+                "commit {} ({subject}{suffix}), line {line}: {why}; fix the message in the fork",
+                &sha[..7]
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Only an entire source-reference line is bookkeeping. Never silently delete

@@ -441,11 +441,18 @@ fn without(body: &str, drop: &BTreeSet<usize>) -> String {
 /// a closing reference to the fork, or any reference into the fork's owner
 /// other than `upstream` itself (the fork, its tracker, other forks).
 pub(super) fn check(repo: &str, upstream: &str, text: &str) -> Result<()> {
+    check_references(repo, upstream, text, false)
+}
+
+fn check_references(repo: &str, upstream: &str, text: &str, commit_message: bool) -> Result<()> {
     // A qualified reference keeps its meaning; any bare reference changes
     // repository. Be conservative even in Markdown examples: never rewrite.
     for (i, _) in text.match_indices('#') {
         if text.as_bytes().get(i + 1).is_some_and(u8::is_ascii_digit) {
             let prefix = &text[..i];
+            if commit_message && in_url_fragment(prefix) {
+                continue;
+            }
             let qualifier = prefix
                 .rsplit(|c: char| !(c.is_ascii_alphanumeric() || "-._/".contains(c)))
                 .next()
@@ -470,6 +477,85 @@ pub(super) fn check(repo: &str, upstream: &str, text: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether a hash immediately after `prefix` belongs to a URL rather than
+/// starting an issue reference. Recognize URLs in plain or delimited prose.
+fn in_url_fragment(prefix: &str) -> bool {
+    let token = prefix
+        .rsplit(|c: char| c.is_whitespace() || "<>\"'`".contains(c))
+        .next()
+        .unwrap_or_default();
+    // The last scheme starts the URL after any punctuation, as in
+    // `guide=https://example.org/guide#2026` or a Markdown link destination;
+    // what follows, parentheses included, is its path.
+    let Some(separator) = token.rfind("://") else {
+        return false;
+    };
+    let start = token[..separator]
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        .len();
+    url::Url::parse(&token[start..]).is_ok_and(|url| url.has_host())
+}
+
+/// Trailer keys only our runs write, which upstream readers cannot use
+/// (agent-board#1504). Add a key when one slips through.
+const INTERNAL_TRAILERS: &[&str] = &[
+    // A link to the agent's run, in bootc-dev/bcvk#437.
+    "Agent-run",
+];
+
+/// Info strings of the fenced blocks our runs write: a checkpoint, a plan, a
+/// recommendation. Ordinary prose never opens such a fence.
+const RUN_FENCES: &[&str] = &[
+    "checkpoint",
+    "agent-board-plan",
+    "agent-board-recommendation",
+];
+
+/// Starts of the HTML comments agentic-job and gh-aw leave in what they write.
+const RUN_MARKERS: &[&str] = &["<!-- agentic-job-", "<!-- gh-aw-"];
+
+const PUBLIC_ATTRIBUTION: &str = "Generated-by: https://github.com/cgwalters/#llms";
+
+/// The first line (from 1) of a commit `message`, as it would be published,
+/// that [`check`] holds or that has an internal trailer or a run's structural
+/// note (a run fence or marker), and why. Only such structure holds a note:
+/// matching run wording also catches ordinary prose.
+pub(super) fn message_problem(
+    repo: &str,
+    upstream: &str,
+    message: &str,
+) -> Option<(usize, String)> {
+    let internal = |line: &str| {
+        let line = line.trim_start();
+        let trailer = INTERNAL_TRAILERS.iter().find(|key| {
+            strip_prefix_ignore_case(line, key)
+                .is_some_and(|rest| rest.trim_start().starts_with(':'))
+        });
+        let fence = fence_mark(line).and_then(|(_, run)| {
+            let info = line[run..].split_whitespace().next()?;
+            RUN_FENCES
+                .iter()
+                .find(|name| info.eq_ignore_ascii_case(name))
+        });
+        let marker = RUN_MARKERS.iter().find(|m| line.contains(*m));
+        trailer
+            .map(|key| format!("internal trailer `{key}:`"))
+            .or_else(|| fence.map(|name| format!("run note fence `{name}`")))
+            .or_else(|| marker.map(|m| format!("run marker `{m}`")))
+    };
+    message.lines().enumerate().find_map(|(i, line)| {
+        // The owner-only URL in this exact public trailer is not a fork reference.
+        if line == PUBLIC_ATTRIBUTION {
+            return None;
+        }
+        check_references(repo, upstream, line, true)
+            .err()
+            .map(|e| format!("{e:#}"))
+            .or_else(|| internal(line))
+            .map(|why| (i + 1, why))
+    })
 }
 
 /// The first `OWNER/NAME` in `text` under `repo`'s owner, at a word start
