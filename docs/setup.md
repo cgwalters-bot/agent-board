@@ -110,8 +110,12 @@ run using this artifact format.
 
 ## Development checks
 
-Run recipes from the repository root with Rust supporting edition 2024. The
-[Justfile](../Justfile) holds the commands and observed timings, not deadlines;
+Run recipes from the repository root with Rust supporting edition 2024. To
+match CI's lints, make sure `cargo` on your `PATH` is the rustup proxy. It reads
+this checkout's [`rust-toolchain.toml`](../rust-toolchain.toml) and selects the
+pinned toolchain. A distro-provided Cargo ignores the pin.
+
+The [Justfile](../Justfile) holds the commands and observed timings, not deadlines;
 there is no Makefile or separate test harness. The [rust CI job](../.github/workflows/ci.yml)
 runs `just check` followed by the commands in `just smoke`, in that order.
 `just fmt` applies rustfmt; `just check` requires formatting and warning-free clippy
