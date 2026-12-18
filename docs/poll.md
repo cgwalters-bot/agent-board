@@ -2063,7 +2063,9 @@ inferred.
 summarizes GitHub organization load: hosted jobs, queued and running agent
 runs, pools against pace, merge queues, and the published needs-you count.
 It reads the trusted [pass config](pass/configuration.md#one-configuration-file) without
-applying its scheduling or write policy. It also accepts the standalone poll
+applying its scheduling or write policy; without `--config`, the one on the
+default branch of [the caller repository](pass/configuration.md#the-caller-repository)
+that `AGENT_BOARD_CALLER` names. It also accepts the standalone poll
 config's `pace` location; with a pass config it reads the bot's snapshot from
 `usage.repository` and `usage.issue` and uses the pass's `pace` settings.
 

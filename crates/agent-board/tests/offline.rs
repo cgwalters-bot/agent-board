@@ -1,11 +1,10 @@
 use assert_cmd::Command;
 use serde_json::Value;
 
-/// Marked as CI so no test borrows a developer's gh login; a test of the
-/// fallback removes CI and empties PATH.
+/// Keep tests independent of the developer's gh login and caller setting.
 fn command() -> Command {
     let mut command = Command::new(assert_cmd::cargo::cargo_bin!("agent-board"));
-    command.env("CI", "true");
+    command.env("CI", "true").env_remove("AGENT_BOARD_CALLER");
     command
 }
 
@@ -5666,6 +5665,7 @@ fn changes_replay_lists_the_recorded_diff_without_credentials() {
     // After the commit, the second recording lists nothing; --json gives
     // the diff, selectable by field.
     let output = replay("fixtures/changes/agentic-job-2026-11-11-again.json")
+        .env("AGENT_BOARD_CALLER", "not-a-repository")
         .args(["--json", "schema,repositories"])
         .assert()
         .success()

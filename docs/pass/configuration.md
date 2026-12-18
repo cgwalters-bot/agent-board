@@ -120,6 +120,26 @@ Caller activation: in `cgwalters-forge/tracker`, `.github/pass.json`, add
 `holds.proposals.repositories` and `operatorAsk.harness.repositories`, keeping
 any explicit repositories still needed. No deployed configuration is changed here.
 
+## The caller repository
+
+A machine with only a token needs no checkout of the caller: given no
+`--config`, `watch`, `status`, and live `changes` without `--record` read
+this file from the repository that `AGENT_BOARD_CALLER` names (`OWNER/REPO`), at
+`.github/pass.json` on its default branch, with the command's own token.
+The branch's commit is resolved first and the file read at that commit, which
+one stderr line names (`pass configuration: OWNER/REPO/.github/pass.json at
+COMMIT`). A pull request's head is never read, so a proposed change takes
+effect only once merged. Caller reads refuse HTTP redirects, and the
+repository's metadata `full_name` must match the variable, case aside.
+The file must be inline in the contents API's
+answer, at most 1 MiB; nothing is cached beyond the command's run.
+
+An explicit `--config` always wins. With the variable unset or empty, each
+command behaves as before: `changes` reads `.github/pass.json` in the
+current directory, `watch` reads notifications, and `status` requires
+`--config`. `changes --record`, `changes --replay`, `dispatch`, and `pass`
+ignore the variable.
+
 ## v1 parsing and compatibility
 
 `Config::parse` in `crates/board-forge/src/pass.rs` validates the concrete policy

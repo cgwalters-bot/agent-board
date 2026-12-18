@@ -45,6 +45,10 @@ do not advance watermarks.
 `--record FILE` saves a live read as a replay fixture and `--replay FILE`
 reads one instead of the forge, with no token, as the pass's do; a replay
 needs `--state`, so that a fixture's watermarks never land in the cache.
+Both modes ignore `AGENT_BOARD_CALLER`. For a live read without `--record`,
+`AGENT_BOARD_CALLER=OWNER/REPO` lets you read
+[the caller repository's configuration](pass/configuration.md#the-caller-repository)
+without a checkout. `--config FILE` still wins.
 
 ## Repositories
 
@@ -125,7 +129,8 @@ read-only; the pass's stage 0 is off unless `changeSweepHours` is set.
 
 ## Watching changes
 
-`agent-board watch --config FILE` reads the same diff in a loop until
+`agent-board watch --config FILE`, or `agent-board watch` with
+`AGENT_BOARD_CALLER` set, reads the same diff in a loop until
 SIGTERM, read-only: the client it reads through refuses every write and
 every GraphQL operation but a query. It also lists the configuration's
 `dispatchWorkflow` runs in `dispatchRepo` that finished in the window, as the
