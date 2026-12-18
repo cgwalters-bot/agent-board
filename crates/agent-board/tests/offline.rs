@@ -1,8 +1,12 @@
 use assert_cmd::Command;
 use serde_json::Value;
 
+/// Marked as CI so no test borrows a developer's gh login; a test of the
+/// fallback removes CI and empties PATH.
 fn command() -> Command {
-    Command::new(assert_cmd::cargo::cargo_bin!("agent-board"))
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("agent-board"));
+    command.env("CI", "true");
+    command
 }
 
 fn fixture() -> String {
@@ -3941,6 +3945,7 @@ fn pass_checkout_defaults_match_explicit_flags() {
         .args(["pass", "--apply"])
         .current_dir(&dir)
         .env_remove("GITHUB_ACTIONS")
+        .env_remove("CI")
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env("PATH", "")
@@ -3992,12 +3997,215 @@ fn pass_without_environment_tokens_or_gh_reports_authentication_required() {
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_ACTIONS")
+            .env_remove("CI")
             .env("PATH", "")
             .assert()
             .code(code);
         let stderr = String::from_utf8_lossy(&result.get_output().stderr);
         assert!(stderr.contains(error), "{extra:?}: {stderr}");
     }
+}
+
+/// A directory holding only an executable `gh` that appends its arguments to
+/// `calls` in the same directory, runs `body`, and prints a token.
+#[cfg(unix)]
+fn stub_gh(name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("agent-board-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let calls = dir.join("calls");
+    let gh = dir.join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n{body}\necho stub-login-token\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (dir, calls)
+}
+
+/// A stub gh on PATH records each call and prints a token: it supplies a
+/// read's or dispatch preview's token, named on stderr, once however many
+/// clients the command builds, and is never asked in CI or by a write with
+/// --apply, whose board read included.
+#[cfg(unix)]
+#[test]
+fn gh_supplies_the_token_only_outside_ci_and_writes() {
+    let (dir, calls) = stub_gh("stub-gh", "");
+    let config = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/pass/config.json"
+    );
+    let live = |args: &[&'static str]| [args, &["--owner", "example", "--project", "1"]].concat();
+    let changes = live(&["changes", "--since", "invalid", "--format", "json"]);
+    let dispatch = live(&[
+        "dispatch",
+        "example/intake#1",
+        "--caller",
+        "example/caller",
+        "--workflow",
+        "dispatch.yml",
+        "--operator",
+        "someone",
+        "--dry-run",
+    ]);
+    // (arguments, CI, exit code, stderr, whether gh is asked)
+    for (args, ci, code, stderr, asked) in [
+        // The read gets gh's token, then fails offline on --since.
+        (&changes[..], None, 1, "GitHub token: gh", true),
+        (&changes[..], Some("true"), 4, "not asked in CI", false),
+        // The preview gets gh's token, then fails at the unreachable proxy.
+        (&dispatch[..], None, 1, "GitHub token: gh", true),
+        (&dispatch[..], Some("true"), 4, "not asked in CI", false),
+        // Its own client and the board's both take the one lookup.
+        (
+            &live(&["status", "--config", config])[..],
+            None,
+            1,
+            "GitHub token: gh",
+            true,
+        ),
+        (
+            &live(&["run", "record", "--item", "example/intake#1", "--apply"])[..],
+            None,
+            4,
+            "environment only",
+            false,
+        ),
+        (
+            &live(&["item", "add", "example/intake#9", "--apply"])[..],
+            None,
+            4,
+            "environment only",
+            false,
+        ),
+    ] {
+        let _ = std::fs::remove_file(&calls);
+        let mut command = command();
+        command
+            .args(args)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_ACTIONS")
+            .env_remove("CI")
+            .env_remove("https_proxy")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            // Nothing listens on the discard port: no request leaves the host.
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("PATH", &dir);
+        if let Some(value) = ci {
+            command.env("CI", value);
+        }
+        let output = command.assert().code(code).get_output().clone();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(stderr), "{args:?}: {error}");
+        assert!(!error.contains("stub-login-token"), "{args:?}: {error}");
+        let called = std::fs::read_to_string(&calls).ok();
+        let expected = asked.then(|| "auth token --hostname github.com\n".to_owned());
+        assert_eq!(called, expected, "{args:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `watch --config` waits out a credential helper slower than other
+/// commands' bound on gh and goes on to its first read.
+#[cfg(unix)]
+#[test]
+fn watch_waits_for_a_slow_gh() {
+    use std::io::BufRead;
+    use std::time::Duration;
+    let (dir, calls) = stub_gh("slow-gh", "sleep 11");
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin!("agent-board"))
+        .args(["watch", "--once", "--config"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/pass/config.json"
+        ))
+        .arg("--state")
+        .arg(&dir)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("CI")
+        .env_remove("https_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        // Nothing listens on the discard port: no request leaves the host.
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env("PATH", path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The watch retries a failed read until stopped, so take its first line.
+    let stderr = child.stderr.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(std::io::BufReader::new(stderr).lines().next());
+    });
+    let line = receive.recv_timeout(Duration::from_secs(60));
+    let _ = child.kill();
+    child.wait().unwrap();
+    let line = line.unwrap().unwrap().unwrap();
+    assert!(line.contains("transport failed"), "{line}");
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        "auth token --hostname github.com\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Any other command stops a gh slower than its bound and says it timed
+/// out, not that there is no login, without gh's output.
+#[cfg(unix)]
+#[test]
+fn a_slow_gh_is_reported_as_a_timeout() {
+    let (dir, calls) = stub_gh(
+        "timeout-gh",
+        "echo private-helper-output; echo private-helper-error >&2; sleep 11",
+    );
+    // The stub needs sleep from the rest of PATH.
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let output = command()
+        .args(["changes", "--since", "invalid", "--format", "json"])
+        .args(["--owner", "example", "--project", "1"])
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("CI")
+        .env_remove("https_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        // Nothing listens on the discard port: no request leaves the host.
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env("PATH", path)
+        .assert()
+        .code(1)
+        .get_output()
+        .clone();
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("did not finish within 10s"), "{error}");
+    for absent in [
+        "gh auth login",
+        "GitHub token:",
+        "private-helper",
+        "stub-login-token",
+    ] {
+        assert!(!error.contains(absent), "{absent}: {error}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        "auth token --hostname github.com\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -5169,6 +5377,7 @@ fn pass_local_apply_requires_state_parent_before_authentication() {
             .env_remove("GITHUB_TOKEN")
             .env_remove("DISPATCH_TOKEN")
             .env_remove("GITHUB_ACTIONS")
+            .env_remove("CI")
             .env("PATH", "");
         if apply {
             command.args(["--apply", "--max-dispatch", "1", "--max-writes", "3"]);

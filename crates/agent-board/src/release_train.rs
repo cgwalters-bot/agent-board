@@ -110,7 +110,7 @@ pub struct ReleaseTrain {
     config: std::path::PathBuf,
     /// Take the pass's step with GH_TOKEN, the bot's; without it the pass only reads and prints.
     #[arg(long)]
-    apply: bool,
+    pub(crate) apply: bool,
     /// Optional disposable discovery response cache; revalidated on every pass, never used to authorize edits.
     #[arg(long, value_name = "FILE")]
     cache: Option<std::path::PathBuf>,

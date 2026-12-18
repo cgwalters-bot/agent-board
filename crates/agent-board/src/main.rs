@@ -10,6 +10,7 @@ mod ci_health;
 mod cli_docs;
 mod config;
 mod cost;
+mod credentials;
 mod decisions;
 mod deploy;
 mod digest;
@@ -41,6 +42,7 @@ use anyhow::{Context, Result, bail, ensure};
 use board_core::{Capability, Policy, Snapshot};
 use board_forge::{GitHubSafeOutputs, OutputBackend, parse_github_item};
 use clap::{Args, Parser, Subcommand};
+use credentials::Fallback;
 use jaq_interpret::FilterT;
 use serde_json::Value;
 use std::{
@@ -65,7 +67,8 @@ use tokio::runtime::Runtime;
   pass next, project init, project status-update, admit, release, supervise execute, supervise restart, apps create and test project.
   Changes saves local state even without --commit; --commit advances the watermarks.
   Use --json for machine output where supported; dispatch --dry-run already prints JSON.
-  Set GH_TOKEN (or GITHUB_TOKEN). The main pass and the changes example above can fall back to gh auth token.
+  Set GH_TOKEN (or GITHUB_TOKEN). Outside CI, reads, dispatch, pass --apply and migrate --apply fall back to gh auth token;
+  other writes take the token from the environment only (docs/pass/credentials.md).
   DISPATCH_TOKEN overrides the token used to start jobs with dispatch and pass.
   Dispatch won't start a plan that already has a dispatch record.
   Longer guide: docs/setup.md."
@@ -536,7 +539,10 @@ fn configured_operator(cli: &Cli) -> Result<Option<String>> {
     Ok(value["operator"].as_str().map(str::to_owned))
 }
 
-fn github(cli: &Cli) -> Result<board_forge::github::GitHub<board_forge::github::Client>> {
+fn github(
+    cli: &Cli,
+    fallback: Fallback,
+) -> Result<board_forge::github::GitHub<board_forge::github::Client>> {
     ensure!(
         cli.hostname == board_forge::github::DEFAULT_HOST,
         "unsupported GitHub host"
@@ -544,7 +550,7 @@ fn github(cli: &Cli) -> Result<board_forge::github::GitHub<board_forge::github::
     Ok(board_forge::github::GitHub {
         owner: cli.owner.clone().context("live commands require --owner")?,
         number: cli.project.context("live commands require --project")?,
-        transport: board_forge::github::Client::from_env()?,
+        transport: credentials::github(fallback)?,
     })
 }
 
@@ -578,7 +584,9 @@ fn board(cli: &Cli) -> Result<board_forge::forgejo::Board> {
     Ok(board)
 }
 
-fn load(cli: &Cli, runtime: &Runtime) -> Result<Snapshot> {
+/// A live GitHub board is read with the token the command itself takes, so a
+/// command that writes with the environment's token never reads with gh's.
+fn load(cli: &Cli, runtime: &Runtime, fallback: Fallback) -> Result<Snapshot> {
     let policy = agent_policy(cli)?;
     let live = if let board_forge::forgejo::Board::Gitlab(config) = board(cli)? {
         ensure!(
@@ -595,7 +603,7 @@ fn load(cli: &Cli, runtime: &Runtime) -> Result<Snapshot> {
         let transport = board_forge::forgejo::Client::from_env(&config)?;
         Some(board_forge::forgejo::Forgejo { transport, config }.snapshot_with_policy(&policy)?)
     } else if cli.snapshot.is_none() {
-        let github = github(cli)?;
+        let github = github(cli, fallback)?;
         let budget = board_forge::github::SNAPSHOT_REQUEST_LIMIT;
         Some(runtime.block_on(github.snapshot_with_policy(&policy, budget))?)
     } else {
@@ -667,7 +675,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 args,
                 cli.repo.as_deref(),
                 &cli.hostname,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::unless_applying(args.apply)),
                 &mut io::stdout().lock(),
             )
         }
@@ -682,7 +690,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 args,
                 cli.repo.as_deref(),
                 &cli.hostname,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::Gh),
                 &mut io::stdout().lock(),
             )
         }
@@ -788,7 +796,12 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                         .with_context(|| format!("decode proposal line {}", index + 1))
                 })
                 .collect::<Result<_>>()?;
-            board_core::check_proposals(&policy, identity, &load(&cli, runtime)?, &outputs)
+            board_core::check_proposals(
+                &policy,
+                identity,
+                &load(&cli, runtime, Fallback::Gh)?,
+                &outputs,
+            )
         }
         Command::Request {
             command: Request::Dispatch(args),
@@ -798,7 +811,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 "dispatch prints its own JSON command schema"
             );
             dispatch::prepare(
-                &load(&cli, runtime)?,
+                &load(&cli, runtime, Fallback::Gh)?,
                 args,
                 cli.repo.as_deref(),
                 &cli.hostname,
@@ -819,7 +832,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 args,
                 cli.repo.as_deref(),
                 &cli.hostname,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::Gh),
                 || board_forge::github::Client::from_var("DISPATCH_TOKEN"),
                 &mut io::stdout().lock(),
             )
@@ -844,7 +857,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             let report = overlap::report(
                 args,
                 cli.repo.as_deref(),
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::Gh),
                 time::OffsetDateTime::now_utc(),
             )?;
             if cli.json.is_some() {
@@ -866,7 +879,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 args,
                 cli.repo.as_deref(),
                 &cli.hostname,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::unless_applying(args.apply)),
                 &mut io::stdout().lock(),
             )
         }
@@ -881,7 +894,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 args,
                 cli.repo.as_deref(),
                 &cli.hostname,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::unless_applying(args.apply)),
                 &mut io::stdout().lock(),
             )
         }
@@ -900,7 +913,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 args,
                 cli.repo.as_deref(),
                 &cli.hostname,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::Gh),
                 &mut io::stdout().lock(),
             )
         }
@@ -915,22 +928,24 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 !args.apply || cli.snapshot.is_none(),
                 "--apply writes to the live board; it cannot use --snapshot"
             );
-            let snapshot = load(&cli, runtime)?;
+            let fallback = Fallback::unless_applying(args.apply);
+            let snapshot = load(&cli, runtime, fallback)?;
             // Lookup is lazy: existing Run and explicit --run retain the offline path.
             let mut args = args.clone();
             if args.needs_lookup(&snapshot, cli.repo.as_deref(), &cli.hostname)? {
+                let client = credentials::github(fallback)?;
                 dispatch::discover(
                     &snapshot,
                     &mut args,
                     cli.repo.as_deref(),
                     &cli.hostname,
-                    &board_forge::github::Client::from_env()?,
+                    &client,
                     &mut io::stdout().lock(),
                 )?;
             }
             if args.apply {
                 dispatch::apply(
-                    &github(&cli)?,
+                    &github(&cli, Fallback::EnvOnly)?,
                     &snapshot,
                     &args,
                     cli.repo.as_deref(),
@@ -943,11 +958,14 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         }
         Command::Snapshot {
             command: SnapshotCommand::Create,
-        } => render(serde_json::to_value(load(&cli, runtime)?)?, &cli),
+        } => render(
+            serde_json::to_value(load(&cli, runtime, Fallback::Gh)?)?,
+            &cli,
+        ),
         Command::Project {
             command: Project::View,
         } => {
-            let snapshot = load(&cli, runtime)?;
+            let snapshot = load(&cli, runtime, Fallback::Gh)?;
             if cli.json.is_some() {
                 render(serde_json::to_value(snapshot)?, &cli)
             } else {
@@ -959,9 +977,12 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         } => {
             ensure!(cli.json.is_none(), "project init prints a field table");
             if cli.snapshot.is_some() {
-                dispatch::init_plan(&load(&cli, runtime)?, &mut io::stdout().lock())
+                dispatch::init_plan(
+                    &load(&cli, runtime, Fallback::Gh)?,
+                    &mut io::stdout().lock(),
+                )
             } else {
-                dispatch::init(&github(&cli)?, &mut io::stdout().lock())
+                dispatch::init(&github(&cli, Fallback::EnvOnly)?, &mut io::stdout().lock())
             }
         }
         Command::Brief(args) => brief::run(args, &cli),
@@ -997,7 +1018,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 args.format == "markdown" || args.max_chars.is_none(),
                 "--max-chars trims Markdown, not --format json"
             );
-            let changes = github(&cli)?.changes(
+            let changes = github(&cli, Fallback::Gh)?.changes(
                 board_forge::changes::parse_time(since)?,
                 args.until
                     .as_deref()
@@ -1036,7 +1057,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                     String::from_utf8(bytes).context("status body must be UTF-8")
                 })
                 .transpose()?;
-            let id = github(&cli)?.status_update(
+            let id = github(&cli, Fallback::EnvOnly)?.status_update(
                 status,
                 body.as_deref(),
                 configured_operator(&cli)?.as_deref(),
@@ -1052,7 +1073,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 &args.read,
                 &board_forge::items::Select::Search(&args.text),
                 args.limit,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::Gh),
                 &mut io::stdout().lock(),
             )
         }
@@ -1065,7 +1086,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                     &args.read,
                     &board_forge::items::Select::OffBoard,
                     args.limit,
-                    board_forge::github::Client::from_env,
+                    || credentials::github(Fallback::Gh),
                     &mut io::stdout().lock(),
                 );
             }
@@ -1077,7 +1098,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 ["open", "closed", "all"].contains(&args.state.as_str()),
                 "--state must be open, closed or all"
             );
-            let snapshot = load(&cli, runtime)?;
+            let snapshot = load(&cli, runtime, Fallback::Gh)?;
             let items: Vec<_> = snapshot
                 .items
                 .iter()
@@ -1097,7 +1118,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         Command::Ask {
             command: Ask::List { limit },
         } => {
-            let snapshot = load(&cli, runtime)?;
+            let snapshot = load(&cli, runtime, Fallback::Gh)?;
             let items = snapshot
                 .items
                 .iter()
@@ -1127,7 +1148,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                     "--apply writes to the live board; it cannot use --snapshot"
                 );
                 return ask::create_preview(
-                    &load(&cli, runtime)?,
+                    &load(&cli, runtime, Fallback::Gh)?,
                     &blocked,
                     repository,
                     args,
@@ -1136,7 +1157,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 );
             }
             ask::create(
-                &github(&cli)?,
+                &github(&cli, Fallback::unless_applying(args.apply))?,
                 &blocked,
                 repository,
                 args,
@@ -1181,14 +1202,14 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                     "--apply writes to the live board; it cannot use --snapshot"
                 );
                 return ask::resolve_preview(
-                    &load(&cli, runtime)?,
+                    &load(&cli, runtime, Fallback::Gh)?,
                     &identity,
                     &args.answer,
                     &mut out,
                 );
             }
             ask::resolve(
-                &github(&cli)?,
+                &github(&cli, Fallback::unless_applying(args.apply))?,
                 &identity,
                 &args.answer,
                 args.apply,
@@ -1198,7 +1219,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         Command::Item {
             command: Item::View { item },
         } => {
-            let snapshot = load(&cli, runtime)?;
+            let snapshot = load(&cli, runtime, Fallback::Gh)?;
             let identity = parse_github_item(item, cli.repo.as_deref(), &cli.hostname)?;
             let item = snapshot
                 .items
@@ -1240,7 +1261,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         Command::Reconcile {
             command: Reconcile::Plan { emit, config },
         } => {
-            let snapshot = load(&cli, runtime)?;
+            let snapshot = load(&cli, runtime, Fallback::Gh)?;
             // Offline scope is only a proposal; independent policy checking is mandatory.
             let policy = Policy {
                 project: snapshot.project.clone(),
@@ -1252,11 +1273,11 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 capabilities: vec![Capability::ProjectFieldEdit, Capability::CloseIssue],
             };
             let plan = if let Some(path) = config {
-                let value = crate::config::read(path)?;
+                let value = crate::config::read(path, Fallback::Gh)?;
                 let settings = board_forge::status::configured(&value)?;
                 if settings.enabled {
                     board_forge::status::plan(
-                        &board_forge::github::Client::from_env()?,
+                        &credentials::github(Fallback::Gh)?,
                         &snapshot,
                         &settings,
                         value["operator"]
@@ -1303,7 +1324,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             );
             release_train::run(
                 args,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::unless_applying(args.apply)),
                 &mut io::stdout().lock(),
             )
         }
@@ -1324,7 +1345,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             );
             broker::run(
                 args,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::unless_applying(args.apply)),
                 &mut io::stdout().lock(),
             )
         }
@@ -1358,7 +1379,11 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                 if cli.snapshot.is_none() && cli.owner.is_none() && cli.project.is_none() {
                     return Ok(None);
                 }
-                Ok(Some(load(&cli, runtime)?))
+                Ok(Some(load(
+                    &cli,
+                    runtime,
+                    Fallback::unless_applying(args.apply),
+                )?))
             })
         }
         Command::Pass(args) => {
@@ -1404,7 +1429,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             );
             budget::run(
                 args,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::Gh),
                 &mut io::stdout().lock(),
             )
         }
@@ -1424,10 +1449,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             );
             ci_health::run(
                 args,
-                || {
-                    Ok(board_forge::github::Client::from_env()?
-                        .retry_within(std::time::Instant::now()))
-                },
+                || Ok(credentials::github(Fallback::Gh)?.retry_within(std::time::Instant::now())),
                 &mut io::stdout().lock(),
             )
         }
@@ -1447,7 +1469,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             );
             cost::run(
                 args,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::Gh),
                 time::OffsetDateTime::now_utc().date(),
                 &mut io::stdout().lock(),
             )
@@ -1484,7 +1506,7 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             );
             prune::run(
                 args,
-                board_forge::github::Client::from_env,
+                || credentials::github(Fallback::Gh),
                 &mut io::stdout().lock(),
             )
         }
@@ -1565,8 +1587,8 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             }
             let settings = org_status::settings(args, owner, cli.json.as_deref())?;
             // Refused before any read, as every other section needs the token too.
-            let client = board_forge::github::Client::from_env()?;
-            let board = cli.project.map(|_| load(&cli, runtime));
+            let client = credentials::github(Fallback::Gh)?;
+            let board = cli.project.map(|_| load(&cli, runtime, Fallback::Gh));
             let report = org_status::report(&client, &settings, board);
             let complete = board_forge::org_status::complete(&report);
             if cli.json.is_some() {
@@ -1662,10 +1684,16 @@ fn item_write(
             !apply,
             "--apply writes to the live board; it cannot use --snapshot"
         );
-        return item::preview(&load(cli, runtime)?, &identity, edits, mode, &mut out);
+        return item::preview(
+            &load(cli, runtime, Fallback::Gh)?,
+            &identity,
+            edits,
+            mode,
+            &mut out,
+        );
     }
     item::write(
-        &github(cli)?,
+        &github(cli, Fallback::unless_applying(apply))?,
         &identity,
         edits,
         mode,

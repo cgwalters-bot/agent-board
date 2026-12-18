@@ -128,7 +128,9 @@ pub fn run(args: &Migrate, out: &mut impl Write) -> Result<()> {
             &mut emit,
         );
     }
-    let client = crate::pass::pass_client()?;
+    // Apply checks that the token is the configured bot's before its first
+    // write, so gh's login may supply it as for `pass --apply`.
+    let client = crate::credentials::github(crate::credentials::Fallback::Gh)?;
     if let Some(path) = &args.record {
         let now = time::OffsetDateTime::now_utc();
         let recorder = Recorder::new(&client);

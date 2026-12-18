@@ -1,8 +1,9 @@
 //! `agent-board admit` and `agent-board release` (docs/pass/leases.md#leases): a
 //! run's lease on a slot, taken before any inference and given back when it
 //! ends.
+use crate::credentials::Fallback;
 use anyhow::{Context, Result, anyhow};
-use board_forge::github::{Client, DEFAULT_HOST};
+use board_forge::github::DEFAULT_HOST;
 use board_forge::parse_github_item;
 use board_forge::pass::{Config, lease};
 use std::io::Write;
@@ -40,15 +41,15 @@ pub struct Release {
     pub run: u64,
 }
 
-pub(crate) fn config(path: &PathBuf) -> Result<Config> {
+pub(crate) fn config(path: &PathBuf, fallback: Fallback) -> Result<Config> {
     let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    crate::config::pass(&text).with_context(|| format!("{}", path.display()))
+    crate::config::pass(&text, fallback).with_context(|| format!("{}", path.display()))
 }
 
 /// Takes a lease with GH_TOKEN, printing what it reaped and `admit POOL/SLOT`;
 /// none free is an error with the reason.
 pub fn admit(args: &Admit, out: &mut impl Write) -> Result<()> {
-    let config = config(&args.config)?;
+    let config = config(&args.config, Fallback::EnvOnly)?;
     let item = parse_github_item(&args.item, None, DEFAULT_HOST)?;
     let request = lease::Request {
         pool: &args.pool,
@@ -58,7 +59,8 @@ pub fn admit(args: &Admit, out: &mut impl Write) -> Result<()> {
     };
     let now = time::OffsetDateTime::now_utc();
     let mut lines = Vec::new();
-    let admitted = lease::admit(&Client::from_env()?, &config, &request, now, &mut lines);
+    let client = crate::credentials::github(Fallback::EnvOnly)?;
+    let admitted = lease::admit(&client, &config, &request, now, &mut lines);
     for line in &lines {
         writeln!(out, "{line}")?;
     }
@@ -73,9 +75,9 @@ pub fn admit(args: &Admit, out: &mut impl Write) -> Result<()> {
 
 /// Frees the run's lease with GH_TOKEN, a line for each.
 pub fn release(args: &Release, out: &mut impl Write) -> Result<()> {
-    let config = config(&args.config)?;
+    let config = config(&args.config, Fallback::EnvOnly)?;
     let now = time::OffsetDateTime::now_utc();
-    let client = Client::from_env()?;
+    let client = crate::credentials::github(Fallback::EnvOnly)?;
     let on = (args.pool.as_str(), args.run);
     for line in lease::release(&client, &config.dispatch_repo, on, now)? {
         writeln!(out, "{line}")?;

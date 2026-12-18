@@ -328,7 +328,8 @@ pub fn run(args: &Digest, out: &mut impl Write) -> Result<()> {
             .context("decode digest config")?;
     config.validate()?;
     let window = Window::new(OffsetDateTime::now_utc(), args.partial)?;
-    let client = board_forge::github::Client::from_env()?;
+    let client =
+        crate::credentials::github(crate::credentials::Fallback::unless_applying(args.apply))?;
     let dispatch = board_forge::github::Client::from_var("DISPATCH_TOKEN");
     execute(
         &config,

@@ -274,14 +274,14 @@ names it) `run=` lines go to stdout; with `--bot`, a run held back writes no
 record and prints `waiting=true` instead ([overlap](#overlap)).
 
 Records count only from the writers, so a visitor's copied marker does not
-block a plan, and `GH_TOKEN` must be a writer's user token (dispatch asks
-GitHub whose it is): two accounts that each read only their own records would
-both dispatch. A plan with a record is refused, including one whose
-dispatch failed or whose dispatcher died between record and request: an
-ambiguous dispatch is not retried, and a writer edits or replaces the plan to
+block a plan, and dispatch's [GitHub token](pass/credentials.md#local-github-credentials)
+must be a writer's user token (dispatch asks GitHub whose it is): two accounts
+that each read only their own records would both dispatch. A plan with a
+record is refused, including one whose dispatch failed or whose dispatcher
+died between record and request: an ambiguous dispatch is not retried, and a writer edits or replaces the plan to
 try again. Anyone who can delete comments on the issue can remove a record and
 so have its plan dispatched again. The run is started with `DISPATCH_TOKEN` if
-it is set, else with `GH_TOKEN`.
+it is set, else with that token.
 
 The scheduled [pass](pass.md#scheduling) dispatches the newest accepted,
 unrecorded `implement` or `triage` plan by this protocol, once per plan, so a

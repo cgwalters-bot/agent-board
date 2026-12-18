@@ -20,7 +20,7 @@ use tokio::runtime::Runtime;
 pub struct Pass {
     #[command(subcommand)]
     pub command: Option<PassCommand>,
-    /// The pass configuration (docs/pass.md), from a trusted default-branch checkout [default: .github/pass.json in the current directory]. Credentials come from GH_TOKEN, GITHUB_TOKEN or gh auth token (in that order), never the file; DISPATCH_TOKEN overrides the token for starts.
+    /// The pass configuration (docs/pass.md), from a trusted default-branch checkout [default: .github/pass.json in the current directory]. Credentials come from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token (in that order), never the file; DISPATCH_TOKEN overrides the token for starts.
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
     /// Keep GitHub responses in a separate disposable file instead of the configured state file. A live preview reads it; only --apply replaces it. Restore only a trusted previous pass's file.
@@ -62,7 +62,7 @@ pub struct Pass {
     /// Preview live, and save every read and its answer to FILE as a replay fixture.
     #[arg(long, value_name = "FILE", conflicts_with = "apply")]
     pub record: Option<PathBuf>,
-    /// Only check --config and --fix-bounds as a pass would, and exit. Explicit repository lists need no token or forge reads; organization entries need GH_TOKEN to resolve their bounded listing before policy validation. For a caller's pull request CI, so a configuration the pass refuses fails review instead of every pass after merge.
+    /// Only check --config and --fix-bounds as a pass would, and exit. Explicit repository lists need no token or forge reads; organization entries need a token, as --config says, to resolve their bounded listing before policy validation. For a caller's pull request CI, so a configuration the pass refuses fails review instead of every pass after merge.
     #[arg(long, conflicts_with_all = ["apply", "replay", "record"])]
     pub check_config: bool,
     /// Where the pass fails, write its outcome (docs/pass/outcome.md) to FILE, which must not exist yet: its run, mode, result and confirmed starts as an agent-board/passes/v1 document. Writes nothing to the forge. GitHub live passes only.
@@ -358,7 +358,8 @@ fn next(args: &Next, out: &mut impl Write) -> Result<()> {
     // A deadline already past: the client waits out no rate limit itself, so
     // `pass next`'s own four tries bound each call, as GitHub's job timeout
     // would otherwise end it mid-wait.
-    let client = Client::from_env()?.retry_within(Instant::now());
+    let fallback = crate::credentials::Fallback::unless_applying(!args.dry_run);
+    let client = crate::credentials::github(fallback)?.retry_within(Instant::now());
     next::run(
         &client,
         &next::SystemClock,
@@ -652,10 +653,11 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
     config.fix_bounds = FixBoundsSet::read(&bounds)?;
     if args.check_config {
         if config.has_repository_sources() {
-            let client = pass_client()?.retry_within(
-                Instant::now()
-                    + Duration::from_secs(board_forge::repository_lists::RESOLUTION_SECONDS),
-            );
+            let client = crate::credentials::github(crate::credentials::Fallback::Gh)?
+                .retry_within(
+                    Instant::now()
+                        + Duration::from_secs(board_forge::repository_lists::RESOLUTION_SECONDS),
+                );
             let mut lines = Vec::new();
             config.resolve(&client, &mut lines)?;
             for line in lines {
@@ -717,7 +719,7 @@ pub fn run(args: &Pass, runtime: &Runtime, out: &mut impl Write) -> Result<()> {
             // No wait under a rate limit outlasts the pass's time bound,
             // which starts with it.
             let deadline = Instant::now() + Duration::from_secs(pass::PASS_SECONDS_LIMIT);
-            let client = pass_client()?
+            let client = crate::credentials::github(crate::credentials::Fallback::Gh)?
                 .retry_within(deadline)
                 .retry_read_transport(config.retry_transport);
             match (seed, record) {
@@ -843,7 +845,9 @@ fn run_saved<C: Rest + Transport + GraphQl + pass::Broker>(
     ran.and_then(|report| saved.map(|()| report))
 }
 
-/// The pass's client, and `changes`'s (docs/pass/credentials.md#local-github-credentials).
+/// The earlier lookup that `brief` and `watch` keep, unlike
+/// [`crate::credentials`]: no time bound on gh, even in CI
+/// (docs/pass/credentials.md#local-github-credentials).
 pub(crate) fn pass_client() -> Result<Client> {
     Client::from_env_or_else(|| {
         let mut command = std::process::Command::new("gh");
@@ -867,13 +871,7 @@ fn gh_token(mut command: std::process::Command) -> Result<String> {
         .output()
         .context("run gh auth token")?;
     ensure!(output.status.success(), "gh auth token failed");
-    let token = String::from_utf8(output.stdout).context("gh token is not UTF-8")?;
-    let token = token.trim();
-    ensure!(
-        !token.is_empty() && !token.chars().any(char::is_whitespace),
-        "gh token is empty or contains whitespace"
-    );
-    Ok(token.to_owned())
+    crate::credentials::gh_output_token(output.stdout)
 }
 
 /// This file is supplied only by the trusted previous pass in the chain.

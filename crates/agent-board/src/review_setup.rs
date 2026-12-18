@@ -1,6 +1,6 @@
 //! Explicit setup diagnostic: keep Variables-read credentials out of the pass.
 use anyhow::{Context, Result, ensure};
-use board_forge::{github::Client, pass::Config, poll::Rest};
+use board_forge::{pass::Config, poll::Rest};
 use clap::Args;
 use serde_json::Value;
 use std::{
@@ -149,10 +149,12 @@ fn check(
 pub fn run(options: &Options) -> Result<()> {
     let config = crate::config::pass(
         &std::fs::read_to_string(&options.config).context("read pass config")?,
+        crate::credentials::Fallback::Gh,
     )?;
     let targets = targets(&config)?;
     let started = Instant::now();
-    let client = Client::from_env()?.retry_within(started + DEADLINE);
+    let client = crate::credentials::github(crate::credentials::Fallback::Gh)?
+        .retry_within(started + DEADLINE);
     check(
         &config,
         &targets,

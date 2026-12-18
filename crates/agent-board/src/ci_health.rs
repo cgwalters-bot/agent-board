@@ -9,7 +9,7 @@ use std::{
 
 pub const CI_HEALTH_ABOUT: &str = "Report rolling 30-day CI observations for explicit GitHub repositories and workflow files. Use this for historical first-attempt rates and recurring failure evidence, not supervise health's one-day signature check or latest-main verdict.
 
-Supply --config from a trusted local checkout and GH_TOKEN or GITHUB_TOKEN with read access to the targets' Actions runs, jobs and logs. There is no organization discovery or implicit board scope. The exclusive --until date must be YYYY-MM-DD and no later than today (UTC); it defaults to today's UTC midnight.
+Supply --config from a trusted local checkout and GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token with read access to the targets' Actions runs, jobs and logs. There is no organization discovery or implicit board scope. The exclusive --until date must be YYYY-MM-DD and no later than today (UTC); it defaults to today's UTC midnight.
 
 Prints agent-board/ci-health/v1 JSON to stdout by default; --format human prints a concise summary. Exit zero means a report was produced, not that CI is healthy or coverage complete. Check complete at both report and target levels and display warnings before using rates. Invalid configuration or authentication setup fails the command. Consumers must use JSON, not scrape the human format.
 

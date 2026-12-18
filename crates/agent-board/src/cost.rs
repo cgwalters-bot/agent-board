@@ -6,7 +6,7 @@ use std::{io::Write, path::PathBuf};
 
 pub const COST_ABOUT: &str = "Report one UTC day's agent spend by kind, model, repository and item. Use this for daily accounting, including reviews that are not board items; use budget for the board's epic roll-up instead.
 
-Reads completed GitHub Actions runs created on --date and their agent-run summaries in the pass configuration's workRepositories, follow and dispatchRepo. Supply --config from a trusted default-branch checkout and GH_TOKEN with read access to those repositories' Actions runs and artifacts. The date must be YYYY-MM-DD and not after today (UTC).
+Reads completed GitHub Actions runs created on --date and their agent-run summaries in the pass configuration's workRepositories, follow and dispatchRepo. Supply --config from a trusted default-branch checkout and a token (GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token) with read access to those repositories' Actions runs and artifacts. The date must be YYYY-MM-DD and not after today (UTC).
 
 Prints agent-board/cost-day/v1 JSON to stdout by default; --human prints a short table. Missing model prices produce null costs, not zero. Unread artifacts are reported under unread; failed requests, exhausted read bounds or cache errors fail the command rather than silently omit runs. Reads are bounded to 1,000 requests and ten minutes.
 
@@ -23,9 +23,9 @@ Never writes to the forge or publishes a report. With --cache, writes summaries 
   Reuse summaries between reads (create the cache directory first):
     agent-board cost --config agent-board.json --date 2026-10-28 --cache cost-cache
 
-  All examples read GitHub and require GH_TOKEN; none publishes a report.")]
+  All examples read GitHub and need that token; none publishes a report.")]
 pub struct Cost {
-    /// The pass configuration (docs/pass.md), from a trusted default-branch checkout: its `workRepositories`, `follow` and `dispatchRepo`, whose runs count, and its `prices`. GH_TOKEN reads their Actions runs and artifacts.
+    /// The pass configuration (docs/pass.md), from a trusted default-branch checkout: its `workRepositories`, `follow` and `dispatchRepo`, whose runs count, and its `prices`. The token reads their Actions runs and artifacts.
     #[arg(long, value_name = "FILE")]
     pub config: PathBuf,
     /// The UTC day, YYYY-MM-DD, whose completed runs count; not after today.
@@ -49,8 +49,8 @@ pub fn run<C: Rest>(
 ) -> Result<()> {
     let text = std::fs::read_to_string(&args.config)
         .with_context(|| format!("read {}", args.config.display()))?;
-    let config =
-        crate::config::pass(&text).with_context(|| format!("{}", args.config.display()))?;
+    let config = crate::config::pass(&text, crate::credentials::Fallback::Gh)
+        .with_context(|| format!("{}", args.config.display()))?;
     let date = parse_date(&args.date)?;
     ensure!(date <= today, "{} is after today", args.date);
     if let Some(cache) = &args.cache {

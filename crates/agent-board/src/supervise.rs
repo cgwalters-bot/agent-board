@@ -1,3 +1,4 @@
+use crate::credentials::Fallback;
 use anyhow::{Context, Result, ensure};
 use board_forge::supervise::{self, Api, Bounded, Settings, agent, health, pace, profile, restart};
 use serde_json::Value;
@@ -250,11 +251,11 @@ pub(crate) fn read(path: &Path) -> Result<Value> {
     .with_context(|| format!("decode {}", path.display()))
 }
 
-fn settings(files: &Files) -> Result<Settings> {
+fn settings(files: &Files, fallback: Fallback) -> Result<Settings> {
     let usage = files.usage_config.as_deref().map(read).transpose()?;
     Settings::from_json(
-        &crate::config::read(&files.config)?,
-        &crate::config::read(&files.supervisor_config)?,
+        &crate::config::read(&files.config, fallback)?,
+        &crate::config::read(&files.supervisor_config, fallback)?,
         usage.as_ref(),
     )
 }
@@ -345,7 +346,7 @@ pub fn run(args: &Supervise) -> Result<()> {
                 events: args.event.clone(),
             };
             policy.validate()?;
-            let client = board_forge::github::Client::from_env()?.retry_within(
+            let client = crate::credentials::github(Fallback::Gh)?.retry_within(
                 std::time::Instant::now()
                     + std::time::Duration::from_secs(supervise::previous::SECONDS),
             );
@@ -354,7 +355,7 @@ pub fn run(args: &Supervise) -> Result<()> {
             Ok(())
         }
         Command::Health(args) => {
-            let s = settings(&args.files)?;
+            let s = settings(&args.files, Fallback::Gh)?;
             // No previous report starts each unavailable observation's clock afresh.
             let previous = args.previous.as_deref().and_then(|path| {
                 read(path)
@@ -365,7 +366,7 @@ pub fn run(args: &Supervise) -> Result<()> {
                         None
                     })
             });
-            let client = board_forge::github::Client::from_env()?;
+            let client = crate::credentials::github(Fallback::Gh)?;
             let clock = now;
             let bounded = Bounded::new(&client, &s.limits, &clock);
             let snapshot = health::collect(&bounded, &s, &env("DEFAULT_BRANCH")?, now(), previous);
@@ -388,14 +389,14 @@ pub fn run(args: &Supervise) -> Result<()> {
             Ok(())
         }
         Command::Trigger(args) => {
-            let s = settings(&args.files)?;
+            let s = settings(&args.files, Fallback::Gh)?;
             let pools = read(&args.pools)?;
             let policy = agent::Policy::new(&s, &pools)?;
             let checks = read(&args.health)?;
             let checks = checks.as_array().context("health report is not a list")?;
             let repo = env("GITHUB_REPOSITORY")?;
             let run_id: u64 = env("GITHUB_RUN_ID")?.parse().context("GITHUB_RUN_ID")?;
-            let client = board_forge::github::Client::from_env()?;
+            let client = crate::credentials::github(Fallback::Gh)?;
             let decision = agent::decide(checks, args.daily, policy.as_ref(), |hours| {
                 agent::recent_agent(
                     &client as &dyn Api,
@@ -437,11 +438,11 @@ pub fn run(args: &Supervise) -> Result<()> {
             Ok(())
         }
         Command::Execute(args) => {
-            let s = settings(&args.files)?;
+            let s = settings(&args.files, Fallback::EnvOnly)?;
             let pools = read(&args.pools)?;
             let policy = agent::Policy::new(&s, &pools)?
                 .context("supervisor: the requests and log issues are not configured")?;
-            let client = board_forge::github::Client::from_env()?;
+            let client = crate::credentials::github(Fallback::EnvOnly)?;
             let repository = env("GITHUB_REPOSITORY")?;
             let run_id = env("GITHUB_RUN_ID")?;
             let source = match (&args.source.result_url, &args.source.requests) {
@@ -515,7 +516,7 @@ pub fn run(args: &Supervise) -> Result<()> {
             Ok(())
         }
         Command::Repeat(args) => {
-            let s = settings(&args.files)?;
+            let s = settings(&args.files, Fallback::Gh)?;
             let enabled = s.agent.as_ref().is_some_and(|a| a.skip_unchanged_failures);
             let skip = pace::unchanged(
                 enabled,
@@ -548,7 +549,7 @@ pub fn run(args: &Supervise) -> Result<()> {
                 })
                 .transpose()
                 .context("parse --health-report-at as an RFC 3339 timestamp")?;
-            let s = settings(&args.files)?;
+            let s = settings(&args.files, Fallback::Gh)?;
             let requests = &agent_settings(&s)?.requests;
             let request = profile::request(
                 &read(&args.event)?,
@@ -556,7 +557,7 @@ pub fn run(args: &Supervise) -> Result<()> {
                 &s.operator,
                 requests,
             )?;
-            let client = board_forge::github::Client::from_env()?;
+            let client = crate::credentials::github(Fallback::Gh)?;
             let profile = configured_profile(&s)?;
             let loaded = profile.read(&client)?;
             eprintln!("{}", profile.provenance(&loaded.commit));
@@ -570,13 +571,13 @@ pub fn run(args: &Supervise) -> Result<()> {
             Ok(())
         }
         Command::Preview(args) => {
-            let s = settings(&args.files)?;
+            let s = settings(&args.files, Fallback::Gh)?;
             let requests = &agent_settings(&s)?.requests;
             let body = match (&args.source.result_url, &args.source.requests) {
                 (_, Some(path)) => agent::handback::report(&outputs(path)?)?,
                 (Some(url), None) => {
                     let id = agent::request_comment(url, requests)?;
-                    let client = board_forge::github::Client::from_env()?;
+                    let client = crate::credentials::github(Fallback::Gh)?;
                     let comment = client.get(&format!(
                         "/repos/{}/issues/comments/{id}",
                         requests.repository
@@ -599,11 +600,11 @@ pub fn run(args: &Supervise) -> Result<()> {
             Ok(())
         }
         Command::Session(args) => {
-            let s = settings(&args.files)?;
+            let s = settings(&args.files, Fallback::Gh)?;
             let agent = agent_settings(&s)?;
             let rules = std::fs::read_to_string(&args.rules)
                 .with_context(|| format!("read {}", args.rules.display()))?;
-            let client = board_forge::github::Client::from_env()?;
+            let client = crate::credentials::github(Fallback::Gh)?;
             let profile = configured_profile(&s)?;
             let loaded = profile.read(&client)?;
             eprintln!("{}", profile.provenance(&loaded.commit));
@@ -624,12 +625,12 @@ pub fn run(args: &Supervise) -> Result<()> {
             Ok(())
         }
         Command::Restart(args) => {
-            let s = settings(&args.files)?;
+            let s = settings(&args.files, Fallback::EnvOnly)?;
             // Off, it needs neither a token nor a run.
             let line = if s.restart_pass.is_none() {
                 format!("{} is not configured; nothing to do", restart::OPTION)
             } else {
-                let client = board_forge::github::Client::from_env()?;
+                let client = crate::credentials::github(Fallback::EnvOnly)?;
                 let run_url = format!(
                     "{}/{}/actions/runs/{}",
                     env("GITHUB_SERVER_URL")?,

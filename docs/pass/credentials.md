@@ -2,21 +2,44 @@
 
 > This text is LLM generated.
 
-`pass --config FILE` uses the first nonempty token from `GH_TOKEN`, then
-`GITHUB_TOKEN`, then `gh auth token --hostname github.com`. Install `gh` and log
-in to github.com first to use the last fallback. An explicit environment token
-is never replaced because a forge request fails. `DISPATCH_TOKEN`, when set,
-still overrides the pass token for starts; otherwise starts use the pass token.
-The fallback does not export credentials or change other commands' token lookup.
-`--check-config` uses it only when repository sources require live resolution;
-ordinary config checks and unseeded `--replay` remain credential-free.
+Every agent-board command that reads github.com, and `dispatch` including
+`--apply`, uses the first nonempty token from `GH_TOKEN`, then `GITHUB_TOKEN`,
+then `gh auth token --hostname github.com`. Install `gh` and log in to
+github.com first to use the last fallback; a `gh` that has not answered within
+10 seconds is stopped, and the command fails saying it timed out. The command names the source it used
+(`GH_TOKEN`, `GITHUB_TOKEN` or `gh`) in one stderr line, never the value; stdout
+is unchanged. The token is looked up once per command, so every request it
+makes acts as the same login. An explicit environment token is never replaced because a forge
+request fails. `DISPATCH_TOKEN`, when set, still overrides the pass token for
+starts; otherwise starts use the pass token. The fallback does not export
+credentials. `pass --check-config` uses it only when repository sources require
+live resolution; ordinary config checks, `--snapshot`, offline commands and
+unseeded `--replay` remain credential-free.
+
+`gh` is never asked in CI, that is when `GITHUB_ACTIONS` or `CI` is set to
+anything but empty, `0`, `false` or `no`. There the command fails without a
+token in the environment instead of acting with whichever login `gh` holds.
+Other commands that write, such as `poll`, `epic apply` or `item edit`, take
+their token from the environment only when they run with `--apply` (`pass next`
+unless `--dry-run`); their previews may use the fallback. Commands that always
+write (`admit`, `release`, `project init`, `project status-update`,
+`supervise execute`, `supervise restart`) take it from the environment only.
+Such a command reads the live board and resolves its configuration's
+repository sources with that same token, so it never reads with the `gh` login
+before refusing for a missing one. Forgejo and GitLab boards, `chat`, `brief`
+and `watch` (`brief` and `watch --config` still ask `gh` in CI, with no time
+bound), the optional
+token in `apps` and the CI-only `test project` lifecycle and deploy smoke keep
+their own lookup.
 
 The explicit hostname prevents a `GH_HOST` enterprise login's credential from
 being sent to this client's github.com API. Helper output and errors are never
-printed. Preview remains the default; `--apply` still checks the configured bot's
-identity and requires the existing local caps outside Actions. Caller configs
-and reviewed bounds files still come from a trusted checkout; fetching them
-without a checkout is not implemented yet.
+printed. Preview remains the default. `pass --apply` and `migrate --apply` may
+use the fallback outside CI because each checks that the token is the
+configured bot's before its first write; `pass --apply` also requires the
+existing local caps outside Actions. Caller
+configs and reviewed bounds files still come from a trusted checkout; fetching
+them without a checkout is not implemented yet.
 
 ## Stop after authentication loss
 

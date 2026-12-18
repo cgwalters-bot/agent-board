@@ -19,7 +19,7 @@ const CACHE_DIR: &str = "agent-board";
 
 #[derive(clap::Args)]
 pub struct Changes {
-    /// The pass configuration (docs/pass.md) whose `follow` list and `midstream` owner name the repositories, and whose `operator` has comments flagged; from a trusted checkout, with credentials from GH_TOKEN, GITHUB_TOKEN or gh auth token [default: .github/pass.json].
+    /// The pass configuration (docs/pass.md) whose `follow` list and `midstream` owner name the repositories, and whose `operator` has comments flagged; from a trusted checkout, with credentials from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token [default: .github/pass.json].
     #[arg(long, value_name = "FILE", conflicts_with = "since")]
     pub config: Option<PathBuf>,
     /// Where the watermarks and ETags are kept, in changes.json [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board].
@@ -133,7 +133,7 @@ pub fn run(args: &Changes, emit: impl FnOnce(&Diff) -> Result<()>) -> Result<()>
             diff::read(&replay, &scope, &mut state, replay.now)?
         }
         None => {
-            let client = crate::pass::pass_client()?;
+            let client = crate::credentials::github(crate::credentials::Fallback::Gh)?;
             let now = time::OffsetDateTime::now_utc();
             match &args.record {
                 Some(path) => {

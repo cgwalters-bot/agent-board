@@ -79,8 +79,8 @@ pub fn list_issues<C: Rest + Transport>(
         std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
     };
     let path = args.config.as_ref().context("this read needs --config")?;
-    let config =
-        crate::config::pass(&read(path)?).with_context(|| format!("{}", path.display()))?;
+    let config = crate::config::pass(&read(path)?, crate::credentials::Fallback::Gh)
+        .with_context(|| format!("{}", path.display()))?;
     let cache = match &args.cache {
         Some(path) if path.exists() => {
             let value = serde_json::from_str(&read(path)?)

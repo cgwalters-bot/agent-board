@@ -33,8 +33,8 @@ pub fn run<T: Transport>(
 ) -> Result<()> {
     let text = std::fs::read_to_string(&args.config)
         .with_context(|| format!("read {}", args.config.display()))?;
-    let config =
-        crate::config::pass(&text).with_context(|| format!("{}", args.config.display()))?;
+    let config = crate::config::pass(&text, crate::credentials::Fallback::Gh)
+        .with_context(|| format!("{}", args.config.display()))?;
     if args.split || args.four_weeks {
         ensure!(
             config.harness_repositories().is_some(),
