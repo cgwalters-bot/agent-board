@@ -19,6 +19,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+const PUBLIC_NOTICE: &str =
+    "This conversation is public: type nothing in it that may not be published.";
+
 #[derive(Debug, Args)]
 pub struct Chat {
     /// Trusted JSON chat settings (docs/operator.md).
@@ -65,9 +68,11 @@ pub fn run(args: &Chat, cli: &crate::Cli, runtime: &Runtime) -> Result<()> {
         connect_command(),
         reachable,
         &mut io::stdout().lock(),
+        &mut io::stderr(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_with<T: Rest + Send + Sync + 'static>(
     args: &Chat,
     runtime: &Runtime,
@@ -76,6 +81,7 @@ fn run_with<T: Rest + Send + Sync + 'static>(
     connect: Option<Command>,
     probe: impl Fn(&str, Instant) -> bool + Send + 'static,
     out: &mut impl Write,
+    err: &mut impl Write,
 ) -> Result<()> {
     let mut config: Config = serde_json::from_value(crate::supervise::read(&args.config)?)
         .with_context(|| format!("invalid chat settings in {}", args.config.display()))?;
@@ -106,6 +112,8 @@ fn run_with<T: Rest + Send + Sync + 'static>(
         return Ok(());
     }
 
+    writeln!(err, "{PUBLIC_NOTICE}")?;
+    err.flush()?;
     let client = Arc::new(transport()?);
     let run = config.start(dispatcher().as_ref().unwrap_or(&client))?;
     writeln!(out, "run={}", run.url())?;
@@ -133,6 +141,8 @@ fn run_with<T: Rest + Send + Sync + 'static>(
     writeln!(out, "address={address}")?;
     writeln!(out, "Idle timeout: {} min", config.idle_minutes)?;
     out.flush()?;
+    writeln!(err, "{PUBLIC_NOTICE}")?;
+    err.flush()?;
     attach(
         connect,
         &address,
@@ -426,10 +436,17 @@ mod tests {
         reads: Arc<AtomicUsize>,
         jobs: Arc<AtomicUsize>,
         unnamed: bool,
+        notices: PathBuf,
     }
 
     impl Rest for Forge {
         fn send(&self, method: &str, url: &str, body: &Value) -> Result<(u16, Value)> {
+            let stderr = std::fs::read_to_string(&self.notices)?;
+            assert_eq!(
+                stderr.lines().filter(|line| *line == PUBLIC_NOTICE).count(),
+                1,
+                "expected the first warning before dispatch"
+            );
             assert_eq!(method, "POST");
             assert_eq!(
                 url,
@@ -484,6 +501,10 @@ mod tests {
 
     #[test]
     fn chat_entry_point() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-board-chat-notices-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let notice_log = dir.join("stderr");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -578,12 +599,14 @@ mod tests {
         ];
         for (name, publication, diagnostic, expected) in cases {
             let has_publication = publication.as_ref() == good().as_ref();
+            let mut err = std::fs::File::create(&notice_log).unwrap();
             let forge = Forge {
                 comment: publication,
                 dispatched: Arc::default(),
                 reads: Arc::default(),
                 jobs: Arc::default(),
                 unnamed: name == "unnamed dispatch",
+                notices: notice_log.clone(),
             };
             let mut argv = vec![
                 "agent-board",
@@ -606,16 +629,24 @@ mod tests {
             let crate::Command::Chat(args) = cli.command else {
                 panic!("expected chat")
             };
-            let mut connect = Command::new(if diagnostic.is_some() {
-                "/bin/sh"
-            } else {
-                "/no-such-agentic-job"
-            });
-            if let Some(diagnostic) = diagnostic {
-                connect.args(["-c", r#"[ "$*" = "$EXPECTED_ARGS" ] || exit 77; if [ -n "$DIAGNOSTIC" ]; then printf '%s\n' "$DIAGNOSTIC" >&2; exit 1; fi"#, "agentic-job"])
+            let connect = diagnostic.map(|diagnostic| {
+                let mut connect = Command::new("/bin/sh");
+                connect
+                    .args([
+                        "-c",
+                        r#"
+                    [ "$(grep -Fxc -- "$NOTICE" "$NOTICE_LOG")" = 2 ] || exit 76
+                    [ "$*" = "$EXPECTED_ARGS" ] || exit 77
+                    if [ -n "$DIAGNOSTIC" ]; then printf '%s\n' "$DIAGNOSTIC" >&2; exit 1; fi
+                "#,
+                        "agentic-job",
+                    ])
+                    .env("NOTICE", PUBLIC_NOTICE)
+                    .env("NOTICE_LOG", &notice_log)
                     .env("EXPECTED_ARGS", format!("session connect {ADDRESS}"))
                     .env("DIAGNOSTIC", diagnostic);
-            }
+                connect
+            });
             let mut out = Vec::new();
             let jobs = Arc::clone(&forge.jobs);
             let result = run_with(
@@ -623,7 +654,7 @@ mod tests {
                 &runtime,
                 || Ok(forge.clone()),
                 || None,
-                diagnostic.map(|_| connect),
+                connect,
                 move |address, _| {
                     assert_eq!(address, ADDRESS);
                     let job_reads = jobs.load(Ordering::Relaxed);
@@ -631,6 +662,7 @@ mod tests {
                     job_reads >= 3
                 },
                 &mut out,
+                &mut err,
             );
             match expected {
                 Some(expected) => {
@@ -640,6 +672,23 @@ mod tests {
                 None => result.unwrap_or_else(|e| panic!("{name}: {e:#}")),
             }
             let out = String::from_utf8(out).unwrap();
+            let notice_count = if name == "preview" {
+                0
+            } else if has_publication && !forge.unnamed {
+                2
+            } else {
+                1
+            };
+            assert_eq!(
+                std::fs::read_to_string(&notice_log)
+                    .unwrap()
+                    .lines()
+                    .filter(|line| *line == PUBLIC_NOTICE)
+                    .count(),
+                notice_count,
+                "{name}"
+            );
+            assert!(!out.contains(PUBLIC_NOTICE), "{name}: {out}");
             if name == "preview" {
                 assert!(out.contains("pool other, idle timeout 7 min"), "{out}");
                 assert_eq!(forge.dispatched.load(Ordering::Relaxed), 0);
@@ -666,5 +715,6 @@ mod tests {
                 );
             }
         }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
