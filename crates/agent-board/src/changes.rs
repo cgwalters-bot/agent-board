@@ -5,10 +5,13 @@
 //! `main` keeps.
 use anyhow::{Context, Result, ensure};
 use board_forge::changes::diff::{self, Diff, Scope, State};
+use board_forge::github::Transport;
 use board_forge::pass::{Config, Recorder, Replay};
 use board_forge::poll::Rest;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use crate::config::CallerRead;
 
 /// The caller's configuration, in its checkout.
 pub const DEFAULT_CONFIG: &str = ".github/pass.json";
@@ -19,7 +22,7 @@ const CACHE_DIR: &str = "agent-board";
 
 #[derive(clap::Args)]
 pub struct Changes {
-    /// The pass configuration (docs/pass.md) whose `follow` list and `midstream` owner name the repositories, and whose `operator` has comments flagged; from a trusted checkout, with credentials from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token [default: .github/pass.json].
+    /// The pass configuration (docs/pass.md) whose `follow` list and `midstream` owner name the repositories, and whose `operator` has comments flagged; from a trusted checkout, with credentials from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token [default: .github/pass.json; for live reads not being recorded, read it from the default branch of AGENT_BOARD_CALLER (OWNER/REPO) if set].
     #[arg(long, value_name = "FILE", conflicts_with = "since")]
     pub config: Option<PathBuf>,
     /// Where the watermarks and ETags are kept, in changes.json [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board].
@@ -89,16 +92,54 @@ fn load_state(path: &Path) -> Result<State> {
     }
 }
 
-/// The GitHub pass configuration at `path`, or at [`DEFAULT_CONFIG`].
-pub(crate) fn load_config(path: Option<&Path>) -> Result<Config> {
-    let path = path.unwrap_or(Path::new(DEFAULT_CONFIG));
-    let config =
-        Config::parse_sources(&read(path)?).with_context(|| format!("{}", path.display()))?;
+/// The configuration of `changes` and `watch`: a file's, read and checked
+/// before any token is, or the caller repository's, read with the client.
+pub(crate) enum Loaded {
+    File(Box<Config>),
+    Caller(String),
+}
+
+impl Loaded {
+    /// The configuration, reading the caller repository's through `client`.
+    pub(crate) fn read(self, client: &impl CallerRead) -> Result<Config> {
+        match self {
+            Self::File(config) => Ok(*config),
+            Self::Caller(repository) => {
+                let text = crate::config::read_caller(client, &repository)?;
+                let what = format!("{repository}/{}", crate::config::CALLER_PATH);
+                check(Config::parse_sources(&text).context(what)?)
+            }
+        }
+    }
+}
+
+fn check(config: Config) -> Result<Config> {
     ensure!(
         config.forgejo_board().is_none(),
         "unsupported_capability: changes and watch read GitHub repositories only"
     );
     Ok(config)
+}
+
+/// The GitHub pass configuration at `path`, or at [`DEFAULT_CONFIG`].
+pub(crate) fn load_config(path: Option<&Path>) -> Result<Config> {
+    let path = path.unwrap_or(Path::new(DEFAULT_CONFIG));
+    let config =
+        Config::parse_sources(&read(path)?).with_context(|| format!("{}", path.display()))?;
+    check(config)
+}
+
+/// Live reads may use the caller repository if no file was specified.
+pub(crate) fn load_live_config(
+    path: Option<&Path>,
+    caller: impl FnOnce() -> Result<Option<String>>,
+) -> Result<Loaded> {
+    if path.is_none()
+        && let Some(repository) = caller()?
+    {
+        return Ok(Loaded::Caller(repository));
+    }
+    Ok(Loaded::File(Box::new(load_config(path)?)))
 }
 
 /// The configuration's repositories and operator, its organization entries
@@ -119,6 +160,16 @@ pub(crate) fn scope(config: Config, client: &impl Rest) -> Result<Scope> {
 /// Read the diff, emit it successfully, then persist the state, moving
 /// watermarks only with `--commit`. Output errors acknowledge nothing.
 pub fn run(args: &Changes, emit: impl FnOnce(&Diff) -> Result<()>) -> Result<()> {
+    let live_client = || crate::credentials::github(crate::credentials::Fallback::Gh);
+    if args.record.is_none() && args.replay.is_none() {
+        return run_live(
+            args,
+            crate::config::caller,
+            live_client,
+            time::OffsetDateTime::now_utc,
+            emit,
+        );
+    }
     let config = load_config(args.config.as_deref())?;
     let state_path = state_dir(args.state.as_deref())?.join(STATE_FILE);
     let mut state = load_state(&state_path)?;
@@ -133,29 +184,49 @@ pub fn run(args: &Changes, emit: impl FnOnce(&Diff) -> Result<()>) -> Result<()>
             diff::read(&replay, &scope, &mut state, replay.now)?
         }
         None => {
-            let client = crate::credentials::github(crate::credentials::Fallback::Gh)?;
+            let path = args.record.as_deref().context("missing recording path")?;
+            let client = live_client()?;
             let now = time::OffsetDateTime::now_utc();
-            match &args.record {
-                Some(path) => {
-                    let recorder = Recorder::new(&client);
-                    let scope = scope(config, &recorder)?;
-                    let diff = diff::read(&recorder, &scope, &mut state, now)?;
-                    std::fs::write(path, recorder.fixture(now)?)
-                        .with_context(|| format!("write {}", path.display()))?;
-                    diff
-                }
-                None => {
-                    let scope = scope(config, &client)?;
-                    diff::read(&client, &scope, &mut state, now)?
-                }
-            }
+            let recorder = Recorder::new(&client);
+            let scope = scope(config, &recorder)?;
+            let diff = diff::read(&recorder, &scope, &mut state, now)?;
+            std::fs::write(path, recorder.fixture(now)?)
+                .with_context(|| format!("write {}", path.display()))?;
+            diff
         }
     };
+    finish(args, emit, &state_path, state, diff)
+}
+
+fn run_live<C: CallerRead + Rest + Transport>(
+    args: &Changes,
+    caller: impl FnOnce() -> Result<Option<String>>,
+    client: impl FnOnce() -> Result<C>,
+    now: impl FnOnce() -> time::OffsetDateTime,
+    emit: impl FnOnce(&Diff) -> Result<()>,
+) -> Result<()> {
+    let config = load_live_config(args.config.as_deref(), caller)?;
+    let state_path = state_dir(args.state.as_deref())?.join(STATE_FILE);
+    let mut state = load_state(&state_path)?;
+    let client = client()?;
+    let now = now();
+    let scope = scope(config.read(&client)?, &client)?;
+    let diff = diff::read(&client, &scope, &mut state, now)?;
+    finish(args, emit, &state_path, state, diff)
+}
+
+fn finish(
+    args: &Changes,
+    emit: impl FnOnce(&Diff) -> Result<()>,
+    state_path: &Path,
+    mut state: State,
+    diff: Diff,
+) -> Result<()> {
     emit(&diff)?;
     if args.commit {
         diff.commit(&mut state);
     }
-    save_json(&state_path, &state.to_json()?)
+    save_json(state_path, &state.to_json()?)
 }
 
 /// Stage beside the destination so a failed write leaves the previous
@@ -192,6 +263,64 @@ pub(crate) fn save_json(path: &Path, value: &serde_json::Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::test_recording::{CALLER, with_caller};
+    use clap::Parser;
+
+    #[test]
+    fn live_changes_reads_the_caller_unless_a_file_is_explicit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/changes");
+        let config = root.join("config.json");
+        let state = std::env::temp_dir().join(format!("changes-caller-{}", std::process::id()));
+        std::fs::create_dir(&state).unwrap();
+        std::fs::copy(root.join("state.json"), state.join(STATE_FILE)).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/changes/agentic-job-2026-11-11.json"
+        ))
+        .unwrap();
+        let run = |path: Option<&Path>, full_name: &str| {
+            let cli = crate::Cli::try_parse_from(
+                ["agent-board", "changes", "--state", state.to_str().unwrap()]
+                    .into_iter()
+                    .chain(
+                        path.into_iter()
+                            .flat_map(|p| ["--config", p.to_str().unwrap()]),
+                    ),
+            )
+            .unwrap();
+            let crate::Command::Changes(args) = cli.command else {
+                unreachable!()
+            };
+            let mut replay = Replay::from_json(&fixture).unwrap();
+            if path.is_none() {
+                replay
+                    .requests
+                    .extend(with_caller(full_name, &read(&config).unwrap()));
+            }
+            let now = replay.now;
+            let mut output = None;
+            run_live(
+                &args,
+                || {
+                    assert!(
+                        path.is_none(),
+                        "explicit config must not consult the caller"
+                    );
+                    Ok(Some(CALLER.into()))
+                },
+                || Ok(replay),
+                || now,
+                |diff| {
+                    output = Some(serde_json::to_value(diff)?);
+                    Ok(())
+                },
+            )?;
+            Ok::<_, anyhow::Error>(output.unwrap())
+        };
+        let explicit = run(Some(&config), CALLER).unwrap();
+        assert_eq!(run(None, CALLER).unwrap(), explicit);
+        assert!(run(None, "example/moved").is_err());
+        std::fs::remove_dir_all(state).unwrap();
+    }
 
     #[test]
     fn state_replacement_is_complete_and_failed_publication_leaves_no_temporary_file() {

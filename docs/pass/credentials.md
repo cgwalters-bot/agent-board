@@ -37,9 +37,11 @@ being sent to this client's github.com API. Helper output and errors are never
 printed. Preview remains the default. `pass --apply` and `migrate --apply` may
 use the fallback outside CI because each checks that the token is the
 configured bot's before its first write; `pass --apply` also requires the
-existing local caps outside Actions. Caller
-configs and reviewed bounds files still come from a trusted checkout; fetching
-them without a checkout is not implemented yet.
+existing local caps outside Actions. `watch`, `status`, and live `changes`
+without `--record` can read the caller's configuration from its default branch without a
+checkout ([the caller repository](configuration.md#the-caller-repository)).
+`pass` does not read the caller repository, and reviewed bounds files still
+come from a trusted checkout.
 
 ## Stop after authentication loss
 

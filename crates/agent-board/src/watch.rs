@@ -1,7 +1,9 @@
 //! `agent-board watch`: print what the notifications listing would wake
-//! for, or with `--config` what changed in the changes diff, read only
+//! for, or with `--config` or the caller repository's configuration what
+//! changed in the changes diff, read only
 //! ([`board_forge::watch`]).
 use crate::Watch;
+use crate::config::CallerRead;
 use anyhow::{Context, Result, ensure};
 use board_forge::changes::diff::Workflow;
 use board_forge::github::{NotificationsReader, Transport};
@@ -20,10 +22,11 @@ use tokio::sync::oneshot;
 /// watermarks a watch never moves.
 pub const STATE_FILE: &str = "watch.json";
 
-pub fn run(args: &Watch, json: bool, runtime: &Runtime) -> Result<()> {
-    run_with_changes(args, runtime, |args, runtime| {
+pub fn run(args: &Watch, caller: Option<String>, json: bool, runtime: &Runtime) -> Result<()> {
+    run_with_changes(args, caller, runtime, |args, caller, runtime| {
         run_changes(
             args,
+            caller,
             runtime,
             crate::pass::pass_client,
             OffsetDateTime::now_utc,
@@ -38,11 +41,12 @@ pub fn run(args: &Watch, json: bool, runtime: &Runtime) -> Result<()> {
 
 fn run_with_changes(
     args: &Watch,
+    caller: Option<String>,
     runtime: &Runtime,
-    watch_changes: impl FnOnce(&Watch, &Runtime) -> Result<()>,
+    watch_changes: impl FnOnce(&Watch, Option<String>, &Runtime) -> Result<()>,
 ) -> Result<()> {
-    if args.config.is_some() {
-        return watch_changes(args, runtime);
+    if args.config.is_some() || caller.is_some() {
+        return watch_changes(args, caller, runtime);
     }
     let reader = NotificationsReader::from_env()?;
     runtime.block_on(until_terminated(move || {
@@ -58,10 +62,11 @@ fn run_with_changes(
     }))
 }
 
-/// Watch the changes diff of `--config` until SIGTERM, or with `--once`
+/// Watch the changes diff of the configuration until SIGTERM, or with `--once`
 /// until a read prints activity, saving the state after each read's lines.
-fn run_changes<C: Rest + Transport>(
+fn run_changes<C: CallerRead + Rest + Transport>(
     args: &Watch,
+    caller: Option<String>,
     runtime: &Runtime,
     make_client: impl FnOnce() -> Result<C> + Send + 'static,
     now: impl Fn() -> OffsetDateTime + Send + 'static,
@@ -70,7 +75,7 @@ fn run_changes<C: Rest + Transport>(
 ) -> Result<()> {
     let status = args.status;
     let config = report_failure(status, "config", &mut output, || {
-        crate::changes::load_config(args.config.as_deref())
+        crate::changes::load_live_config(args.config.as_deref(), || Ok(caller))
     })?;
     let requested = args.repositories.clone();
     let selected: BTreeSet<_> = requested.iter().map(|r| r.to_ascii_lowercase()).collect();
@@ -95,6 +100,7 @@ fn run_changes<C: Rest + Transport>(
     let once = args.once;
     runtime.block_on(until_terminated(move || {
         let client = ReadOnly(report_failure(status, "client", &mut output, make_client)?);
+        let config = config.read(&client.0)?;
         let runs = (!config.dispatch_repo.is_empty()).then(|| Workflow {
             repository: config.dispatch_repo.clone(),
             file: config.dispatch_workflow.clone(),
@@ -203,6 +209,8 @@ async fn until_terminated(work: impl FnOnce() -> Result<()> + Send + 'static) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::test_recording::{CALLER, with_caller};
+    use board_forge::pass::Replay;
     use board_forge::poll::RestResponse;
     use clap::Parser;
     use serde_json::{Value, json};
@@ -212,6 +220,19 @@ mod tests {
     use std::time::Instant;
 
     struct Recorded(u64);
+
+    impl CallerRead for Recorded {
+        fn get_no_redirect(&self, url: &str) -> Result<RestResponse> {
+            Replay {
+                now: OffsetDateTime::UNIX_EPOCH,
+                requests: with_caller(
+                    CALLER,
+                    include_str!("../../../fixtures/pass/config-v1.json"),
+                ),
+            }
+            .get_no_redirect(url)
+        }
+    }
 
     impl Rest for Recorded {
         fn get(&self, url: &str, _: Option<(&str, &str)>) -> Result<RestResponse> {
@@ -296,11 +317,6 @@ mod tests {
         let cli = crate::Cli::try_parse_from([
             "agent-board",
             "watch",
-            "--config",
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../fixtures/pass/config-v1.json"
-            ),
             "--json",
             "--once",
             "--state",
@@ -317,16 +333,22 @@ mod tests {
             unreachable!();
         };
         let json = args.json.is_some();
-        run_with_changes(&args, &runtime, |args, runtime| {
-            run_changes(
-                args,
-                runtime,
-                || Ok(Recorded(0)),
-                || board_forge::changes::parse_time("2026-12-17T16:02:00Z").unwrap(),
-                |_| false,
-                move |status, events| write_lines(status, events, json, &mut out),
-            )
-        })
+        run_with_changes(
+            &args,
+            Some(CALLER.into()),
+            &runtime,
+            |args, caller, runtime| {
+                run_changes(
+                    args,
+                    caller,
+                    runtime,
+                    || Ok(Recorded(0)),
+                    || board_forge::changes::parse_time("2026-12-17T16:02:00Z").unwrap(),
+                    |_| false,
+                    move |status, events| write_lines(status, events, json, &mut out),
+                )
+            },
+        )
         .unwrap();
         let lines: Vec<Value> = std::fs::read_to_string(output)
             .unwrap()
@@ -425,9 +447,10 @@ mod tests {
             let output = dir.join("output.jsonl");
             let mut out = std::fs::File::create(&output).unwrap();
             let quiet = expected.is_some_and(|events| events.is_empty());
-            let result = run_with_changes(&args, &runtime, |args, runtime| {
+            let result = run_with_changes(&args, None, &runtime, |args, caller, runtime| {
                 run_changes(
                     args,
+                    caller,
                     runtime,
                     move || Ok(Recorded(round)),
                     move || board_forge::changes::parse_time(clock).unwrap(),

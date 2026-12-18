@@ -243,7 +243,7 @@ Reads the snapshot on cgwalters-forge/bot-ops#1 with your GitHub token. Uses GH_
   Read pull request blockers offline, using the path from the pass's store setting:
     agent-board why --store pass-state.db --json")]
     Why(why::Why),
-    /// Read unread GitHub notifications until SIGTERM, printing one TSV line per wake, or with --config the changes of its repositories and dispatch runs (Unix only; read-only).
+    /// Read unread GitHub notifications until SIGTERM, printing one TSV line per wake, or with --config (or AGENT_BOARD_CALLER) the changes of its repositories and dispatch runs (Unix only; read-only).
     #[command(after_long_help = "Examples:
   With a classic personal access token in GH_TOKEN (notifications or repo scope):
     agent-board watch
@@ -348,7 +348,7 @@ enum Item {
 
 #[derive(Args)]
 struct Watch {
-    /// Instead of notifications, read the changes diff (docs/changes.md) of this pass configuration's repositories and dispatch workflow, with credentials as `changes` takes them, and print one TSV line for each pull request opened, verdict on its current or an earlier head, new head, failed checks without a verdict, merge or close, and finished dispatch run: item, what changed, link; --json prints each as a JSON object.
+    /// Instead of notifications, read the changes diff (docs/changes.md) of this pass configuration's repositories and dispatch workflow, with credentials as `changes` takes them, and print one TSV line for each pull request opened, verdict on its current or an earlier head, new head, failed checks without a verdict, merge or close, and finished dispatch run: item, what changed, link; --json prints each as a JSON object. Without it, AGENT_BOARD_CALLER (OWNER/REPO) selects the same with that repository's .github/pass.json on its default branch.
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
     /// With --config, watch only this followed repository and dispatch runs targeting it; repeat to select more than one.
@@ -363,14 +363,14 @@ struct Watch {
     // Keep -R parseable for the existing unsupported-option diagnostic.
     #[arg(short = 'R', hide = true)]
     repo: Option<String>,
-    /// Where --config's watermarks are kept: watch.json, or a separate file per --repo selection [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board].
-    #[arg(long, value_name = "DIR", requires = "config")]
+    /// Where the changes' watermarks are kept: watch.json, or a separate file per --repo selection [default: $XDG_CACHE_HOME/agent-board or ~/.cache/agent-board].
+    #[arg(long, value_name = "DIR")]
     state: Option<PathBuf>,
     /// With --config, also print errors and recoveries as separate watch-status/v1 lines.
     #[arg(long, requires = "config")]
     status: bool,
     /// Exit after the first read that prints activity (not status).
-    #[arg(long, requires = "config")]
+    #[arg(long)]
     once: bool,
     /// The global --json, which clap fills here too, hidden so that help
     /// offers no field selection; --config's help describes the bare flag.
@@ -1580,9 +1580,21 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
                     && cli.board_config.is_none(),
                 "watch does not accept board or output options; output is TSV"
             );
+            let caller = if args.config.is_none() {
+                config::caller()?
+            } else {
+                None
+            };
+            let changes = args.config.is_some() || caller.is_some();
             ensure!(
-                args.json.is_none() || args.config.is_some() && args.json.as_deref() == Some("*"),
-                "watch takes a bare --json, with --config, for a JSON object a line"
+                args.json.is_none() || changes && args.json.as_deref() == Some("*"),
+                "watch takes a bare --json, with --config or {}, for a JSON object a line",
+                config::CALLER_VAR
+            );
+            ensure!(
+                changes || args.state.is_none() && !args.once,
+                "--state and --once need --config or {}",
+                config::CALLER_VAR
             );
             ensure!(
                 cli.hostname == board_forge::github::DEFAULT_HOST,
@@ -1590,49 +1602,12 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
             );
             #[cfg(unix)]
             {
-                watch::run(args, args.json.is_some(), runtime)
+                watch::run(args, caller, args.json.is_some(), runtime)
             }
             #[cfg(not(unix))]
             bail!("watch is only supported on Unix");
         }
-        Command::Status(args) => {
-            ensure!(
-                cli.repo.is_none() && cli.snapshot.is_none(),
-                "status reads live: --owner, --config and optionally --project"
-            );
-            ensure!(
-                cli.hostname == board_forge::github::DEFAULT_HOST,
-                "unsupported GitHub host"
-            );
-            let owner = cli.owner.as_deref().context("status requires --owner")?;
-            for field in cli.json.iter().flat_map(|f| f.split(',')) {
-                ensure!(
-                    board_forge::org_status::FIELDS.contains(&field),
-                    "unknown JSON field: {field}; available fields: {}",
-                    board_forge::org_status::FIELDS.join(",")
-                );
-                ensure!(
-                    field != "board" || cli.project.is_some(),
-                    "--json board needs --project"
-                );
-            }
-            let settings = org_status::settings(args, owner, cli.json.as_deref())?;
-            // Refused before any read, as every other section needs the token too.
-            let client = credentials::github(Fallback::Gh)?;
-            let board = cli.project.map(|_| load(&cli, runtime, Fallback::Gh));
-            let report = org_status::report(&client, &settings, board);
-            let complete = board_forge::org_status::complete(&report);
-            if cli.json.is_some() {
-                render(report, &cli)?;
-            } else {
-                io::stdout()
-                    .lock()
-                    .write_all(board_forge::org_status::text(&report, args.verbose).as_bytes())?;
-            }
-            // The report is printed whole; a section that could not be read fails the command.
-            ensure!(complete, "status: not every section could be read");
-            Ok(())
-        }
+        Command::Status(args) => org_status::run(args, &cli, runtime),
         Command::Apps {
             command: Apps::Create(args),
         } => {

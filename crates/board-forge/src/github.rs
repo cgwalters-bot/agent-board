@@ -1868,6 +1868,22 @@ impl crate::poll::Rest for Client {
     }
 
     fn get(&self, url: &str, validator: Option<(&str, &str)>) -> Result<crate::poll::RestResponse> {
+        self.get_with_redirects(url, validator, true)
+    }
+}
+
+impl Client {
+    /// Read an API path without following redirects to another path or origin.
+    pub fn get_no_redirect(&self, url: &str) -> Result<crate::poll::RestResponse> {
+        self.get_with_redirects(url, None, false)
+    }
+
+    fn get_with_redirects(
+        &self,
+        url: &str,
+        validator: Option<(&str, &str)>,
+        follow_redirects: bool,
+    ) -> Result<crate::poll::RestResponse> {
         // A `Link` header or a cached URL must not carry the token elsewhere.
         ensure!(
             url.starts_with(API_ROOT),
@@ -1875,7 +1891,7 @@ impl crate::poll::Rest for Client {
         );
         let path = url.trim_start_matches(API_ROOT);
         let send = || {
-            let mut response = self.rest_get_once(url, validator, true)?;
+            let mut response = self.rest_get_once(url, validator, follow_redirects)?;
             let status = response.status().as_u16();
             // Only a refusal's body says whether it is a rate limit's.
             let wait = matches!(status, 403 | 429).then(|| {
