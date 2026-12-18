@@ -1,9 +1,8 @@
 //! Publication CI belongs upstream; repair authority and round accounting stay
 //! on the approved fork PR, even when publication created another branch.
 //! With `promote.followUpstream` the fork PR is handed over instead, and the
-//! bot's own upstream PR takes its rounds ([`Pass::hand_over`]). The fork PR
-//! stays open, as without the setting, so stacked children and its source's
-//! open-work hold see no change. Its authenticated receipt alone records the
+//! bot's own upstream PR takes its rounds ([`Pass::hand_over`]). Only a later
+//! turn may close the fork draft. Its authenticated receipt alone records the
 //! hand-over, for both sides of the pair, whatever the setting says later.
 use super::*;
 use crate::promote::handoff::{handover_marker, posted, promoted_head};
@@ -41,9 +40,13 @@ pub(super) struct Handover {
     /// own before the receipt records the hand-over.
     head: String,
     branch: String,
-    /// The receipt comment's id and the body that records the hand-over;
-    /// none when it already does, and nothing is left to write.
-    receipt: Option<(u64, String)>,
+    step: HandoverStep,
+}
+
+enum HandoverStep {
+    Record(u64, String),
+    CloseDraft { head_repository: String },
+    Done,
 }
 
 /// Stage 2's reads for [`crate::promote::handoff`], each spent from the
@@ -163,13 +166,13 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         // upstream did since; otherwise upstream CI keeps feeding the fork
         // PR's rounds, as without the setting.
         let handed_over = publication.handed_over();
-        if handed_over
-            || self.config.policy.follow_promoted
-                && upstream["state"] == "open"
-                && upstream["merged"] == false
-                && publication.rewritten()
-                && self.follows_upstream(&target.upstream, n, &fork, upstream)?
-        {
+        let admitted = (!handed_over || pull["isDraft"] == true)
+            && self.config.policy.follow_promoted
+            && upstream["state"] == "open"
+            && upstream["merged"] == false
+            && publication.rewritten()
+            && self.follows_upstream(&target.upstream, n, &fork, upstream)?;
+        if handed_over || admitted {
             let at = format!("{}#{n}", target.upstream);
             return Ok(Some(Promoted::Upstream(Handover {
                 url: format!(
@@ -184,7 +187,16 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 source: crate::promote::handoff::source(repo, &fork)?,
                 head: text(upstream, "/head/sha").into(),
                 branch: text(upstream, "/head/ref").into(),
-                receipt: (!handed_over).then(|| publication.handover()).transpose()?,
+                step: if !handed_over {
+                    let (id, body) = publication.handover()?;
+                    HandoverStep::Record(id, body)
+                } else if admitted && pull["isDraft"] == true {
+                    HandoverStep::CloseDraft {
+                        head_repository: text(&fork, "/head/repo/full_name").into(),
+                    }
+                } else {
+                    HandoverStep::Done
+                },
             })));
         }
         ensure!(
@@ -403,6 +415,9 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         if let Some(why) = handover_hold(&fresh) {
             return Ok(Some(why));
         }
+        if matches!(to.step, HandoverStep::CloseDraft { .. }) && fresh["isDraft"] != true {
+            return Ok(Some("the fork pull request is no longer a draft".into()));
+        }
         // The bot's fork PR's own turn stops for the operator's review.
         if text(&fresh, "/author/login").eq_ignore_ascii_case(&self.config.bot)
             && let Some(hold) = review_hold(self.config, &fresh)
@@ -429,9 +444,8 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
     /// source issue that work moves upstream: one write step of at most two
     /// writes, never under a `--pull` selection. The receipt's edit is the
     /// hand-over, after which the upstream PR's rounds may move its head; a
-    /// retry posts no second comment. The fork PR stays open, and once its
-    /// receipt records the hand-over its turn only says so. It was just read
-    /// open at the approved head ([`Self::publication_checks`]).
+    /// retry posts no second comment. Closing is a separate write step, only
+    /// after reading the recorded hand-over and admitting upstream again.
     pub(super) fn hand_over(
         &mut self,
         repo: &str,
@@ -442,7 +456,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         let number = pull["number"]
             .as_u64()
             .context("pull request has no number")?;
-        let Some((receipt, body)) = &to.receipt else {
+        if matches!(to.step, HandoverStep::Done) {
             return Ok((
                 format!(
                     "{repo}#{number} skip: handed over to {}; work continues upstream",
@@ -452,7 +466,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                 None,
                 None,
             ));
-        };
+        }
         // A hand-over writes on the source issue and frees the upstream PR's
         // rounds, beyond the one PR a `--pull` selection may act on.
         if self.config.policy.pull.is_some() {
@@ -469,11 +483,50 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             return Ok(self.person_skip(repo, number, merge_only, pull, &why));
         }
         let head = text(pull, "/headRefOid");
+        let close = matches!(to.step, HandoverStep::CloseDraft { .. });
+        let action = if close { "close-draft" } else { HANDOVER };
         let reason = format!("promoted to {}; work continues upstream", to.at);
         let capped = self.caps.and_then(|c| c.check(Kind::Write));
         let before = self.writes;
         let written = (|| -> Result<Option<String>> {
-            if self.apply.is_none() || capped.is_some() {
+            if capped.is_some() {
+                return Ok(None);
+            }
+            if let HandoverStep::CloseDraft { head_repository } = &to.step {
+                let path = format!("repos/{repo}/pulls/{number}");
+                self.writable(&path)?;
+                let events = self.paged(
+                    &format!("repos/{repo}/issues/{number}/events?per_page=100"),
+                    true,
+                )?;
+                if events.iter().any(|event| event["event"] == "reopened") {
+                    return Ok(Some("the fork draft was reopened".into()));
+                }
+                let branch: String =
+                    url::form_urlencoded::byte_serialize(text(pull, "/headRefName").as_bytes())
+                        .collect();
+                let children = self.paged(
+                    &format!("repos/{head_repository}/pulls?state=open&base={branch}&per_page=100"),
+                    true,
+                )?;
+                if !children.is_empty() {
+                    return Ok(Some(
+                        "an open pull request still targets the fork draft branch".into(),
+                    ));
+                }
+                if let Some(why) = self.handover_recheck(repo, number, head, to)? {
+                    return Ok(Some(why));
+                }
+                if self.apply.is_some() {
+                    self.send(self.rest, "PATCH", &path, json!({"state":"closed"}), 0)?;
+                    self.terminal.insert((repo.to_ascii_lowercase(), number));
+                }
+                return Ok(None);
+            }
+            let HandoverStep::Record(receipt, body) = &to.step else {
+                bail!("missing hand-over receipt");
+            };
+            if self.apply.is_none() {
                 return Ok(None);
             }
             let bot = self.config.bot.clone();
@@ -510,7 +563,8 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             )?;
             Ok(None)
         })();
-        let ran = capped.is_none() && (self.apply.is_none() || self.writes > before);
+        let ran = capped.is_none()
+            && (self.apply.is_none() && matches!(written, Ok(None)) || self.writes > before);
         if ran && let Some(caps) = self.caps {
             caps.count(Kind::Write);
         }
@@ -522,18 +576,19 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         }
         let done = match (&capped, &self.apply) {
             (Some(held), _) => format!(" -> {held}"),
+            (None, Some(_)) if close => " -> closed".into(),
             (None, Some(_)) => " -> handed over".into(),
             (None, None) => String::new(),
         };
         Ok((
-            format!("{repo}#{number} {} handover: {reason}{done}", short(head)),
+            format!("{repo}#{number} {} {action}: {reason}{done}", short(head)),
             false,
             None,
             Some(Stepped {
                 repository: repo.into(),
                 number,
                 head: head.into(),
-                action: HANDOVER,
+                action,
                 reason,
                 ran,
                 moved_at: moved_at(pull),

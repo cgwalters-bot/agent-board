@@ -119,7 +119,7 @@ pub(super) fn success(
         handed_over: false,
     };
     Ok(format!(
-        "Published approved head {head} as https://github.com/{upstream}/pull/{n}. Fork PR stays open; Status/scheduling uses verified upstream state.\n\n{STATUS}\n\n```{FENCE}\n{}\n```",
+        "Published approved head {head} as https://github.com/{upstream}/pull/{n}. The fork PR keeps its repair route unless the poll hands work upstream. Only after that hand-over may the poll close the fork draft.\n\n{STATUS}\n\n```{FENCE}\n{}\n```",
         serde_json::to_string_pretty(&record)?
     ))
 }
@@ -623,8 +623,10 @@ impl Published {
             ..self.record.clone()
         };
         let body = format!(
-            "Published approved head {} as {}. Handed over: work continues there in the poll's rounds, not on this fork PR.\n\n{STATUS}\n\n```{FENCE}\n{}\n```",
+            "Published approved head {} as upstream {} PR {} ({}). Handed over: work continues there. The poll may now close this fork draft once no open PR targets its branch.\n\n{STATUS}\n\n```{FENCE}\n{}\n```",
             record.approved_oid,
+            record.upstream_repository,
+            record.upstream_pr,
             upstream_url(&record),
             serde_json::to_string_pretty(&record)?
         );

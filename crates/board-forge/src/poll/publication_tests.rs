@@ -32,6 +32,13 @@ fn upstream_publication_ci_repairs_the_original_fork_pr() {
             .map(|e| e["answer"]["body"]["head"].clone())
             .unwrap();
         let approved = original_head["sha"].as_str().unwrap().to_owned();
+        let branch: String = url::form_urlencoded::byte_serialize(original_head["ref"].as_str().unwrap().as_bytes()).collect();
+        let head_repository = original_head["repo"]["full_name"].as_str().unwrap();
+        assert_ne!(head_repository, FORK);
+        let children = format!("repos/{head_repository}/pulls?state=open&base={branch}&per_page=100");
+        fake.page(&children, None, None, json!([]));
+        let events = format!("repos/{FORK}/issues/34/events?per_page=100");
+        fake.page(&events, None, None, json!([]));
         let publication_branch = match case {
             "follow direct" => original_head["ref"].as_str().unwrap().to_owned(),
             "follow republished" => format!("bot/promote/{}", "e".repeat(40)),
@@ -233,9 +240,7 @@ fn upstream_publication_ci_repairs_the_original_fork_pr() {
             }
             let fork_step = outcome.steps.iter().find(|s| s.repository == FORK);
             if case == "follow retry" {
-                // Handed over, the fork PR stays open and takes no step.
-                assert!(fork_step.is_none(), "{:?}", outcome.lines);
-                assert!(outcome.lines.iter().any(|l| l.contains(&format!("{FORK}#34 skip: handed over to {UPSTREAM}#70"))), "{:?}", outcome.lines);
+                assert_eq!(fork_step.unwrap().action, "close-draft");
             } else if case == "follow selected" {
                 assert!(fork_step.is_none(), "{:?}", outcome.lines);
                 assert!(outcome.lines.iter().any(|l| l.contains(&format!("{FORK}#34 skip: explicit selection does not hand a pull request over"))), "{:?}", outcome.lines);
@@ -260,6 +265,30 @@ fn upstream_publication_ci_repairs_the_original_fork_pr() {
             }
         }
         assert!(fake.writes.borrow().is_empty());
+        if case == "follow retry" {
+            // The same recorded hand-over is retried on each turn. Neither
+            // preview nor apply may spend the close while a child is open,
+            // the draft is held, or the write cap is exhausted.
+            for (child, hold, reopened, writes) in [(true, false, false, 1), (false, true, false, 1), (false, false, true, 1), (false, false, false, 0)] {
+                fake.page(&children, None, None, if child { json!([{"number":35}]) } else { json!([]) });
+                fake.page(&events, None, None, json!([]));
+                if reopened {
+                    let url = format!("{API_ROOT}{events}");
+                    fake.rest.get_mut(&url).unwrap().2 = Some(format!("{url}&page=2"));
+                    fake.page(&format!("{events}&page=2"), None, None, json!([{"event":"reopened"}]));
+                }
+                fake.pulls.get_mut(&34).unwrap()["labels"]["nodes"] = if hold { json!([{"name":"hold"}]) } else { json!([]) };
+                for apply in [false, true] {
+                    let dispatcher = Fake::default();
+                    let caps = caps::Caps::new(caps::Limits { writes:Some(writes), dispatch:Some(0), ..Default::default() });
+                    let run = run_capped(&fake, &Queries(&fake, &replay), &cfg, State::default(), (&[], &repos), if apply { applying(&dispatcher) } else { None }, Some(&caps), replay.now).unwrap();
+                    assert_eq!(run.errors, 0, "{:?}", run.lines);
+                    assert!(!run.steps.iter().any(|s| s.action == "close-draft" && s.ran));
+                    assert!(!fake.writes.borrow().iter().any(|(at, _)| at.ends_with("/pulls/34")));
+                }
+            }
+            fake.writes.borrow_mut().clear();
+        }
         if case == "pending publication" || legacy {
             let dispatcher = Fake::default();
             let applied = run(&fake, &Queries(&fake, &replay), &cfg, State::default(), &[], &[FORK.into()], applying(&dispatcher), replay.now).unwrap();
@@ -284,14 +313,15 @@ fn upstream_publication_ci_repairs_the_original_fork_pr() {
             let upstream = applied.steps.iter().find(|s| s.repository == UPSTREAM);
             assert_eq!(upstream.is_some_and(|s| s.action == "fix"), handed_over, "{case}: {:?}", applied.lines);
             let writes: Vec<String> = fake.writes.borrow().iter().map(|(at, _)| at.clone()).filter(|at| !at.contains(UPSTREAM)).collect();
-            // The fork PR is never closed.
+            // Closure is a later poll step, never a publication or receipt write.
             let mut want = vec![
                 format!("POST {API_ROOT}repos/{FORK}/issues/31/comments"),
                 format!("PATCH {API_ROOT}repos/{FORK}/issues/comments/99"),
             ];
             match case {
                 "follow posted" => drop(want.remove(0)),
-                "follow held" | "follow unread labels" | "follow retry" | "follow selected" => want.clear(),
+                "follow retry" => want = vec![format!("PATCH {API_ROOT}repos/{FORK}/pulls/34")],
+                "follow held" | "follow unread labels" | "follow selected" => want.clear(),
                 "follow late hold" | "follow upstream moved" | "follow upstream late hold" | "follow late review" => want.truncate(1),
                 _ => {}
             }
@@ -303,12 +333,17 @@ fn upstream_publication_ci_repairs_the_original_fork_pr() {
                 assert!(applied.lines.iter().any(|l| l.contains(&format!("{FORK}#34 skip: operator review pending"))), "{:?}", applied.lines);
             }
             for (at, body) in fake.writes.borrow().iter().filter(|(at, _)| !at.contains(UPSTREAM)) {
+                if at.ends_with("/pulls/34") {
+                assert_eq!(body, &json!({"state":"closed"}));
+                    assert!(applied.terminal.contains(&(FORK.into(), 34)));
+                    continue;
+                }
                 assert!(text(body, "/body").contains(&format!("https://github.com/{UPSTREAM}/pull/70")), "{at}");
                 // The receipt, rewritten in its canonical form, is the hand-over.
                 assert_eq!(text(body, "/body").contains("\"handed_over\": true\n}\n```"), at.contains("/issues/comments/99"), "{at}");
             }
         }
-        if case == "red" {
+        if ["red", "follow unfollowed"].contains(&case) {
             let dispatcher = Fake::default();
             let applied = run(&fake, &Queries(&fake, &replay), &cfg, State::default(), &[], &[FORK.into()], applying(&dispatcher), replay.now).unwrap();
             assert_eq!(applied.errors, 0, "{:?}", applied.lines);
