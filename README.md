@@ -37,6 +37,16 @@ agent-board dispatch "$ITEM" --kind implement --pool "$POOL" --brief brief.md \
   --caller "$CALLER" --workflow "$WORKFLOW" --operator "$OPERATOR"
 ```
 
+To preview an existing plan without a checkout, set `GH_TOKEN` and name the
+[configuration repository](docs/pass/configuration.md#the-caller-repository):
+
+```sh
+AGENT_BOARD_CALLER=OWNER/REPO agent-board dispatch 'OWNER/PROJECT#123' --dry-run
+```
+
+This reads the caller's default-branch `.github/pass.json` for dispatch defaults
+and board admission. With `--caller` or `--config`, dispatch ignores the variable.
+
 `agent-board pass --thread 'OWNER/REPO#N'` runs the operator-comment intake for
 one issue or pull request, as a preview unless `--apply` ([one thread](docs/pass/one-pr.md#one-threads-operator-intake)).
 

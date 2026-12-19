@@ -583,7 +583,7 @@ Options:
 Start the job an issue's newest accepted plan comment proposes, once (--dry-run prints the request)
 
 ```text
-agent-board dispatch [OPTIONS] --caller <OWNER/REPO> --workflow <FILE> --operator <LOGIN> <ISSUE>
+agent-board dispatch [OPTIONS] <ISSUE>
 ```
 
 Arguments:
@@ -594,23 +594,23 @@ Options:
 
 - `--dry-run`: Print the workflow_dispatch request instead of sending it
 - `--apply`: Send it, unless this plan has been dispatched already, and record the run in one comment on the issue, with the token from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token (docs/pass/credentials.md); the run is started with DISPATCH_TOKEN if set
-- `--caller <OWNER/REPO>`: Repository whose --workflow the request starts; from the caller's configuration
-- `--workflow <FILE>`: Workflow file in --caller that takes a plan's inputs, such as dispatch.yml
-- `--ref <GIT_REF>`: Ref of the caller to run --workflow from (default: `main`)
+- `--caller <OWNER/REPO>`: Repository whose --workflow the request starts; defaults to dispatchRepo with AGENT_BOARD_CALLER
+- `--workflow <FILE>`: Workflow file in --caller that takes a plan's inputs; defaults to dispatchWorkflow with AGENT_BOARD_CALLER
+- `--ref <REF>`: Ref of the caller to run --workflow from; with AGENT_BOARD_CALLER, defaults to dispatchRef or dispatchRepo's default branch. Otherwise defaults to main
 - `--dispatch-routing <FILE>`: Trusted namespace routing JSON. Off without it; never read from a job plan
-- `--operator <LOGIN>`: Login whose plans count: the operator
-- `--planner <LOGIN>`: Login the planning run comments as, whose plans also count
+- `--operator <LOGIN>`: Login whose plans count: the operator. Defaults to operator with AGENT_BOARD_CALLER
+- `--planner <LOGIN>`: Login the planning run comments as, whose plans also count. Without this, only the operator may write and edit plans
 - `--batch <N>`: Add up to N small, ready sub-issues of the issue's epic, each with its own implement plan, to one run; 0 runs the issue alone. From the caller's configuration (default: `0`)
-- `--bot <LOGIN>`: Login that opens the implement runs' pull requests: before dispatching, compare the issue with its open pull requests and the runs in flight on the plan's repository, and wait for or run beside them. Off without it; from the caller's configuration
+- `--bot <LOGIN>`: Login that opens the implement runs' pull requests: before dispatching, compare the issue with its open pull requests and the runs in flight on the plan's repository, and wait for or run beside them. Defaults to bot with AGENT_BOARD_CALLER; otherwise off without it
 - `--collaborators-only`: Refuse the plan unless each issue the run reads is locked and was written only by accounts with write access to its repository. Off without it; from the caller's configuration
 - `--status-app-id <ID>`: With --collaborators-only, also admit issue comments that the GitHub App with this id posted as its bot: the status app (docs/apps.md). From the caller's configuration
-- `--kind <KIND>`: Build a hosted plan of this kind on --pool. With --task or --task-from-body, only implement is supported and --config's leases admit the run (docs/job-plans.md#without-a-plan-comment) (possible values: `implement`, `triage`, `research`, `fix`, `session`)
+- `--kind <KIND>`: Build a hosted plan of this kind on --pool. With --task or --task-from-body, only implement is supported and the configuration from --config or AGENT_BOARD_CALLER must have leases on (docs/job-plans.md#without-a-plan-comment) (possible values: `implement`, `triage`, `research`, `fix`, `session`)
 - `--brief <FILE>`: Read the brief from FILE, or from stdin with '-'. Preview by default; --apply posts the plan as the token's own and dispatches it like a hand-written plan
 - `--issue <N>`: With --brief and --kind fix, required: the number of the issue in the pull request's repository that gets the plan and its record
 - `--task <TEXT>`: With --kind, the task the run gets
 - `--task-from-body`: With --kind, the issue's body as the task: only a plan writer's own text, edited by no one else
-- `--pool <POOL>`: With --kind, the inference pool: one of --config's pools when using --task or --task-from-body
-- `--config <FILE>`: The trusted pass configuration (docs/pass.md), from a default-branch checkout: before anything is posted or sent, refuse a start the pass would not make now, at wip, held by pacing, replacing a queued run, or beside work under way on the issue (docs/job-plans.md#the-boards-limits); with its leases on, the start takes a slot. Required, with leases on, with --task or --task-from-body
+- `--pool <POOL>`: With --kind, the inference pool: one of the pools in --config or the AGENT_BOARD_CALLER configuration when using --task or --task-from-body
+- `--config <FILE>`: The trusted pass configuration (docs/pass.md), from a default-branch checkout: before anything is posted or sent, refuse a start the pass would not make now (docs/job-plans.md#the-boards-limits); with its leases on, the start takes a slot. Without --caller or --config, AGENT_BOARD_CALLER (OWNER/REPO) supplies .github/pass.json from its default branch and fills in omitted dispatch flags. --task and --task-from-body need a configuration with leases on
 
 ```text
 Examples:
