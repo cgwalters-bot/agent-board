@@ -8,7 +8,7 @@ repository): [agent-board `c343eae54bf4ddb8bc60e870c5509040b043f45a`](https://gi
 [actions `1b4539dd00edff3f89cb130e72e535e8d9c6a67a`](https://github.com/cgwalters-forge/actions/tree/1b4539dd00edff3f89cb130e72e535e8d9c6a67a).
 This is a read-only evidence refresh, not a release or live trial.
 
-The workspace version is `0.2.5`. [v0.1.0](https://github.com/cgwalters-forge/agent-board/releases/tag/v0.1.0)
+[v0.1.0](https://github.com/cgwalters-forge/agent-board/releases/tag/v0.1.0)
 was published on 2 November, and green main commits now have binary
 prereleases. Neither is v1.0 or acceptance of its gates. v1.0 is criterion 3 of
 [tracker#939](https://github.com/cgwalters-forge/tracker/issues/939), and
@@ -34,11 +34,10 @@ or recurrence column met.
 ## Gates
 
 `cargo test` checks this table (`crates/agent-board/tests/release.rs`): every
-gate below must be present, each `met` row must link its evidence, and once the
-workspace version is 1.0.0 or later every gate must be `met` and the
-changelog must have that version's section, `## vX.Y.Z`. A pull request raising the
-version to 1.0.0, by hand or by the [release train](release-train.md)'s bump
-step, fails CI while any gate here is blocked.
+gate below must be present and each `met` row must link its evidence. For a
+release of 1.0.0 or later, every gate must be `met` and the changelog must have
+that version's section, `## vX.Y.Z`. The release workflow runs this test with
+the selected release version before publishing.
 
 | Gate | Requirement | Merged implementation | Live evidence | Status |
 | --- | --- | --- | --- | --- |
@@ -211,29 +210,35 @@ alone does not migrate tracker or establish a live verified artifact install.
 
 [release.yml](../.github/workflows/release.yml) and the shared static
 [build.yml](../.github/workflows/build.yml) adapt cgwalters-forge/agentic-job's
-workflows, without its secure-host image steps. #568 merged this manual path;
-the successful v0.1.0 dispatch is linked in the gate table. No new dispatch,
-schedule, version bump or release-train enrollment is proposed here.
+workflows, without its secure-host image steps. The release is manual-only.
 
-After a reviewed workspace version change reaches main, dispatch `release.yml`
-on `main` with `version=MAJOR.MINOR.PATCH`. `just release-check VERSION` reads
-the checkout's `v*` tags, refuses malformed versions/tags, workspace mismatch,
-and versions not newer than every existing version tag, and prints the previous
-tag for release notes (empty for the first release). This checker is adapted
-from agentic-job's Rust checker, including its 1 MiB tag-input bound; its fixture
-tests run in `just check`. `cargo test --locked -p agent-board --bin release-check`
-and `cargo test --locked -p agent-board --test release` run the two release checklists.
+Dispatch `release.yml` on `main` with `version=MAJOR.MINOR.PATCH`, or leave it
+empty for the next patch after the highest `vMAJOR.MINOR.PATCH` tag. The first
+release needs an explicit version. The `0.0.0` workspace version in `Cargo.toml`
+is a placeholder, not the release version. Releases do not change the manifest
+or lockfile and never push a commit.
 
-One release runs at a time. Read-only jobs validate and build the dispatched
-commit with `just build-static` for `x86_64-unknown-linux-musl`, using no build
-cache. A separate job attests `release.json` and verifies its bundle against the
-workflow on main and the dispatched commit without a token. Only the publish
-job has `contents: write`; it executes no project code. It rechecks the tag
-inventory, creates `vVERSION` explicitly at the dispatched SHA (never reuses an
-existing tag), and publishes `agent-board-x86_64-unknown-linux-musl`,
+`just release-check VERSION` selects the version and the previous tag for the
+release notes. It rejects malformed versions or `v*` tags and versions that
+are not newer than every version tag. A commit can have only one release tag:
+Git cannot tell which tag was checked out when two tags point to the same
+commit. The workflow passes the selected version
+as `AGENT_BOARD_RELEASE_VERSION` to the locked readiness check and static build.
+Without that override, Cargo builds from a Git checkout at an exact `vX.Y.Z`
+tag report the tag's version; other builds report the Cargo version with
+`-dev` appended.
+
+One release runs at a time. The read-only build runs `just build-static` for
+`x86_64-unknown-linux-musl` without a build cache. A separate job attests
+`release.json` and verifies its bundle without a token against the workflow on
+main and the dispatch SHA. The manifest records that same SHA and the release
+tag, and staging checks that both binaries report the selected version. See
+[release verification](setup.md#download-and-verify-a-release).
+Only the publish job can tag and publish; it executes no project code. It
+rechecks the tag inventory, creates `vVERSION` at the dispatch SHA (never reuses
+a tag), and publishes `agent-board-x86_64-unknown-linux-musl`,
 `gh-agent-board-x86_64-unknown-linux-musl`, `SHA256SUMS`, `release.json` and
-`provenance.jsonl`. The manifest records the repository, commit, tag, target and
-both binary checksums. Every action is pinned by full SHA.
+`provenance.jsonl`.
 
 These checks stop accidental off-main releases, stale/ambiguous version upgrades,
 tag reuse and substitution of release assets. They do not protect against a

@@ -5,10 +5,17 @@
 # this one. CONTAINER=podman runs the linters without docker.
 forge_actions := env("FORGE_ACTIONS", "../actions")
 
-# As agentic-job's release-check: refuse malformed, mismatched or old versions.
+# Print the selected version and the previous tag, if any.
 # pipefail prevents a failed tag read from looking like a first release.
 release-check version:
-    bash -euo pipefail -c 'git tag --list "v*" | cargo run --quiet --locked -p agent-board --bin release-check -- "$1"' -- {{quote(version)}}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    existing=$(git tag --list --points-at HEAD 'v*')
+    if [[ -n $existing ]]; then
+        printf 'HEAD already has a release tag: %s\n' "$existing" >&2
+        exit 1
+    fi
+    git tag --list 'v*' | cargo run --quiet --locked -p agent-board --bin release-check -- {{quote(version)}}
 
 # Shared by PR CI and manual release; musl-tools and the Rust target are prerequisites.
 build-static:
