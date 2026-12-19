@@ -845,24 +845,14 @@ fn execute(cli: Cli, runtime: &Runtime) -> Result<()> {
         }
         Command::Pools(args) => pools::run(args, &mut io::stdout().lock()),
         Command::Eval(args) => eval::run(args, &mut io::stdout().lock()),
-        Command::Dispatch(args) => {
-            ensure!(
-                cli.json.is_none(),
-                "dispatch prints the request as JSON; --json is unsupported"
-            );
-            ensure!(
-                cli.snapshot.is_none(),
-                "plans are read from the issue's comments, not a snapshot"
-            );
-            dispatch::from_plan(
-                args,
-                cli.repo.as_deref(),
-                &cli.hostname,
-                || credentials::github(Fallback::Gh),
-                || board_forge::github::Client::from_var("DISPATCH_TOKEN"),
-                &mut io::stdout().lock(),
-            )
-        }
+        Command::Dispatch(args) => dispatch::run(
+            &cli,
+            args,
+            || credentials::github(Fallback::Gh),
+            || credentials::github(Fallback::Gh),
+            || board_forge::github::Client::from_var("DISPATCH_TOKEN"),
+            &mut io::stdout().lock(),
+        ),
         Command::Chat(args) => chat::run(args, &cli, runtime),
         #[cfg(unix)]
         Command::Tui => tui::run(&cli),

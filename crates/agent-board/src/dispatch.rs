@@ -1,5 +1,6 @@
 //! Operator join to agentic-job's dispatch caller. A person at a terminal can
 //! apply with their own token; CI still uses independent check/apply only.
+use crate::credentials::Fallback;
 use anyhow::{Context, Result, ensure};
 use board_core::{Item, ItemRef, Snapshot, Status, Turn};
 use board_forge::github::{GitHub, Transport};
@@ -39,28 +40,28 @@ pub struct FromPlan {
     /// Send it, unless this plan has been dispatched already, and record the run in one comment on the issue, with the token from GH_TOKEN, GITHUB_TOKEN or, outside CI, gh auth token (docs/pass/credentials.md); the run is started with DISPATCH_TOKEN if set.
     #[arg(long)]
     apply: bool,
-    /// Repository whose --workflow the request starts; from the caller's configuration.
+    /// Repository whose --workflow the request starts; defaults to dispatchRepo with AGENT_BOARD_CALLER.
     #[arg(long, value_name = "OWNER/REPO")]
-    caller: String,
-    /// Workflow file in --caller that takes a plan's inputs, such as dispatch.yml.
+    caller: Option<String>,
+    /// Workflow file in --caller that takes a plan's inputs; defaults to dispatchWorkflow with AGENT_BOARD_CALLER.
     #[arg(long, value_name = "FILE")]
-    workflow: String,
-    /// Ref of the caller to run --workflow from.
-    #[arg(long = "ref", default_value = "main")]
-    git_ref: String,
+    workflow: Option<String>,
+    /// Ref of the caller to run --workflow from; with AGENT_BOARD_CALLER, defaults to dispatchRef or dispatchRepo's default branch. Otherwise defaults to main.
+    #[arg(long = "ref", value_name = "REF")]
+    git_ref: Option<String>,
     /// Trusted namespace routing JSON. Off without it; never read from a job plan.
     #[arg(long, value_name = "FILE")]
     dispatch_routing: Option<std::path::PathBuf>,
-    /// Login whose plans count: the operator.
+    /// Login whose plans count: the operator. Defaults to operator with AGENT_BOARD_CALLER.
     #[arg(long, value_name = "LOGIN")]
-    operator: String,
-    /// Login the planning run comments as, whose plans also count.
+    operator: Option<String>,
+    /// Login the planning run comments as, whose plans also count. Without this, only the operator may write and edit plans.
     #[arg(long, value_name = "LOGIN")]
     planner: Option<String>,
     /// Add up to N small, ready sub-issues of the issue's epic, each with its own implement plan, to one run; 0 runs the issue alone. From the caller's configuration.
     #[arg(long, value_name = "N", default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=board_forge::batch::BATCH_LIMIT as i64))]
     batch: u8,
-    /// Login that opens the implement runs' pull requests: before dispatching, compare the issue with its open pull requests and the runs in flight on the plan's repository, and wait for or run beside them. Off without it; from the caller's configuration.
+    /// Login that opens the implement runs' pull requests: before dispatching, compare the issue with its open pull requests and the runs in flight on the plan's repository, and wait for or run beside them. Defaults to bot with AGENT_BOARD_CALLER; otherwise off without it.
     #[arg(long, value_name = "LOGIN")]
     bot: Option<String>,
     /// Refuse the plan unless each issue the run reads is locked and was written only by accounts with write access to its repository. Off without it; from the caller's configuration.
@@ -69,7 +70,7 @@ pub struct FromPlan {
     /// With --collaborators-only, also admit issue comments that the GitHub App with this id posted as its bot: the status app (docs/apps.md). From the caller's configuration.
     #[arg(long, value_name = "ID", requires = "collaborators_only")]
     status_app_id: Option<u64>,
-    /// Build a hosted plan of this kind on --pool. With --task or --task-from-body, only implement is supported and --config's leases admit the run (docs/job-plans.md#without-a-plan-comment).
+    /// Build a hosted plan of this kind on --pool. With --task or --task-from-body, only implement is supported and the configuration from --config or AGENT_BOARD_CALLER must have leases on (docs/job-plans.md#without-a-plan-comment).
     #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(plan::PLAN_KINDS), requires = "pool", conflicts_with = "dispatch_routing")]
     kind: Option<String>,
     /// Read the brief from FILE, or from stdin with '-'. Preview by default; --apply posts the plan as the token's own and dispatches it like a hand-written plan.
@@ -78,6 +79,9 @@ pub struct FromPlan {
     /// Used by the printed retry: refuse if this is no longer the newest plan.
     #[arg(long, hide = true, conflicts_with = "kind")]
     plan_id: Option<String>,
+    /// Used by the printed caller-config retry: refuse a change in dispatch repository.
+    #[arg(long, hide = true, requires = "plan_id", conflicts_with_all = ["caller", "config"])]
+    expected_dispatch_repo: Option<String>,
     /// With --brief and --kind fix, required: the number of the issue in the pull request's repository that gets the plan and its record.
     #[arg(long = "issue", value_name = "N", requires = "brief")]
     source: Option<u64>,
@@ -92,10 +96,10 @@ pub struct FromPlan {
     /// With --kind, the issue's body as the task: only a plan writer's own text, edited by no one else.
     #[arg(long, requires = "kind")]
     task_from_body: bool,
-    /// With --kind, the inference pool: one of --config's pools when using --task or --task-from-body.
+    /// With --kind, the inference pool: one of the pools in --config or the AGENT_BOARD_CALLER configuration when using --task or --task-from-body.
     #[arg(long, value_name = "POOL", requires = "kind")]
     pool: Option<String>,
-    /// The trusted pass configuration (docs/pass.md), from a default-branch checkout: before anything is posted or sent, refuse a start the pass would not make now, at wip, held by pacing, replacing a queued run, or beside work under way on the issue (docs/job-plans.md#the-boards-limits); with its leases on, the start takes a slot. Required, with leases on, with --task or --task-from-body.
+    /// The trusted pass configuration (docs/pass.md), from a default-branch checkout: before anything is posted or sent, refuse a start the pass would not make now (docs/job-plans.md#the-boards-limits); with its leases on, the start takes a slot. Without --caller or --config, AGENT_BOARD_CALLER (OWNER/REPO) supplies .github/pass.json from its default branch and fills in omitted dispatch flags. --task and --task-from-body need a configuration with leases on.
     #[arg(long, value_name = "FILE", conflicts_with = "dispatch_routing")]
     config: Option<std::path::PathBuf>,
 }
@@ -198,21 +202,45 @@ pub(crate) fn error_message(error: &anyhow::Error) -> String {
 
 impl FromPlan {
     /// Retry the posted plan, not the original brief (which would post again).
-    fn retry_posted(&self, issue: &ItemRef, id: &str) -> RetryPosted {
+    fn retry_posted(
+        &self,
+        issue: &ItemRef,
+        id: &str,
+        target: &plan::Target,
+        (operator, planner, bot): (&str, Option<&str>, Option<&str>),
+        caller_repository: Option<&str>,
+    ) -> RetryPosted {
         // Values are shell arguments, including a config path with spaces or quotes.
         fn quote(value: &str) -> String {
             format!("'{}'", value.replace('\'', "'\\''"))
         }
-        let mut command = format!("agent-board dispatch {} --apply", quote(&issue.display()));
+        let mut command = match caller_repository {
+            Some(repo) => format!("{}={} ", crate::config::CALLER_VAR, quote(repo)),
+            None => String::new(),
+        };
+        command.push_str(&format!(
+            "agent-board dispatch {} --apply",
+            quote(&issue.display())
+        ));
         let config = self.config.as_ref().map(|path| path.to_string_lossy());
         let options = [
             ("--plan-id", Some(id)),
-            ("--caller", Some(self.caller.as_str())),
-            ("--workflow", Some(self.workflow.as_str())),
-            ("--ref", Some(self.git_ref.as_str())),
-            ("--operator", Some(self.operator.as_str())),
-            ("--planner", self.planner.as_deref()),
-            ("--bot", self.bot.as_deref()),
+            // A remote-config retry must go through admission and leases again.
+            (
+                "--caller",
+                caller_repository
+                    .is_none()
+                    .then_some(target.caller.as_str()),
+            ),
+            (
+                "--expected-dispatch-repo",
+                caller_repository.map(|_| target.caller.as_str()),
+            ),
+            ("--workflow", Some(target.workflow.as_str())),
+            ("--ref", Some(target.git_ref.as_str())),
+            ("--operator", Some(operator)),
+            ("--planner", planner),
+            ("--bot", bot),
             ("--config", config.as_deref()),
         ];
         for (flag, value) in options {
@@ -231,7 +259,11 @@ impl FromPlan {
 
     /// Checks the planless options before anything is read: one task, no
     /// batch, and a configuration whose leases admit the start.
-    fn planless<'a>(&'a self, config: Option<&Config>) -> Result<Option<Planless<'a>>> {
+    fn planless<'a>(
+        &'a self,
+        config: Option<&Config>,
+        target: &plan::Target,
+    ) -> Result<Option<Planless<'a>>> {
         let Some(kind) = &self.kind else {
             return Ok(None);
         };
@@ -251,14 +283,11 @@ impl FromPlan {
             "a planless dispatch runs the issue alone; --batch is unsupported"
         );
         let (Some(pool), Some(config)) = (&self.pool, config) else {
-            anyhow::bail!("--kind needs --pool and --config");
+            anyhow::bail!(
+                "--kind needs --pool and a pass configuration (--config or AGENT_BOARD_CALLER)"
+            );
         };
-        let target = plan::Target {
-            caller: self.caller.clone(),
-            workflow: self.workflow.clone(),
-            git_ref: self.git_ref.clone(),
-        };
-        lease::check_outside(config, &target, pool)?;
+        lease::check_outside(config, target, pool)?;
         Ok(Some((kind, pool, self.task.as_deref())))
     }
 }
@@ -611,13 +640,53 @@ pub fn prepare(snapshot: &Snapshot, args: &Dispatch, repo: Option<&str>, host: &
     Ok(())
 }
 
+fn load_caller(client: &impl crate::config::CallerRead, repo: &str) -> Result<Config> {
+    let text = crate::config::read_caller(client, repo)?;
+    crate::config::pass(&text, Fallback::Gh)
+        .with_context(|| format!("parse {repo}/{}", crate::config::CALLER_PATH))
+}
+
+pub fn run<T: Transport + Rest, R: crate::config::CallerRead>(
+    cli: &crate::Cli,
+    args: &FromPlan,
+    caller_reader: impl FnOnce() -> Result<R>,
+    transport: impl FnOnce() -> Result<T>,
+    dispatcher: impl FnOnce() -> Option<T>,
+    out: &mut impl Write,
+) -> Result<()> {
+    ensure!(
+        cli.json.is_none(),
+        "dispatch prints the request as JSON; --json is unsupported"
+    );
+    ensure!(
+        cli.snapshot.is_none(),
+        "plans are read from the issue's comments, not a snapshot"
+    );
+    from_plan(
+        args,
+        cli.repo.as_deref(),
+        &cli.hostname,
+        || {
+            let Some(repo) = crate::config::caller()? else {
+                return Ok(None);
+            };
+            let config = load_caller(&caller_reader()?, &repo)?;
+            Ok(Some((repo, config)))
+        },
+        transport,
+        dispatcher,
+        out,
+    )
+}
+
 /// The request that starts the job an issue's plan asks for: printed with
-/// `--dry-run`, sent with `--apply`. Every input is checked before a token is
-/// read, so a refusal never touches the network.
-pub fn from_plan<T: Transport + Rest>(
+/// `--dry-run`, sent with `--apply`. A caller configuration requires reads
+/// before dispatch inputs can be resolved; admission still precedes writes.
+fn from_plan<T: Transport + Rest>(
     args: &FromPlan,
     repo: Option<&str>,
     host: &str,
+    caller_config: impl FnOnce() -> Result<Option<(String, Config)>>,
     transport: impl FnOnce() -> Result<T>,
     dispatcher: impl FnOnce() -> Option<T>,
     out: &mut impl Write,
@@ -635,16 +704,71 @@ pub fn from_plan<T: Transport + Rest>(
     } else {
         board_forge::github::parse_github_issue(&args.issue, repo, host)?
     };
-    let writers: Vec<&str> = std::iter::once(args.operator.as_str())
-        .chain(args.planner.as_deref())
+    // Explicit invocations keep their own plan writers, routing and defaults.
+    let (caller_repository, caller_config) = if args.caller.is_none() && args.config.is_none() {
+        caller_config()?.unzip()
+    } else {
+        (None, None)
+    };
+    ensure!(
+        caller_config.is_none() || args.dispatch_routing.is_none(),
+        "--dispatch-routing cannot be used with a pass configuration from AGENT_BOARD_CALLER"
+    );
+    let defaults = caller_config.as_ref();
+    if let Some(expected) = &args.expected_dispatch_repo {
+        let config =
+            defaults.context("this retry requires configuration from AGENT_BOARD_CALLER")?;
+        ensure!(
+            config.dispatch_repo.eq_ignore_ascii_case(expected),
+            "cannot retry: dispatchRepo changed from {expected} to {}",
+            config.dispatch_repo
+        );
+    }
+    let operator = args
+        .operator
+        .as_deref()
+        .or(defaults.map(|c| c.operator.as_str()));
+    let caller = args
+        .caller
+        .clone()
+        .or_else(|| defaults.map(|c| c.dispatch_repo.clone()));
+    let workflow = args
+        .workflow
+        .clone()
+        .or_else(|| defaults.map(|c| c.dispatch_workflow.clone()));
+    let (Some(operator), Some(caller), Some(workflow)) =
+        (operator, caller.as_deref(), workflow.as_deref())
+    else {
+        let missing: Vec<_> = [
+            ("--caller", caller.as_deref()),
+            ("--workflow", workflow.as_deref()),
+            ("--operator", operator),
+        ]
+        .into_iter()
+        .filter_map(|(flag, value)| value.is_none().then_some(flag))
         .collect();
-    for writer in writers.iter().chain(&args.bot.as_deref()) {
+        let hint = if args.config.is_none() && defaults.is_none() {
+            "; supply these flags (use --config FILE for board admission), or omit --caller and set AGENT_BOARD_CALLER=OWNER/REPO for caller defaults"
+        } else {
+            ""
+        };
+        anyhow::bail!("missing dispatch settings: {}{hint}", missing.join(", "));
+    };
+    let default_bot = defaults.map(|c| c.bot.as_str());
+    let planner = args.planner.as_deref();
+    let bot = args.bot.as_deref().or(default_bot);
+    let writers: Vec<&str> = std::iter::once(operator).chain(planner).collect();
+    for writer in writers.iter().chain(&bot) {
         ensure!(is_github_login(writer), "invalid login {writer:?}");
     }
-    let target = plan::Target {
-        caller: args.caller.clone(),
-        workflow: args.workflow.clone(),
-        git_ref: args.git_ref.clone(),
+    let git_ref = args
+        .git_ref
+        .clone()
+        .or_else(|| defaults.and_then(|c| c.dispatch_ref.clone()));
+    let mut target = plan::Target {
+        caller: caller.into(),
+        workflow: workflow.into(),
+        git_ref: git_ref.clone().unwrap_or_else(|| "main".into()),
     };
     target.validate()?;
     let routing: Option<board_forge::dispatch::Routing> = args
@@ -659,12 +783,13 @@ pub fn from_plan<T: Transport + Rest>(
             anyhow::Ok(routing)
         })
         .transpose()?;
-    let config = args
+    let file_config = args
         .config
         .as_ref()
-        .map(|path| crate::lease::config(path, crate::credentials::Fallback::Gh))
+        .map(|path| crate::lease::config(path, Fallback::Gh))
         .transpose()?;
-    let planless = args.planless(config.as_ref())?;
+    let config = file_config.as_ref().or(defaults);
+    let planless = args.planless(config, &target)?;
     let direct = args
         .brief
         .as_deref()
@@ -684,6 +809,10 @@ pub fn from_plan<T: Transport + Rest>(
         })
         .transpose()?;
     let client = transport()?;
+    if let Some(config) = defaults.filter(|_| git_ref.is_none()) {
+        target.git_ref = board_forge::pass::default_branch(&client, &config.dispatch_repo)?;
+        target.validate()?;
+    }
     let issue = match &direct {
         Some(_) => plan::brief_issue(&client, &item, args.source)?,
         None => item.clone(),
@@ -707,11 +836,11 @@ pub fn from_plan<T: Transport + Rest>(
             (source, plan.target_repo.is_some())
         })
     };
-    // With --config, the pass's own admission, before anything is posted or sent.
+    // With a configuration, the pass's own admission, before anything is posted or sent.
     let admit = |(item, kind, pool): (&ItemRef, &str, &str),
                  source: Option<&(ItemRef, bool)>|
      -> Result<bool> {
-        let Some(config) = &config else {
+        let Some(config) = config else {
             return Ok(false);
         };
         ensure!(
@@ -780,7 +909,7 @@ pub fn from_plan<T: Transport + Rest>(
             client: dispatcher,
             brief: direct.is_some() || posted.is_some(),
         };
-        let (starter, sole_closer) = match (&config, &start) {
+        let (starter, sole_closer) = match (config, &start) {
             (Some(config), Some((at, kind, pool, source))) => {
                 let sole_closer = admit((at, kind, pool), source.as_ref())?;
                 (
@@ -802,11 +931,17 @@ pub fn from_plan<T: Transport + Rest>(
                 (&issue, &item, job, block),
                 &writers,
                 &target,
-                (args.bot.as_deref(), collaborators, sole_closer),
+                (bot, collaborators, sole_closer),
             )
             .map_err(|error| {
                 if let Some(not_started) = error.downcast_ref::<plan::BriefNotStarted>() {
-                    let retry = args.retry_posted(&issue, &not_started.plan_id);
+                    let retry = args.retry_posted(
+                        &issue,
+                        &not_started.plan_id,
+                        &target,
+                        (operator, planner, bot),
+                        caller_repository.as_deref(),
+                    );
                     error.context(retry)
                 } else {
                     error
@@ -820,7 +955,7 @@ pub fn from_plan<T: Transport + Rest>(
                     (&issue, kind, pool, &brief),
                     &writers,
                     &target,
-                    (args.bot.as_deref(), collaborators),
+                    (bot, collaborators),
                 )?
             }
             (None, None) => plan::dispatch_with(
@@ -831,7 +966,7 @@ pub fn from_plan<T: Transport + Rest>(
                 &target,
                 (
                     args.batch.into(),
-                    args.bot.as_deref(),
+                    bot,
                     collaborators,
                     plan::Scheduled {
                         routing: routing.as_ref(),
@@ -877,7 +1012,7 @@ pub fn from_plan<T: Transport + Rest>(
             (&issue, &item, job),
             &writers,
             &target,
-            (args.bot.as_deref(), collaborators, sole_closer),
+            (bot, collaborators, sole_closer),
         )?;
         if let Some(decision) = decision {
             eprintln!("{}", decision.sentence());
@@ -904,7 +1039,7 @@ pub fn from_plan<T: Transport + Rest>(
             plan::check_inputs(&client, &issue, &issue, &[], rule)?;
         }
         let what = format!("a planless {kind} run of {}", issue.display());
-        if let Some(bot) = args.bot.as_deref() {
+        if let Some(bot) = bot {
             let decision = overlap::decide(
                 &client,
                 &issue,
@@ -974,7 +1109,7 @@ pub fn from_plan<T: Transport + Rest>(
         (&dest, &plan.kind, &plan.pool),
         planned_issue(&plan).as_ref(),
     )?;
-    let (plan, base, stacked) = match plan::stack(&client, &dest, plan, args.bot.as_deref())? {
+    let (plan, base, stacked) = match plan::stack(&client, &dest, plan, bot)? {
         Ok(stack) => stack,
         Err(wait) => {
             eprintln!("{}", wait.sentence());
@@ -988,7 +1123,7 @@ pub fn from_plan<T: Transport + Rest>(
     if !stacked.is_empty() {
         eprintln!("{}", stacked.trim_start());
     }
-    let overlap = args.bot.as_deref().filter(|_| base.is_none()).map(|bot| {
+    let overlap = bot.filter(|_| base.is_none()).map(|bot| {
         overlap::decide(
             &client,
             &issue,
@@ -1184,6 +1319,17 @@ pub fn record(snapshot: &Snapshot, args: &Record, repo: Option<&str>, host: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn from_plan<T: Transport + Rest>(
+        args: &FromPlan,
+        repo: Option<&str>,
+        host: &str,
+        transport: impl FnOnce() -> Result<T>,
+        dispatcher: impl FnOnce() -> Option<T>,
+        out: &mut impl Write,
+    ) -> Result<()> {
+        super::from_plan(args, repo, host, || Ok(None), transport, dispatcher, out)
+    }
 
     fn snapshot() -> Snapshot {
         let mut snapshot: Snapshot = serde_json::from_str(
@@ -1799,9 +1945,9 @@ mod tests {
                 issue: "example/tracker#7".into(),
                 dry_run: true,
                 apply: false,
-                caller: "example/tracker".into(),
-                workflow: "dispatch.yml".into(),
-                git_ref: "main".into(),
+                caller: Some("example/tracker".into()),
+                workflow: Some("dispatch.yml".into()),
+                git_ref: Some("main".into()),
                 dispatch_routing: Some(
                     concat!(
                         env!("CARGO_MANIFEST_DIR"),
@@ -1809,7 +1955,7 @@ mod tests {
                     )
                     .into(),
                 ),
-                operator: "cgwalters".into(),
+                operator: Some("cgwalters".into()),
                 planner: None,
                 batch,
                 bot: None,
@@ -2343,24 +2489,16 @@ mod tests {
                     let retry = if http < 500 {
                         // Exercise the diagnostic's command, not a manually built retry.
                         let command = message.lines().last().unwrap();
-                        let script = format!(
-                            "agent-board() {{ printf '%s\\0' agent-board \"$@\"; }};\n{command}"
-                        );
-                        let run = std::process::Command::new("bash")
-                            .args(["--noprofile", "--norc", "-c", &script])
-                            .env_remove("BASH_ENV")
-                            .output()
-                            .unwrap();
-                        assert!(run.status.success());
-                        let argv = std::str::from_utf8(&run.stdout)
-                            .unwrap()
-                            .split_terminator('\0');
+                        let argv = retry_argv(command);
                         let crate::Command::Dispatch(retry) =
-                            crate::Cli::try_parse_from(argv).unwrap().command
+                            crate::Cli::try_parse_from(&argv).unwrap().command
                         else {
                             panic!("expected a dispatch retry");
                         };
-                        assert_eq!(retry.git_ref, args.git_ref);
+                        assert_eq!(
+                            retry.git_ref.as_deref(),
+                            Some(args.git_ref.as_deref().unwrap_or("main"))
+                        );
                         retry
                     } else {
                         assert!(!message.lines().any(|line| {
@@ -2476,11 +2614,11 @@ mod tests {
             issue: issue.into(),
             dry_run,
             apply: false,
-            caller: caller.into(),
-            workflow: "dispatch.yml".into(),
-            git_ref: "main".into(),
+            caller: Some(caller.into()),
+            workflow: Some("dispatch.yml".into()),
+            git_ref: Some("main".into()),
             dispatch_routing: None,
-            operator: "cgwalters".into(),
+            operator: Some("cgwalters".into()),
             planner: planner.map(Into::into),
             batch: 0,
             bot: None,
@@ -2489,6 +2627,7 @@ mod tests {
             kind: None,
             brief: None,
             plan_id: None,
+            expected_dispatch_repo: None,
             source: None,
             task: None,
             task_from_body: false,
@@ -2721,10 +2860,25 @@ mod tests {
         "/../../fixtures/pass/config.json"
     );
 
+    fn retry_argv(command: &str) -> Vec<String> {
+        let script = format!("agent-board() {{ printf '%s\\0' agent-board \"$@\"; }};\n{command}");
+        let run = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", &script])
+            .env_remove("BASH_ENV")
+            .output()
+            .unwrap();
+        assert!(run.status.success());
+        std::str::from_utf8(&run.stdout)
+            .unwrap()
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// A board for `--config`'s admission. Writes panic unless a test
     /// enables the fake lease slot to exercise a successful start.
     struct Limits {
-        comment: Value,
+        comments: Vec<Value>,
         runs: Vec<Value>,
         pulls: Vec<Value>,
         pulls_on: u64,
@@ -2739,6 +2893,7 @@ mod tests {
         comments: std::cell::RefCell<Vec<Value>>,
         accepted: std::cell::Cell<bool>,
         refuse_binding: bool,
+        refuse_start: bool,
     }
 
     impl LeaseSlot {
@@ -2840,7 +2995,7 @@ mod tests {
                     }}}}),
                 );
             }
-            let mut nodes = vec![self.comment.clone()];
+            let mut nodes = self.comments.clone();
             if let Some(slot) = &self.slot {
                 nodes.extend(slot.comments.borrow().iter().cloned());
             }
@@ -2883,11 +3038,11 @@ mod tests {
             {
                 let index = sha.parse::<usize>().unwrap();
                 (200, slot.commits.borrow()[index].clone())
-            } else if path == LIMITS_TRACKER && self.slot.is_some() {
-                (200, json!({"private": true}))
+            } else if path == LIMITS_TRACKER {
+                (200, json!({"private": true, "default_branch": "trunk"}))
             } else if path == "cgwalters-forge/tracker/issues/540" {
                 (200, json!({"number": 540}))
-            } else if let Some(query) = path.strip_prefix(runs) {
+            } else if let Some(query) = path.to_ascii_lowercase().strip_prefix(runs) {
                 let status = query.split('&').next().unwrap();
                 let runs: Vec<&Value> = (self.runs.iter())
                     .filter(|r| r["status"] == status)
@@ -2947,6 +3102,9 @@ mod tests {
                     json!({})
                 }
                 ("POST", "actions/workflows/dispatch.yml/dispatches") => {
+                    if slot.refuse_start {
+                        return Ok((422, json!({"message": "Workflow refused"})));
+                    }
                     let lease = slot.lease();
                     assert_eq!(lease.run, 0);
                     assert_eq!(lease.item, format!("{LIMITS_TRACKER}#540"));
@@ -2967,6 +3125,262 @@ mod tests {
                 _ => panic!("unexpected {method} {url}"),
             };
             Ok((200, response))
+        }
+    }
+
+    #[test]
+    fn dispatch_caller_config_cli() {
+        use crate::config::{
+            CALLER_VAR,
+            test_recording::{CALLER, with_caller},
+        };
+        use board_forge::pass::Replay;
+        use clap::Parser as _;
+        use time::OffsetDateTime;
+
+        // Set the real environment variable without mutating the environment
+        // of the parallel test process.
+        const CHILD: &str = "AGENT_BOARD_TEST_DISPATCH_CALLER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "dispatch::tests::dispatch_caller_config_cli",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env(CALLER_VAR, CALLER)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        fn invoke<T: Transport + Rest>(
+            flags: &[&str],
+            recording: Replay,
+            transport: T,
+        ) -> (Result<()>, Vec<u8>) {
+            let cli = crate::Cli::try_parse_from(
+                ["agent-board", "dispatch", LIMITS_ISSUE]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+            .unwrap();
+            let crate::Command::Dispatch(args) = &cli.command else {
+                panic!("expected dispatch command");
+            };
+            let mut out = Vec::new();
+            let result = super::run(
+                &cli,
+                args,
+                || Ok(recording),
+                || Ok(transport),
+                || None,
+                &mut out,
+            );
+            (result, out)
+        }
+
+        let now = OffsetDateTime::now_utc();
+        let mut config: Value =
+            serde_json::from_str(&std::fs::read_to_string(LIMITS_CONFIG).unwrap()).unwrap();
+        config.as_object_mut().unwrap().remove("dispatchRef");
+        let recording = |config: &Value| Replay {
+            now,
+            requests: with_caller(CALLER, &config.to_string()),
+        };
+        let run_with = |config: &Value, flags: &[&str], comments, runs| {
+            let board = Limits {
+                comments,
+                runs,
+                pulls: vec![],
+                pulls_on: 540,
+                usage: Some(Limits::usage(now, false)),
+                slot: None,
+            };
+            // With no lease slot, any attempt to write panics.
+            let (result, out) = invoke(flags, recording(config), &board);
+            if result.is_err() {
+                assert!(out.is_empty());
+            }
+            result?;
+            Ok::<Value, anyhow::Error>(serde_json::from_slice(&out)?)
+        };
+        let run = |config: &Value, flags: &[&str], author: &str, runs: Vec<Value>| {
+            run_with(
+                config,
+                flags,
+                vec![Limits::comment(author, "implement", 540, None)],
+                runs,
+            )
+        };
+
+        // The ref comes from the dispatch repository, not the configuration
+        // repository's branch.
+        let preview = run(&config, &["--dry-run"], "cgwalters", vec![]).unwrap();
+        assert_eq!(preview["body"]["ref"], "trunk");
+        assert_eq!(preview["body"]["inputs"]["item"], "540");
+        assert_eq!(
+            preview["url"],
+            "https://api.github.com/repos/cgwalters-forge/tracker/actions/workflows/dispatch.yml/dispatches"
+        );
+
+        config["dispatchRef"] = "configured-branch".into();
+        let preview = run(&config, &["--dry-run"], "cgwalters", vec![]).unwrap();
+        assert_eq!(preview["body"]["ref"], "configured-branch");
+
+        let mut newer = Limits::comment("cgwalters-bot", "implement", 541, None);
+        newer["createdAt"] = "2026-10-13T11:00:00Z".into();
+        newer["url"] = format!("{LIMITS_ISSUE}#issuecomment-8").into();
+        let plans = vec![Limits::comment("cgwalters", "implement", 540, None), newer];
+        let preview = run_with(&config, &["--dry-run"], plans.clone(), vec![]).unwrap();
+        assert_eq!(preview["body"]["inputs"]["item"], "540");
+        let preview = run_with(
+            &config,
+            &["--dry-run", "--planner", "cgwalters-bot"],
+            plans.clone(),
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(preview["body"]["inputs"]["item"], "541");
+        for mode in ["--dry-run", "--apply"] {
+            assert!(
+                run_with(
+                    &config,
+                    &[mode],
+                    vec![Limits::comment("cgwalters-bot", "session", 540, None)],
+                    vec![],
+                )
+                .is_err()
+            );
+        }
+        let comments = Comments {
+            nodes: plans.into(),
+            ..Default::default()
+        };
+        for routing in [
+            None,
+            Some([
+                "--dispatch-routing",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../fixtures/dispatch-routing.json"
+                ),
+            ]),
+        ] {
+            let flags: Vec<_> = [
+                "--dry-run",
+                "--caller",
+                LIMITS_TRACKER,
+                "--workflow",
+                "dispatch.yml",
+                "--operator",
+                "cgwalters",
+            ]
+            .into_iter()
+            .chain(routing.into_iter().flatten())
+            .collect();
+            let (result, out) = invoke(&flags, recording(&config), &comments);
+            result.unwrap();
+            let preview: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(preview["body"]["ref"], "main");
+            assert_eq!(preview["body"]["inputs"]["item"], "540");
+        }
+
+        // An override in caller-config mode does not bypass admission.
+        let error = run(
+            &config,
+            &["--dry-run", "--workflow", "different.yml"],
+            "cgwalters",
+            vec![],
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("different.yml"), "{error:#}");
+        let queued = json!({"id": LIMITS_RUN_ID, "status": "queued", "html_url": LIMITS_RUN,
+            "display_title": "implement cgwalters-forge/tracker#540 (claude)"});
+        for mode in ["--dry-run", "--apply"] {
+            let error = run(&config, &[mode], "cgwalters", vec![queued.clone()]).unwrap_err();
+            assert!(error.to_string().contains(LIMITS_RUN), "{error:#}");
+        }
+
+        let brief = std::env::temp_dir().join(format!("dispatch-caller-{}.md", std::process::id()));
+        std::fs::write(&brief, "Fix the test.").unwrap();
+        let board = Limits {
+            comments: vec![],
+            runs: vec![],
+            pulls: vec![],
+            pulls_on: 540,
+            usage: Some(Limits::usage(now, false)),
+            slot: Some(LeaseSlot {
+                refuse_start: true,
+                ..Default::default()
+            }),
+        };
+        let (result, out) = invoke(
+            &[
+                "--apply",
+                "--kind",
+                "implement",
+                "--pool",
+                "claude",
+                "--brief",
+                brief.to_str().unwrap(),
+            ],
+            recording(&config),
+            &board,
+        );
+        std::fs::remove_file(brief).unwrap();
+        let error = result.unwrap_err();
+        assert!(out.is_empty());
+        let retry = error.downcast_ref::<RetryPosted>().unwrap();
+        let argv = retry_argv(&retry.0);
+        let flags: Vec<_> = argv[3..].iter().map(String::as_str).collect();
+        let posted = board.slot.unwrap().comments.into_inner();
+        let mut moved = config.clone();
+        moved["dispatchRepo"] = "cgwalters-forge/new-caller".into();
+        assert!(run_with(&moved, &flags, posted.clone(), vec![]).is_err());
+        // A matching repository still goes through live board admission.
+        let error = run_with(&config, &flags, posted, vec![queued]).unwrap_err();
+        assert!(error.to_string().contains(LIMITS_RUN), "{error:#}");
+
+        // An explicit file preserves the old requirements and suppresses the remote read.
+        let (result, out) = invoke(
+            &["--dry-run", "--config", LIMITS_CONFIG],
+            recording(&config),
+            &comments,
+        );
+        assert!(result.is_err());
+        assert!(out.is_empty());
+        let preview = run(
+            &json!({}),
+            &[
+                "--dry-run",
+                "--config",
+                LIMITS_CONFIG,
+                "--caller",
+                LIMITS_TRACKER,
+                "--workflow",
+                "dispatch.yml",
+                "--operator",
+                "cgwalters",
+            ],
+            "cgwalters",
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(preview["body"]["ref"], "main");
+
+        for key in ["dispatchRepo", "dispatchWorkflow", "operator", "bot"] {
+            let mut incomplete = config.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            let error = run(&incomplete, &["--dry-run"], "cgwalters", vec![]).unwrap_err();
+            assert!(format!("{error:#}").contains(key), "{error:#}");
         }
     }
 
@@ -3243,12 +3657,12 @@ mod tests {
         ] {
             let args = Limits::args(path, mode);
             let board = Limits {
-                comment: Limits::comment(
+                comments: vec![Limits::comment(
                     author,
                     kind,
                     item,
                     (case == "staged plan for an issues-off work repo").then_some("example/work"),
-                ),
+                )],
                 runs,
                 pulls,
                 pulls_on: if item == 541 { 541 } else { 540 },
@@ -3283,7 +3697,7 @@ mod tests {
         std::fs::write(&path, config.to_string()).unwrap();
         let args = Limits::args(path.to_str().unwrap(), ["--apply"]);
         let board = Limits {
-            comment: Limits::comment("cgwalters", "implement", 540, None),
+            comments: vec![Limits::comment("cgwalters", "implement", 540, None)],
             runs: Vec::new(),
             pulls: Vec::new(),
             pulls_on: 540,
@@ -3323,7 +3737,7 @@ mod tests {
             ],
         );
         let board = Limits {
-            comment: Limits::comment("cgwalters", "implement", 540, None),
+            comments: vec![Limits::comment("cgwalters", "implement", 540, None)],
             runs: Vec::new(),
             pulls: Vec::new(),
             pulls_on: 540,

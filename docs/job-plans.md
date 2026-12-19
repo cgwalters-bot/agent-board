@@ -353,9 +353,10 @@ when a pass reads it, as any other.
 
 It refuses an issue with a writer's plan (dispatch that without `--kind`) or
 any writer's dispatch record. The threat is a start outside the pass skipping
-its WIP limit and pacing, so `--config`, the pass configuration, must have
-[`leases`](pass/leases.md#leases) on and name `--caller` and `--workflow` as its
-`dispatchRepo` and `dispatchWorkflow`, and `--pool` must be one of its pools:
+its WIP limit and pacing, so supply the pass configuration with `--config FILE`
+or, without `--caller` or `--config`, via `AGENT_BOARD_CALLER=OWNER/REPO`.
+It must have [`leases`](pass/leases.md#leases) on, the dispatch destination must
+match its `dispatchRepo` and `dispatchWorkflow`, and `--pool` must be one of its pools:
 the send takes a lease, with `GH_TOKEN`, as the pass's own starts do. Where
 the lease is refused, or the run waits on overlap, nothing is sent: the
 record is released and the posted plan removed, so neither a retry nor a pass

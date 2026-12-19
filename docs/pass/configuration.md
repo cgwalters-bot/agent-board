@@ -123,8 +123,8 @@ any explicit repositories still needed. No deployed configuration is changed her
 ## The caller repository
 
 A machine with only a token needs no checkout of the caller: given no
-`--config`, `watch`, `status`, and live `changes` without `--record` read
-this file from the repository that `AGENT_BOARD_CALLER` names (`OWNER/REPO`), at
+`--config`, `dispatch`, `watch`, `status`, and live `changes` without `--record`
+read this file from the repository that `AGENT_BOARD_CALLER` names (`OWNER/REPO`), at
 `.github/pass.json` on its default branch, with the command's own token.
 The branch's commit is resolved first and the file read at that commit, which
 one stderr line names (`pass configuration: OWNER/REPO/.github/pass.json at
@@ -134,11 +134,23 @@ repository's metadata `full_name` must match the variable, case aside.
 The file must be inline in the contents API's
 answer, at most 1 MiB; nothing is cached beyond the command's run.
 
-An explicit `--config` always wins. With the variable unset or empty, each
-command behaves as before: `changes` reads `.github/pass.json` in the
-current directory, `watch` reads notifications, and `status` requires
-`--config`. `changes --record`, `changes --replay`, `dispatch`, and `pass`
-ignore the variable.
+An explicit `--config` always wins. `dispatch` also ignores `AGENT_BOARD_CALLER`
+when given `--caller`. Otherwise the caller configuration supplies omitted
+flags: `dispatchRepo` for `--caller`, `dispatchWorkflow` for
+`--workflow`, `dispatchRef` for `--ref`, `operator` for `--operator`, and `bot`
+for `--bot`. Without an explicit `--planner`, only the operator may write and
+edit plans, including session plans. If `dispatchRef` is absent, the default is
+the dispatch repository's default branch. Explicit flags override these
+defaults, but [admission](../job-plans.md#the-boards-limits) still applies:
+for example, the repository and workflow must match the ones the pass counts.
+`--dispatch-routing` cannot be combined with a pass configuration from either source.
+
+With the variable unset or empty, `dispatch` requires `--caller`, `--workflow`,
+and `--operator` and defaults `--ref` to `main`. These flag requirements also
+apply with an explicit `--config`. Without either configuration source,
+`changes` reads `.github/pass.json` in the current directory, `watch` reads
+notifications, and `status` requires `--config`. `changes --record`,
+`changes --replay`, and `pass` ignore the variable.
 
 ## v1 parsing and compatibility
 

@@ -6272,7 +6272,8 @@ impl Headroom {
     }
 }
 
-fn default_branch(client: &impl Rest, repo: &str) -> Result<String> {
+/// Read the default branch of a validated dispatch repository.
+pub fn default_branch(client: &impl Rest, repo: &str) -> Result<String> {
     let response = client.get(&format!("{API_ROOT}repos/{repo}"), None)?;
     ensure!(
         response.status == 200,
