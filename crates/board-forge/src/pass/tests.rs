@@ -8285,6 +8285,10 @@ impl Rest for LeasedForge {
             self.pass.send(method, url, body)
         }
     }
+
+    fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        self.pass.download(url, limit)
+    }
 }
 
 impl Transport for LeasedForge {
@@ -16264,19 +16268,334 @@ fn apply_replans_an_open_issue_after_its_run() {
     }
 }
 
-/// The caller's runs that failed in the day before the recording, as
-/// [`Scheduler::failed_runs`] lists them.
 fn failed(replay: &mut Replay, runs: Vec<Value>) {
+    recent_ended(replay, "failure", runs);
+}
+
+/// The caller's runs that ended in the day before the recording.
+fn recent_ended(replay: &mut Replay, conclusion: &str, runs: Vec<Value>) {
     let since = (replay.now - time::Duration::seconds(RERUN_WINDOW_SECONDS))
         .format(&Rfc3339)
         .unwrap();
     let url = format!(
-        "{API_ROOT}repos/cgwalters-forge/tracker/actions/workflows/dispatch.yml/runs?status=failure&created=%3E%3D{since}&per_page=100"
+        "{API_ROOT}repos/cgwalters-forge/tracker/actions/workflows/dispatch.yml/runs?status={conclusion}&created=%3E%3D{since}&per_page=100"
     );
     let body = json!({"total_count": runs.len(), "workflow_runs": runs});
     replay
         .requests
         .push(json!({"request": {"get": url}, "answer": {"status": 200, "body": body}}));
+}
+
+#[test]
+fn recorded_poll_retries_a_runner_shutdown_once() {
+    const ITEM: &str = "cgwalters-forge/tracker#468";
+    const REPO: &str = "cgwalters-forge/tracker";
+    const ORIGINAL: u64 = 39718949900;
+    const RECEIPT: u64 = 6332216967;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Shutdown,
+        PersonalCancel,
+        Checked,
+        Published,
+        Expired,
+        Disabled,
+        OldReceipt,
+        ReleasedExtra,
+        ClaimRefused,
+        LeaseRefused,
+        PatchReplyLost,
+        AttemptChanged,
+    }
+    use Case::*;
+    for case in [
+        Shutdown,
+        PersonalCancel,
+        Checked,
+        Published,
+        Expired,
+        Disabled,
+        OldReceipt,
+        ReleasedExtra,
+        ClaimRefused,
+        LeaseRefused,
+        PatchReplyLost,
+        AttemptChanged,
+    ] {
+        let mut cfg = config(if case != Disabled {
+            json!({"retryRunnerShutdowns": true})
+        } else {
+            json!({})
+        });
+        let mut forge = Forge::new(None, false);
+        only(&mut forge.replay, &[ITEM]);
+        text_468(&mut forge.replay, "Work.");
+        for exchange in &mut forge.replay.requests {
+            if let Some(nodes) = exchange["answer"]
+                .pointer_mut("/data/repository/pullRequests/nodes")
+                .and_then(Value::as_array_mut)
+            {
+                nodes.retain(|n| n["number"] != 889);
+            }
+        }
+        let comments = comments_468(&mut forge.replay);
+        let pos = comments
+            .iter()
+            .position(|c| text(c, "/url").ends_with("#issuecomment-6332216967"))
+            .unwrap();
+        // The fake applies PATCH to its mutable comments, not its recording.
+        let mut original = comments.remove(pos);
+        original["id"] = json!(RECEIPT);
+        if case != OldReceipt {
+            let (marker, rest) = text(&original, "/body").split_once('\n').unwrap();
+            original["body"] = json!(format!("{marker}\n{}\n{rest}", plan::SINGLE_DISPATCH));
+        }
+        forge
+            .added
+            .borrow_mut()
+            .insert((REPO.into(), 468), vec![original]);
+        if case == ReleasedExtra {
+            let mut added = forge.added.borrow_mut();
+            let nodes = added.get_mut(&(REPO.into(), 468)).unwrap();
+            let mut extra = nodes[0].clone();
+            let previous = RECEIPT - 1;
+            extra["id"] = json!(previous);
+            extra["url"] = json!(format!(
+                "https://github.com/{REPO}/issues/468#issuecomment-{previous}"
+            ));
+            let marker = text(&extra, "/body").lines().next().unwrap();
+            let primary = ItemRef {
+                host: DEFAULT_HOST.into(),
+                repository: REPO.into(),
+                number: 540,
+            };
+            extra["body"] = json!(format!(
+                "{marker}\n{}\nAn earlier batch's receipt.",
+                batch::batch_line(&primary)
+            ));
+            nodes.insert(0, extra);
+            for (query, number, facts) in [
+                (batch::STATE_QUERY, 540, json!({"state": "CLOSED"})),
+                (
+                    batch::OPEN_PULLS_QUERY,
+                    468,
+                    json!({"closedByPullRequestsReferences": {"nodes": []}}),
+                ),
+            ] {
+                let variables =
+                    json!({"owner": "cgwalters-forge", "name": "tracker", "number": number});
+                forge
+                    .replay
+                    .requests
+                    .push(json!({"request": graphql_key(query, &variables),
+                    "answer": {"data": {"repository": {"issue": facts}}}}));
+            }
+        }
+        recent_ended(&mut forge.replay, "failure", vec![]);
+        let age_hours = if case == Expired { 25 } else { 1 };
+        let at = (forge.replay.now - time::Duration::hours(age_hours))
+            .format(&Rfc3339)
+            .unwrap();
+        let cancelled = |id| {
+            json!({"id": id, "status": "completed", "run_attempt": 1,
+            "conclusion": "cancelled", "event": "workflow_dispatch", "created_at": at})
+        };
+        recent_ended(&mut forge.replay, "cancelled", vec![cancelled(ORIGINAL)]);
+        // Same Actions responses for preview and apply.
+        let evidence = |replay: &mut Replay, id: u64, case| {
+            let recorded: Value = serde_json::from_str(include_str!(
+                "../../../../fixtures/supervise/lost-runs.json"
+            ))
+            .unwrap();
+            let recorded = &recorded["cancelled"];
+            let mut jobs = recorded["jobs"].clone();
+            for job in jobs["jobs"].as_array_mut().unwrap() {
+                match text(job, "/name") {
+                    "run / agent / agent" => {
+                        job["id"] = json!(id);
+                        job["check_run_url"] =
+                            json!(format!("{API_ROOT}repos/{REPO}/check-runs/{id}"));
+                    }
+                    "run / check" if case == Checked => job["conclusion"] = json!("success"),
+                    "run / submit" if case == Published => job["conclusion"] = json!("success"),
+                    _ => (),
+                }
+            }
+            let notes = &recorded["annotations"];
+            let log = if case != PersonalCancel {
+                text(recorded, "/log")
+            } else {
+                "2026-12-17T05:01:33.9142435Z ##[error]The operation was canceled.\n"
+            };
+            replay.requests.push(json!({
+                "request": {"download": format!("{API_ROOT}repos/{REPO}/actions/jobs/{id}/logs")},
+                "answer": {"text": log},
+            }));
+            let mut final_run = cancelled(id);
+            if case == AttemptChanged {
+                final_run["run_attempt"] = json!(2);
+            }
+            for (path, body) in [
+                (format!("actions/runs/{id}"), final_run),
+                (
+                    format!("actions/runs/{id}/jobs?per_page={JOBS_PER_PAGE}"),
+                    jobs,
+                ),
+                (
+                    format!("check-runs/{id}/annotations?per_page=100&page=1"),
+                    notes.clone(),
+                ),
+            ] {
+                replay.requests.push(
+                    json!({"request": {"get": format!("{API_ROOT}repos/{REPO}/{path}")},
+                    "answer": {"status": 200, "body": body}}),
+                );
+            }
+        };
+        evidence(&mut forge.replay, ORIGINAL, case);
+        if case == LeaseRefused {
+            cfg.leases = true;
+            cfg.wip = 1;
+            for status in ACTIVE_RUNS {
+                let body = &mut answer(&mut forge.replay, &format!("status={status}"))["body"];
+                body["total_count"] = json!(0);
+                body["workflow_runs"] = json!([]);
+            }
+            let mut leased = LeasedForge {
+                pass: forge,
+                leases: lease::tests::forge("cgwalters-bot", &[]),
+                reads: Cell::new(0),
+                appear_on: 3, // After the inventory and final pass recheck.
+                item: "o/r#1",
+                appear_after_charge: None,
+            };
+            let run_pass = |forge: &LeasedForge| {
+                block(run(
+                    forge,
+                    forge,
+                    &cfg,
+                    State::default(),
+                    (Mode::Actions(&own()), Limits::default()),
+                    forge.pass.replay.now,
+                ))
+                .unwrap()
+            };
+            let refused = run_pass(&leased);
+            assert_eq!(refused.failures, 0, "{:#?}", refused.lines);
+            assert!(leased.pass.dispatches().is_empty(), "{:#?}", refused.lines);
+            assert_eq!(
+                leased.pass.comments_on(REPO, 468).len(),
+                2,
+                "{:#?}",
+                refused.lines
+            );
+            leased.leases = lease::tests::forge("cgwalters-bot", &[]);
+            let started = run_pass(&leased);
+            assert_eq!(started.failures, 0, "{:#?}", started.lines);
+            assert_eq!(leased.pass.dispatches(), [ITEM], "{:#?}", started.lines);
+            continue;
+        }
+        let preview = pass_state(&forge, &cfg, State::default(), false);
+        let starts = usize::from(matches!(case, Shutdown | ReleasedExtra | PatchReplyLost));
+        let refused = case == ClaimRefused;
+        let preview_starts = if refused || case == AttemptChanged {
+            1
+        } else {
+            starts
+        };
+        assert_eq!(preview.failures, 0, "{case:?}: {:#?}", preview.lines);
+        assert_eq!(
+            preview.tally.1.started, preview_starts,
+            "{case:?}: {:#?}",
+            preview.lines
+        );
+        if case == ClaimRefused {
+            *forge.refuse.borrow_mut() =
+                Some(format!("POST {API_ROOT}repos/{REPO}/issues/468/comments"));
+        } else if case == PatchReplyLost {
+            *forge.fail.borrow_mut() = Some(format!(
+                "PATCH {API_ROOT}repos/{REPO}/issues/comments/{RECEIPT}"
+            ));
+        }
+        let report = apply(&forge, &cfg);
+        assert_eq!(
+            report.failures,
+            usize::from(refused),
+            "{case:?}: {:#?}",
+            report.lines
+        );
+        assert_eq!(
+            report.tally.1.started,
+            starts + usize::from(refused),
+            "{case:?}: {:#?}",
+            report.lines
+        );
+        assert_eq!(forge.dispatches(), vec![ITEM; starts], "{case:?}");
+        if matches!(case, ClaimRefused | PatchReplyLost) {
+            // A fresh pass must not dispatch with the setting now off or
+            // with the old cancellation past its retry window.
+            let receipts = forge.comments_on(REPO, 468);
+            assert_eq!(receipts.len(), if case == ClaimRefused { 1 } else { 2 });
+            let writes = forge.writes.borrow().len();
+            let off = apply(&forge, &config(json!({})));
+            let expired = (forge.replay.now - time::Duration::hours(25))
+                .format(&Rfc3339)
+                .unwrap();
+            for exchange in &mut forge.replay.requests {
+                if let Some(run) = exchange.pointer_mut("/answer/body/workflow_runs/0")
+                    && run["id"] == ORIGINAL
+                {
+                    run["created_at"] = json!(expired);
+                }
+            }
+            let late = apply(&forge, &cfg);
+            for report in [off, late] {
+                assert_eq!(report.failures, 0, "{case:?}: {:#?}", report.lines);
+                assert_eq!(report.tally.1.started, 0, "{case:?}: {:#?}", report.lines);
+            }
+            assert_eq!(forge.writes.borrow().len(), writes);
+            continue;
+        }
+        if starts == 0 {
+            assert!(forge.writes.borrow().is_empty());
+            continue;
+        }
+        let receipts = forge.comments_on(REPO, 468);
+        let [.., released, receipt] = receipts.as_slice() else {
+            panic!("expected a released receipt and a new one, got {receipts:?}");
+        };
+        assert!(released.starts_with(&plan::redispatch_marker("6332112108@2026-10-22T03:40:56Z")));
+        assert_eq!(receipt.lines().nth(1), Some(plan::SINGLE_DISPATCH));
+        let retry = epics::record_run(receipt).expect("the receipt names the fresh run");
+        assert_ne!(retry, ORIGINAL);
+        assert!(
+            forge
+                .writes
+                .borrow()
+                .iter()
+                .all(|(_, url, _)| !url.ends_with("/rerun-failed-jobs"))
+        );
+        // A fresh pass sees both receipts and both cancellations. Even with
+        // the same qualifying evidence for the new run, it sends nothing.
+        forge
+            .replay
+            .requests
+            .retain(|r| !text(r, "/request/get").contains("status=cancelled&created="));
+        recent_ended(
+            &mut forge.replay,
+            "cancelled",
+            vec![cancelled(ORIGINAL), cancelled(retry)],
+        );
+        evidence(&mut forge.replay, retry, Shutdown);
+        let preview = pass_state(&forge, &cfg, State::default(), false);
+        assert_eq!(preview.failures, 0, "{:#?}", preview.lines);
+        assert_eq!(preview.tally.1.started, 0, "{:#?}", preview.lines);
+        let report = apply(&forge, &cfg);
+        assert_eq!(report.failures, 0, "{:#?}", report.lines);
+        assert_eq!(report.tally.1.started, 0, "{:#?}", report.lines);
+        assert_eq!(forge.dispatches(), [ITEM]);
+        assert_eq!(forge.comments_on(REPO, 468), receipts);
+    }
 }
 
 /// tracker#468's plan with `from` replaced by `to`, as a writer edited it

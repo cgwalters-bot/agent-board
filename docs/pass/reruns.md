@@ -137,6 +137,20 @@ cancelled too.
   person`); after that it is held or followed up as before. An epic's
   planning run keeps stage 3's own retry.
 
+* **Dispatch runner shutdowns, stage 4 (GitHub only).** `retryRunnerShutdowns`
+  (off by default, independent of `reruns`) reads one page of cancellations
+  from the same window. It uses the supervisor's bounded job, annotation and
+  log evidence to distinguish a runner shutdown from a cancellation by a
+  person. Both check and output publishing must not have started. Only
+  receipts written with this setting identify single runs; an older receipt
+  might be for the primary of a batch and is left alone. The normal start
+  checks and caps still apply. The pass retires the original only after it
+  records the accepted replacement. A definite refusal releases only the new
+  claim, so a later pass can retry while the original still qualifies. An
+  ambiguous start leaves the plan held rather than eligible for an ordinary
+  dispatch. A second shutdown does not trigger another fresh dispatch of the
+  same plan.
+
 `reruns` also lets a stacked pull request go on once the one below it merged
 and it was retargeted: an approval from before its base changed does not
 merge it, and where GitHub reports its head behind the new base

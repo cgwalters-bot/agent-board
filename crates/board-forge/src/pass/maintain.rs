@@ -1364,6 +1364,8 @@ impl<C: Rest + Transport + usage::Broker> Scheduler<'_, C> {
         let scheduled = Scheduled {
             sole_closer: false,
             plan: Some(&id),
+            record_single: false,
+            shutdown_retry: None,
             posted: None,
             pool: Some(pool),
             strict: true,

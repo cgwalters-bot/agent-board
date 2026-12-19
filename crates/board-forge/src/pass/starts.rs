@@ -18,6 +18,7 @@ const STALL: &str = "stall";
 /// The step of agentic-job's agent job (`run / agent` in the caller's run)
 /// that starts the agent session.
 pub(crate) const AGENT_STEP: &str = "Run ./.agentic-job-source/run";
+const DISPATCH_CHECK_JOBS: &[&str] = &["run / check", "run / check / check"];
 /// What agentic-job's `run` says where the agent session did not start, its
 /// exit state 4.
 const NOT_STARTED: &str = "the run did not start";
@@ -189,6 +190,60 @@ pub(super) struct Alarm {
 }
 
 impl<C: Rest + Transport> Scheduler<'_, C> {
+    /// A cancelled run is normally a person's stop. Require positive runner
+    /// evidence and a complete job list so we don't start over after check
+    /// could have handed work to a publishing job.
+    pub(super) fn runner_shutdown(&self, target: &Target, id: u64, record: &plan::Comment) -> bool {
+        let Some(run) = self.cancelled.get(&id) else {
+            return false;
+        };
+        let repo = &target.caller;
+        if run["status"] != "completed"
+            || run["conclusion"] != "cancelled"
+            || run["event"] != "workflow_dispatch"
+            || run["run_attempt"] != 1
+            || !OffsetDateTime::parse(text(run, "/created_at"), &Rfc3339).is_ok_and(|at| {
+                at <= self.now && self.now - at <= time::Duration::seconds(RERUN_WINDOW_SECONDS)
+            })
+            || !record.body.contains(&format!(
+                "[run](https://{DEFAULT_HOST}/{repo}/actions/runs/{id})"
+            ))
+        {
+            return false;
+        }
+        let api = crate::supervise::Through(&self.client);
+        let Ok(jobs) = crate::supervise::agent::runner_lost(&api, repo, id, "cancelled") else {
+            return false;
+        };
+        let mut checks = jobs
+            .iter()
+            .filter(|job| DISPATCH_CHECK_JOBS.contains(&text(job, "/name")))
+            .peekable();
+        checks.peek().is_some()
+            && checks.all(|job| {
+                job["conclusion"] == "skipped"
+                    || (job["conclusion"] == "cancelled"
+                        && job["steps"].as_array().is_some_and(|steps| {
+                            !steps.is_empty()
+                                && steps.iter().all(|step| step["conclusion"] == "skipped")
+                        }))
+            })
+    }
+
+    /// Re-read the run before trying to replace its claim: a manual rerun
+    /// since the listing is not evidence for a fresh dispatch.
+    pub(super) fn shutdown_unchanged(&self, target: &Target, run: u64) -> Result<bool> {
+        let repo = &target.caller;
+        let found = self
+            .client
+            .get(&format!("{API_ROOT}repos/{repo}/actions/runs/{run}"), None)?;
+        Ok(found.status == 200
+            && found.body["id"].as_u64() == Some(run)
+            && found.body["run_attempt"] == 1
+            && found.body["status"] == "completed"
+            && found.body["conclusion"] == "cancelled")
+    }
+
     /// Why `run` of the caller's workflow failed before its agent session
     /// started, as its first error line; none where it did not fail, or
     /// may have failed once the agent had started. Where the agent's step

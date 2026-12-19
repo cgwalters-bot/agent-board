@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod handback;
 pub(super) mod judgment;
+pub(crate) use judgment::runner_lost;
 
 use handback::{HandBack, Ledger};
 

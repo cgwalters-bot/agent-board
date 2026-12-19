@@ -169,7 +169,8 @@ impl Lean {
 impl<C: Rest + Transport> Scheduler<'_, C> {
     /// Before `facts` is considered: it may be held on a carried hold, and
     /// its hold carried. Not where what decides its hold is read beyond its
-    /// comments: failed runs ([`Config::reruns`], [`Config::starts`]),
+    /// comments: failed runs ([`Config::reruns`], [`Config::starts`]), runner
+    /// shutdowns ([`Config::retry_runner_shutdowns`]),
     /// active work ([`Config::skip_active_work`]) or, in an upstream fork,
     /// its upstream's completion ([`Self::upstream_replan`]).
     pub(super) fn lean_begin(&self, facts: &Facts) {
@@ -181,6 +182,7 @@ impl<C: Rest + Transport> Scheduler<'_, C> {
         if !config.lean_reads
             || facts.updated.is_none()
             || config.reruns
+            || config.retry_runner_shutdowns
             || config.starts.is_some()
             || config.skip_active_work
             || upstream

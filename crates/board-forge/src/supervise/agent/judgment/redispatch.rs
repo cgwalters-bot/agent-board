@@ -12,10 +12,6 @@ use board_core::ItemRef;
 
 pub const ACTION: &str = "redispatch_lost";
 
-/// The hidden first line of a record this action released, naming the plan
-/// id: its presence on the issue is the plan's one recovery, spent.
-const MARKER: &str = "agent-board-redispatched";
-
 /// A dispatch run's jobs, as the caller's dispatch workflow and the
 /// agentic-job workflows it pins name them, and whether each publishes
 /// the agent's outputs: `run / apply / apply` and `run / submit` hold the
@@ -35,6 +31,7 @@ const JOBS: &[(&str, bool)] = &[
     ("run / register", false),
     (AGENT_JOB, false),
     ("run / check", false),
+    ("run / check / check", false),
     ("run / advisory", false),
     ("run / research-handback", false),
     ("run / apply / conclude", false),
@@ -85,10 +82,6 @@ fn shut_down(log: &str) -> bool {
     let lines = || (log.lines()).filter_map(|l| l.split_once(' ').map(|(_, rest)| rest));
     lines().any(|l| l.starts_with(SHUTDOWN))
         && !lines().any(|l| CANCELLED.iter().any(|c| l.starts_with(c)))
-}
-
-fn marker(plan: &str) -> String {
-    format!("<!-- {MARKER}: {plan} -->")
 }
 
 /// The record to release and its new body, once every check passed: `run`
@@ -143,9 +136,7 @@ pub(super) fn ready(
     let (job, from) = plan::newest_plan(&comments, &writers)?;
     let id = plan::plan_id(from)?;
     ensure!(
-        !comments
-            .iter()
-            .any(|c| plan::written_by(c, &s.bot) && c.body.lines().next() == Some(&marker(&id))),
+        !plan::already_redispatched(&comments, &s.bot, &id),
         "The plan was recovered once already"
     );
     let records = plan::records(&comments, &writers, &id);
@@ -185,7 +176,7 @@ pub(super) fn ready(
     super::super::preflight(api, p, &request)?;
     let body = format!(
         "{}\nThe plan in {} was dispatched, but its [run]({url}) lost its runner. The supervisor released it once, so a later dispatch may take it.",
-        marker(&id),
+        plan::redispatch_marker(&id),
         from.url
     );
     Ok((*record, signed(&body, None, &s.footer)))
@@ -263,17 +254,24 @@ fn started(job: &Value) -> bool {
 /// agent's own output can print GitHub's words, so an agent could fake a
 /// loss: the most that gains is one more dispatch of its own plan, under
 /// today's admission and caps.
-fn runner_lost(api: &dyn Api, caller: &str, run: u64, conclusion: &str) -> Result<()> {
-    let page = api.get(&format!(
+pub(crate) fn runner_lost(
+    api: &dyn Api,
+    caller: &str,
+    run: u64,
+    conclusion: &str,
+) -> Result<Vec<Value>> {
+    let mut page = api.get(&format!(
         "/repos/{caller}/actions/runs/{run}/jobs?per_page=100"
     ))?;
-    let jobs = page["jobs"].as_array().context("The run's jobs")?;
+    let Value::Array(jobs) = page["jobs"].take() else {
+        bail!("The run's jobs are not a list");
+    };
     ensure!(
         page["total_count"].as_u64() == Some(jobs.len() as u64),
         "The run's jobs could not all be read"
     );
     let mut agent = None;
-    for job in jobs {
+    for job in &jobs {
         let name = job["name"].as_str().unwrap_or_default();
         let &(_, publishes) = (JOBS.iter())
             .find(|(n, _)| *n == name)
@@ -329,7 +327,7 @@ fn runner_lost(api: &dyn Api, caller: &str, run: u64, conclusion: &str) -> Resul
         }
     };
     ensure!(lost, "No evidence that GitHub lost the agent job's runner");
-    Ok(())
+    Ok(jobs)
 }
 
 #[cfg(test)]
