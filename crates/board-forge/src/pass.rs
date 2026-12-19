@@ -893,6 +893,10 @@ pub struct Config {
     /// and stage 4's triage and implement runs ([`Scheduler::rerun`]).
     #[serde(default)]
     pub reruns: bool,
+    /// Retry a qualifying dispatch runner shutdown without opting into retries
+    /// for ordinary failures or required checks.
+    #[serde(default)]
+    pub retry_runner_shutdowns: bool,
     /// Off unless set: cancel overdue runs of the configured GitHub dispatch workflow.
     #[serde(default)]
     pub reap_overdue_runs: bool,
@@ -5491,6 +5495,7 @@ fn hold_scope(config: &Config, response_scope: &str) -> String {
                         $($field,)+
                         operator_intake_first,
                         replan_independent_pr,
+                        retry_runner_shutdowns,
                         retry_transport: _,
                         deferred_midstreams: _,
                         stop_on_authentication_loss: _,
@@ -5503,6 +5508,7 @@ fn hold_scope(config: &Config, response_scope: &str) -> String {
                     for (name, enabled) in [
                         ("operator_intake_first", operator_intake_first),
                         ("replan_independent_pr", replan_independent_pr),
+                        ("retry_runner_shutdowns", retry_runner_shutdowns),
                     ] {
                         if *enabled {
                             fields.field(name, enabled);
@@ -5928,6 +5934,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         read_pulls: RefCell::default(),
         ignored: RefCell::default(),
         failed: BTreeMap::new(),
+        cancelled: BTreeMap::new(),
         failed_listed: false,
         infra: RefCell::new(BTreeMap::new()),
         alarms: None,
@@ -6718,6 +6725,9 @@ struct Scheduler<'a, C> {
     /// The caller's runs that failed in the last day, by id, where
     /// [`Config::reruns`] or [`Config::starts`] is set ([`Self::failed_runs`]).
     failed: BTreeMap<u64, Value>,
+
+    /// Recent cancelled dispatches, inspected only for a recorded plan.
+    cancelled: BTreeMap<u64, Value>,
     /// Whether `failed` was listed this pass.
     failed_listed: bool,
     /// Whether each failed run looked at failed on infrastructure, and how,
@@ -8103,12 +8113,18 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         };
         self.top = Some(top(&board.options).to_vec());
         if config.reruns || config.starts.is_some() {
-            match self.failed_runs(&target) {
+            match self.recent_ended_runs(&target, RERUN_CONCLUSION) {
                 Ok(failed) => (self.failed, self.failed_listed) = (failed, true),
                 Err(error) => {
                     self.report
                         .error("rerun listing (no run is re-run)", &error);
                 }
+            }
+        }
+        if config.retry_runner_shutdowns {
+            match self.recent_ended_runs(&target, "cancelled") {
+                Ok(cancelled) => self.cancelled = cancelled,
+                Err(error) => self.report.error("shutdown retry listing", &error),
             }
         }
         if config.sweep.is_some() {
@@ -9897,6 +9913,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         // plan is never one, as its copy would be the planner's. `written`
         // is the plan's comment, where it has one.
         let mut written = None;
+        let mut shutdown_retry = None;
         let (plan, id, body, failed, operators) = if plan::no_plan(&comments, &writers) {
             match self.body_plan(&facts, board)? {
                 None => {
@@ -9931,7 +9948,8 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             let id = plan::plan_id(from)?;
             written = Some(from);
             let operators = plan::written_by(from, &config.operator);
-            match batch::held(&self.client, &comments, &writers, &id, issue)?.first() {
+            let held = batch::held(&self.client, &comments, &writers, &id, issue)?;
+            match held.first() {
                 None => (plan, id, None, None, operators),
                 Some((_, record)) => {
                     let dispatch = crate::store::Dispatch {
@@ -9967,7 +9985,40 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                         Some(run) => self.before_agent(&target.caller, run)?,
                         None => None,
                     };
-                    let Some(run) = run.filter(|_| config.reruns || early.is_some()) else {
+                    if let Some(run) = run.filter(|_| config.reruns || early.is_some()) {
+                        // Extras and stale bases need a person's decision.
+                        if record.body.contains(batch::BATCH_MARKER) {
+                            let why =
+                                format!("plan {id}'s batched run failed; it is re-run by hand");
+                            return Ok(Step::Hold(Hold::new(HoldKind::NeedsOperator, why)));
+                        }
+                        if let Some(first) = &early
+                            && plan.kind == "implement"
+                            && run["run_attempt"].as_u64() != Some(1)
+                        {
+                            return self.release(issue, (from, record), run, first);
+                        }
+                        if plan::recorded_stack(&record.body).is_some() {
+                            let why =
+                                format!("plan {id}'s stacked run failed; it is re-run by hand");
+                            return Ok(Step::Hold(Hold::new(HoldKind::NeedsOperator, why)));
+                        }
+                        (plan, id, None, Some((run, early)), operators)
+                    } else if config.retry_runner_shutdowns
+                        && held.len() == 1
+                        && !plan::already_redispatched(&comments, &config.bot, &id)
+                        && plan::written_by(record, &config.bot)
+                        && plan::single_dispatch_record(record)
+                        && plan::recorded_stack(&record.body).is_none()
+                        && let Some(run) = epics::record_run(&record.body)
+                        && self.runner_shutdown(target, run, record)
+                    {
+                        if let Err(error) = plan::check_manual_dispatch(&comments, &writers) {
+                            return Ok(Step::Hold(Hold::new(HoldKind::Other, error.to_string())));
+                        }
+                        shutdown_retry = Some((run, *record));
+                        (plan, id, None, None, operators)
+                    } else {
                         // An extra's record is its batch's, whose run's pull
                         // request need not say what it left of each extra.
                         let own = plan.repo == issue.repository
@@ -9989,28 +10040,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                         }
                         let why = format!("plan {id} was dispatched already, {}", record.url);
                         return Ok(Step::Hold(Hold::new(HoldKind::Dispatched, why)));
-                    };
-                    // An extra's run is its batch's, whose other issues are not read.
-                    if record.body.contains(batch::BATCH_MARKER) {
-                        let why = format!("plan {id}'s batched run failed; it is re-run by hand");
-                        return Ok(Step::Hold(Hold::new(HoldKind::NeedsOperator, why)));
                     }
-                    // Its rerun failed on infrastructure too: the plan was
-                    // not spent. Released, a stacked plan's next dispatch
-                    // resolves its base again rather than reusing the old one.
-                    if let Some(first) = &early
-                        && plan.kind == "implement"
-                        && run["run_attempt"].as_u64() != Some(1)
-                    {
-                        return self.release(issue, (from, record), run, first);
-                    }
-                    // Its run's inputs name a base that may since have moved,
-                    // whether its plan or `stackHeld` stacked it.
-                    if plan::recorded_stack(&record.body).is_some() {
-                        let why = format!("plan {id}'s stacked run failed; it is re-run by hand");
-                        return Ok(Step::Hold(Hold::new(HoldKind::NeedsOperator, why)));
-                    }
-                    (plan, id, None, Some((run, early)), operators)
                 }
             }
         };
@@ -10304,6 +10334,13 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             plan.kind,
             issue.display()
         );
+        let line = match shutdown_retry {
+            Some((run, _)) => format!(
+                "{line}; retry after runner shutdown in https://{DEFAULT_HOST}/{}/actions/runs/{run}",
+                target.caller
+            ),
+            None => line,
+        };
         let holds = vec![issue.clone(), dest.clone()];
         // What the dispatch would decide of its stack and overlap, read but
         // not written. An apply asks too, before the recheck: a plan that
@@ -10364,11 +10401,19 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             None => line,
         };
         lower = lower.or(stacked.map(|(on, _)| on));
+        if shutdown_retry.is_some()
+            && let Some(held) = self.caps.check(Kind::Write)
+        {
+            return Ok(Step::Capped(format!("{held}: {line}")));
+        }
         // A start the cap holds is judged as a preview judges it, so that it
         // is held by the cap only where it would have started.
         if !self.apply || self.caps.full(Kind::Dispatch) {
             if let Some(step) = self.capped(&line) {
                 return Ok(step);
+            }
+            if shutdown_retry.is_some() {
+                self.caps.count(Kind::Write);
             }
             self.client.preview_pool_start(&pool);
             // As apply's start would ([`poll::Starts::branches`]).
@@ -10407,6 +10452,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         let again = if fix { issue } else { &source };
         if let Some(step) = self.recheck(slots, (issue, again), target, rule)? {
             return Ok(step);
+        }
+        if let Some((run, record)) = shutdown_retry
+            && (plan::comment_id(&record.url).is_none() || !self.shutdown_unchanged(target, run)?)
+        {
+            return Ok(Step::Hold(Hold::new(
+                HoldKind::Dispatched,
+                "the shutdown retry's plan, run or receipt changed",
+            )));
         }
         // The rule checked the runs in flight on it just now.
         let head = match fix.then(|| self.fix_plan_head(&id, &plan, &dest, &BTreeMap::new())) {
@@ -10450,10 +10503,19 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             None => None,
         };
         let ended = self.ended_runs();
+        if shutdown_retry.is_some() {
+            self.caps.count(Kind::Write);
+        }
         let scheduled = Scheduled {
             sole_closer: false,
             routing: None,
             plan: Some(&chosen),
+            record_single: config.retry_runner_shutdowns,
+            shutdown_retry: shutdown_retry.map(|(run, receipt)| plan::ShutdownRetry {
+                run,
+                receipt,
+                bot: &config.bot,
+            }),
             posted: None,
             pool: Some(&pool),
             strict: true,
@@ -10627,30 +10689,29 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         Ok(self.schedule_attempt(dest, &pool, dispatch_attempt(&dispatcher), step))
     }
 
-    /// The caller workflow's runs created in the last [`RERUN_WINDOW_SECONDS`]
-    /// that failed, by id: the newest page, which on a busy day leaves the
-    /// oldest out. A cancelled run is not among them: a person stopped it.
-    fn failed_runs(&self, target: &Target) -> Result<BTreeMap<u64, Value>> {
+    /// The newest page of caller workflow runs with this conclusion, within
+    /// [`RERUN_WINDOW_SECONDS`]. Keep cancellations out of the failed-job path.
+    fn recent_ended_runs(&self, target: &Target, conclusion: &str) -> Result<BTreeMap<u64, Value>> {
         let since = self.now - time::Duration::seconds(RERUN_WINDOW_SECONDS);
         let since = since.format(&Rfc3339)?;
         let url = format!(
-            "{API_ROOT}repos/{}/actions/workflows/{}/runs?status={RERUN_CONCLUSION}&created=%3E%3D{since}&per_page={RUNS_PER_PAGE}",
+            "{API_ROOT}repos/{}/actions/workflows/{}/runs?status={conclusion}&created=%3E%3D{since}&per_page={RUNS_PER_PAGE}",
             target.caller, target.workflow
         );
         let response = self.client.get(&url, None)?;
         ensure!(
             response.status == 200,
-            "listing failed runs: GitHub HTTP status {}",
+            "listing {conclusion} runs: GitHub HTTP status {}",
             response.status
         );
         let runs = response.body["workflow_runs"]
             .as_array()
             .context("run list has no workflow_runs")?;
-        let mut failed = BTreeMap::new();
+        let mut ended = BTreeMap::new();
         for run in runs {
-            failed.insert(run["id"].as_u64().context("run has no id")?, run.clone());
+            ended.insert(run["id"].as_u64().context("run has no id")?, run.clone());
         }
-        Ok(failed)
+        Ok(ended)
     }
 
     /// `line`'s start held by `--max-dispatch`, checked before anything of
@@ -12317,6 +12378,8 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
             routing: None,
             // Do not dispatch the replaced plan if it becomes newest again.
             plan: posted.as_deref().filter(|_| replacing),
+            record_single: self.config.retry_runner_shutdowns,
+            shutdown_retry: None,
             posted: None,
             pool: Some(pool),
             strict: true,

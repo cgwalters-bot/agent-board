@@ -8,7 +8,7 @@
 use crate::batch::{BATCH_LIMIT, batch_line, held};
 pub use crate::dispatch::Target;
 use crate::dispatch::{GitHub, Start, StartOutcome};
-use crate::github::{API_ROOT, Transport, is_github_login};
+use crate::github::{API_ROOT, DEFAULT_HOST, Transport, is_github_login};
 use crate::overlap::{self, Decision, owner_name};
 use crate::pass::controller::{Lost, Unsent};
 use crate::poll::Rest;
@@ -1054,6 +1054,25 @@ fn marker_line(plan: &str) -> String {
     format!("<!-- {DISPATCH_MARKER}: {plan} -->")
 }
 
+/// The receipt a runner-loss recovery leaves when it releases a plan.
+pub(crate) fn redispatch_marker(plan: &str) -> String {
+    format!("<!-- agent-board-redispatched: {plan} -->")
+}
+
+pub(crate) fn already_redispatched(comments: &[Comment], bot: &str, plan: &str) -> bool {
+    let marker = redispatch_marker(plan);
+    comments
+        .iter()
+        .any(|c| written_by(c, bot) && c.body.lines().next() == Some(marker.as_str()))
+}
+
+pub(crate) const SINGLE_DISPATCH: &str = "<!-- agent-board-single-dispatch -->";
+
+/// Older receipts can't distinguish a single plan from a batch's primary.
+pub(crate) fn single_dispatch_record(record: &Comment) -> bool {
+    record.body.lines().nth(1) == Some(SINGLE_DISPATCH)
+}
+
 /// The hash of the operator's direction a dispatch record carries on its
 /// own hidden line, where the pass wrote the plan's brief with it.
 pub(crate) fn recorded_direction(record: &str) -> Option<&str> {
@@ -1267,6 +1286,10 @@ pub struct Scheduled<'a> {
     pub routing: Option<&'a crate::dispatch::Routing>,
     /// The plan id the pass chose; another newest plan dispatches nothing.
     pub plan: Option<&'a str>,
+    /// Record a start's single-plan provenance for automatic runner recovery.
+    pub record_single: bool,
+    /// Replace exactly this cancelled dispatch's claim, not an unclaimed plan.
+    pub shutdown_retry: Option<ShutdownRetry<'a>>,
     /// The body [`dispatch_brief`] posted as that plan: the claim check
     /// requires the plan to read exactly so and never edited, since an edit
     /// in the second it was posted keeps its id.
@@ -1291,6 +1314,29 @@ pub struct Scheduled<'a> {
     /// stacks on instead of waiting, and the pull request its base must be;
     /// another base, none, or an overlap with anything else waits.
     pub stack: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy)]
+pub struct ShutdownRetry<'a> {
+    pub(crate) run: u64,
+    pub(crate) receipt: &'a Comment,
+    pub(crate) bot: &'a str,
+}
+
+impl ShutdownRetry<'_> {
+    fn original(&self, claims: &[(u64, &Comment)]) -> Result<u64> {
+        let [(number, receipt)] = claims else {
+            bail!("the shutdown retry no longer has one original claim");
+        };
+        ensure!(
+            *number != 0
+                && receipt.url == self.receipt.url
+                && receipt.body == self.receipt.body
+                && written_by(receipt, self.bot),
+            "the shutdown retry's original claim changed"
+        );
+        Ok(*number)
+    }
 }
 
 /// A dispatcher's refusal before it sent anything, as a lease admission
@@ -1367,14 +1413,33 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
     // Records count only from writers, so every dispatching account must be
     // one: two accounts that each read only their own records would both
     // dispatch, as would a new account after a token is rotated.
-    require_writer(client, writers)?;
-    if let Some((_, record)) = held(client, &comments, writers, &id, issue)?.first() {
-        bail!(
-            "the plan in {} has a dispatch record already, {}; edit or replace the plan to dispatch it again",
-            from.url,
-            record.url
+    let login = require_writer(client, writers)?;
+    let claims = held(client, &comments, writers, &id, issue)?;
+    let retry = scheduled.shutdown_retry;
+    let original = if let Some(retry) = retry {
+        ensure!(
+            batch == 0 && routing.is_none(),
+            "shutdown retries start a single plan"
         );
-    }
+        ensure!(
+            login.eq_ignore_ascii_case(retry.bot),
+            "only the bot can replace a shutdown retry's claim"
+        );
+        ensure!(
+            !already_redispatched(&comments, retry.bot, &id),
+            "the plan was recovered already"
+        );
+        Some((retry, retry.original(&claims)?))
+    } else {
+        if let Some((_, record)) = claims.first() {
+            bail!(
+                "the plan in {} has a dispatch record already, {}; edit or replace the plan to dispatch it again",
+                from.url,
+                record.url
+            );
+        }
+        None
+    };
     // The plan may change another repository than the issue it is on: its
     // pull requests and runs are that repository's.
     let dest = ItemRef {
@@ -1555,15 +1620,42 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
                 "the plan changed while it was being dispatched".into(),
             ));
         }
-        Ok(held(client, &again, writers, &record.plan, &record.issue)?
+        let claims = held(client, &again, writers, &record.plan, &record.issue)?;
+        if let Some((retry, comment)) = original.filter(|_| record.plan == id) {
+            check_manual_dispatch(&again, writers)?;
+            ensure!(
+                !already_redispatched(&again, retry.bot, &id),
+                "the plan was recovered already"
+            );
+            // Only this contender may ignore the original claim, and only
+            // after its own replacement is visible. Competing claims still
+            // use the ordinary first-writer rule.
+            let (earlier, rest) = claims.split_at(claims.partition_point(|(n, _)| *n < record.id));
+            ensure!(
+                retry.original(earlier)? == comment,
+                "the original shutdown claim changed"
+            );
+            ensure!(
+                rest.first()
+                    .is_some_and(|(n, c)| *n == record.id && written_by(c, retry.bot)),
+                "the replacement shutdown claim could not be read back"
+            );
+            return Ok(None);
+        }
+        Ok(claims
             .into_iter()
             .find(|(n, _)| *n < record.id)
             .map(|(_, first)| format!("{} recorded this plan first", first.url)))
     };
-    let header = match scheduled.direction {
-        Some(hash) => format!("{}\n<!-- {DIRECTION_MARKER}: {hash} -->", marker_line(&id)),
-        None => marker_line(&id),
-    } + &on_base;
+    let mut header = marker_line(&id);
+    if scheduled.record_single && batch == 0 {
+        header.push('\n');
+        header.push_str(SINGLE_DISPATCH);
+    }
+    if let Some(hash) = scheduled.direction {
+        header.push_str(&format!("\n<!-- {DIRECTION_MARKER}: {hash} -->"));
+    }
+    header.push_str(&on_base);
     let mut records = vec![post(
         issue,
         &id,
@@ -1636,10 +1728,12 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
             StartOutcome::NotStarted(error) if admission_failed && !sent.get() => {
                 Err(Refused(format!("{error:#}")).into())
             }
-            // A brief has already posted a plan the caller can retry. Release
-            // its claim only when the backend knows nothing started.
+            // A brief has already posted a plan the caller can retry. A
+            // shutdown retry still has the old claim. Release the new claim
+            // only when the backend knows nothing started.
             StartOutcome::NotStarted(error)
-                if scheduled.posted.is_some() && !error.is::<crate::pass::Degradation>() =>
+                if (scheduled.posted.is_some() || retry.is_some())
+                    && !error.is::<crate::pass::Degradation>() =>
             {
                 Err(error.context(Refused("workflow start refused".into())))
             }
@@ -1781,9 +1875,37 @@ pub fn dispatch_with<C: Transport + Rest, D: Rest>(
         // update the forge's comment. Do not send more with that credential.
         if let Err(error) = updated {
             if error.is::<crate::pass::Degradation>() {
+                // Never retire the original after losing write authority.
                 break;
             }
             return Err(error);
+        }
+        // Until the replacement has a confirmed dispatch and receipt, the
+        // original still holds the plan. In particular a late lease refusal
+        // can release just the replacement, without spending the recovery.
+        if let Some((retry, comment)) = original {
+            let old_run = retry.run;
+            let repo = &target.caller;
+            let body = format!(
+                "{}\nThe plan in {} was dispatched, but its [run](https://{DEFAULT_HOST}/{repo}/actions/runs/{old_run}) lost its runner before check. The pass replaced its dispatch claim in {}.",
+                redispatch_marker(&id),
+                from.url,
+                record.url,
+            );
+            if let Err(error) = send(
+                client,
+                "PATCH",
+                &format!(
+                    "{API_ROOT}repos/{}/issues/comments/{comment}",
+                    issue.repository
+                ),
+                &json!({"body": body}),
+                0,
+            ) {
+                notes.push(format!(
+                    "could not confirm retirement of the original shutdown claim: {error:#}"
+                ));
+            }
         }
     }
     Ok(Dispatched {
@@ -1863,7 +1985,7 @@ fn wait_for_plan<T: Transport>(client: &T, issue: &ItemRef, id: &str) -> Result<
 
 /// Refuse a dispatch outside the pass where a writer's living status ledger
 /// is on the issue.
-fn check_manual_dispatch(comments: &[Comment], writers: &[&str]) -> Result<()> {
+pub(crate) fn check_manual_dispatch(comments: &[Comment], writers: &[&str]) -> Result<()> {
     ensure!(
         !comments
             .iter()

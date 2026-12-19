@@ -55,12 +55,12 @@ fragment Candidate on Issue {
   closedByPullRequestsReferences(first: 1, includeClosedPrs: true) { totalCount }
 }"#;
 
-const STATE_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!) {
+pub(crate) const STATE_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { state } }
 }"#;
 
 /// Open pull requests that close an issue; ten is plenty to find one.
-const OPEN_PULLS_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!) {
+pub(crate) const OPEN_PULLS_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) {
     closedByPullRequestsReferences(first: 10, includeClosedPrs: false) { nodes { state } }
   } }

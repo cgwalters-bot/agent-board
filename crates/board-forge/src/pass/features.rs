@@ -265,6 +265,7 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             "promote.carryRebasedApproval",
             "promote.retryTransport",
             "replanIndependentPr",
+            "retryRunnerShutdowns",
             "retryTransport",
         ] {
             off.display_only.classify(source, name.to_owned(), Bool);

@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 mod decision;
 mod infrastructure;
 mod redispatch;
+pub(crate) use redispatch::runner_lost;
 mod review_refresh;
 
 use crate::poll::review_refresh::ACTION as REFRESH_REVIEW;
