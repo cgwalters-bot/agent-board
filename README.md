@@ -8,6 +8,7 @@ and pull requests. It is for people and agents managing coding work on the forge
 **Documentation: <https://cgwalters-forge.github.io/agent-board/>**
 
 Read the same [documentation in this checkout](site/index.md) without the network.
+See the [threat model](THREAT_MODEL.md) for trust boundaries and accepted risks.
 `agent-board why --store PATH` shows, offline, what blocks each open pull
 request, from a pass's [state store](docs/pass/state-store.md).
 

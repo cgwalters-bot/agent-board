@@ -23,6 +23,8 @@ board-core.
 
 ## Security and scope
 
+Read the [threat model](THREAT_MODEL.md) for trust boundaries and accepted risks.
+
 Keep it simple: the system should pass a “secure” gut check without extra machinery
 ([scope decision](https://github.com/cgwalters-forge/tracker/issues/446#issuecomment-6070870618)).
 Watch what gh-aw does; share ideas and code with it and other projects where we
