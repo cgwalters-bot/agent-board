@@ -58,7 +58,7 @@ use tokio::runtime::Runtime;
 #[derive(Parser)]
 #[command(
     name = "agent-board",
-    version,
+    version = env!("AGENT_BOARD_VERSION"),
     about = "Follow pull requests and issues on GitHub and start and track agent jobs for them.",
     after_long_help = "For agents:
   agent-board changes --config .github/pass.json --json  # See what changed

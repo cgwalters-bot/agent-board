@@ -4,9 +4,20 @@ on:
   workflow_call:
     inputs:
       release:
-        description: Optional tag recorded in the manifest
+        description: Select and check a release version before building
+        type: boolean
+        default: false
+      version:
+        description: Requested release version (empty selects the next patch)
         type: string
         default: ''
+    outputs:
+      tag:
+        value: ${{ jobs.build.outputs.tag }}
+      previous:
+        value: ${{ jobs.build.outputs.previous }}
+      tags:
+        value: ${{ jobs.build.outputs.tags }}
 permissions:
   contents: read
 env:
@@ -15,27 +26,55 @@ jobs:
   build:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      previous: ${{ steps.release.outputs.previous }}
+      tags: ${{ steps.release.outputs.tags }}
     steps:
+      # This prevents accidental off-main dispatches; tag creation still needs a ruleset.
+      - if: inputs.release
+        run: test "$GITHUB_REF" = refs/heads/main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.release && '0' || '1' }}
       - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 install -y --no-install-recommends musl-tools just
         timeout-minutes: 5
+      - if: inputs.release
+        name: Select and check the release version
+        id: release
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          selection=$(just release-check "$REQUESTED_VERSION")
+          read -r version previous <<< "$selection"
+          AGENT_BOARD_RELEASE_VERSION="$version" cargo test --locked -p agent-board --test release
+          tags=$(git tag --list 'v*')
+          echo "AGENT_BOARD_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          {
+            echo "tag=v$version"
+            echo "previous=$previous"
+            echo "tags=$(printf '%s' "$tags" | LC_ALL=C sort | sha256sum)"
+          } >> "$GITHUB_OUTPUT"
       - run: rustup target add "$TARGET"
       - run: just build-static
       - name: Stage static binaries and checksums
+        env:
+          RELEASE: ${{ steps.release.outputs.tag }}
         run: |
           mkdir dist
           for name in agent-board gh-agent-board; do
             cp "target/$TARGET/release/$name" "dist/$name-$TARGET"
             file "dist/$name-$TARGET" | tee /dev/stderr | grep -q 'static'
-            "dist/$name-$TARGET" --version
+            version=$("dist/$name-$TARGET" --version)
+            printf '%s\n' "$version"
+            [ -z "$RELEASE" ] || test "v${version##* }" = "$RELEASE"
           done
           (cd dist && sha256sum agent-board-* gh-agent-board-*) > dist/SHA256SUMS
       # An attested manifest binds the commit and optional tag to both digests.
       - name: Manifest
         env:
-          RELEASE: ${{ inputs.release }}
+          RELEASE: ${{ steps.release.outputs.tag }}
         run: |
           jq -n --arg repository "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg tag "$RELEASE" \
             --arg target "$TARGET" --rawfile sums dist/SHA256SUMS \

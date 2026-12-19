@@ -1,7 +1,6 @@
 //! The v1 readiness checklist (docs/release.md): every gate is listed once,
-//! a met gate links its evidence, and a workspace version of 1.0.0 or later
-//! needs every gate met and its own changelog section, so a version bump
-//! cannot merge while the evidence is missing.
+//! a met gate links its evidence, and a release of 1.0.0 or later needs every
+//! gate met and its own changelog section before it can be published.
 
 const CHECKLIST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/release.md");
 
@@ -108,7 +107,7 @@ fn release_readiness_holds() {
     let problems = problems(
         &read(CHECKLIST),
         &read(CHANGELOG),
-        env!("CARGO_PKG_VERSION"),
+        env!("AGENT_BOARD_VERSION"),
     );
     assert!(problems.is_empty(), "docs/release.md: {problems:#?}");
 }
