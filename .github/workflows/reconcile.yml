@@ -90,7 +90,7 @@ jobs:
   apply:
     needs: propose
     if: needs.propose.outputs.proposals == 'true'
-    uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@597ef5d517f7141584dad949e29ca3b35b82b212 # v0.6.24
+    uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@2c05188779591585326695cea683bad0d988df26 # v0.6.25
     # docs/workflow.md "Proposals from a non-agent job": GitHub validates the
     # skipped agent and register jobs' grants too, so these reads and
     # id-token stay although no agent runs and no OIDC token is requested.
