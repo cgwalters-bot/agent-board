@@ -2119,6 +2119,454 @@ fn discovery_fixture(current: bool) -> Value {
 }
 
 #[test]
+fn closed_wrappers_bump_follows_only_a_reviewed_complete_replacement() {
+    let repo = "/repos/cgwalters-forge/actions";
+    let release_repo = "cgwalters-forge/agentic-job";
+    let own_pull =
+        format!("{repo}/pulls?state=all&head=cgwalters-bot:release-train/v0.6.4&per_page=100");
+    let associated = format!("{repo}/commits/{WRAPPER_MERGE}/pulls?per_page={PAGE_SIZE}&page=1");
+    let ahead_pulls = format!("{repo}/commits/{WRAPPER_AHEAD}/pulls?per_page={PAGE_SIZE}&page=1");
+    let before = "a".repeat(40);
+    let intermediate = "8".repeat(40);
+    let intermediate_pulls =
+        format!("{repo}/commits/{intermediate}/pulls?per_page={PAGE_SIZE}&page=1");
+    let old_pin = "b".repeat(40);
+    let host = "c".repeat(40);
+    let mut fixture = discovery_fixture(false);
+    let release = fixture["responses"][format!("/repos/{release_repo}/commits/v0.6.4")]["sha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture["config"]["wrappers"]["files"] = json!([
+        ".github/workflows/cgwalters-review.yml",
+        HOST_WRAPPER,
+        ".github/workflows/secure-host.yml",
+        "README.md"
+    ]);
+    fixture["config"]["secureHost"] = json!({"fork": "cgwalters-bot/actions-1"});
+    host_merged(&mut fixture);
+    let r = &mut fixture["responses"];
+    r["registry/secure-host:v0.6.4"] =
+        host_fixture()["responses"]["registry/secure-host:v0.6.4"].clone();
+    let mut replacement = r[&own_pull][0].clone();
+    replacement["html_url"] = json!("https://github.com/cgwalters-forge/actions/pull/383");
+    r[&own_pull][0]["html_url"] = json!("https://github.com/cgwalters-forge/actions/pull/386");
+    r[&own_pull][0]["merged_at"] = Value::Null;
+    r[&own_pull][0]["merge_commit_sha"] = Value::Null;
+    r[format!("{repo}/git/ref/heads/main")] = json!({"object": {"sha": WRAPPER_AHEAD}});
+    r[&ahead_pulls] = json!([]);
+    for (sha, parent) in [(WRAPPER_AHEAD, WRAPPER_MERGE), (WRAPPER_MERGE, &before)] {
+        r[format!("{repo}/git/commits/{sha}")] = json!({"sha": sha, "parents": [{"sha": parent}]});
+    }
+    let mut add_workflow = |id: char,
+                            workflow_pin: &str,
+                            action_pin: Option<&str>,
+                            host_uses: &str,
+                            review_event: &str,
+                            policy_event: &str| {
+        let tree = id.to_string().repeat(40);
+        let mut workflow = format!(
+            "on: {review_event}\njobs:\n  policy:\n    uses: ./.github/workflows/policy.yml\n"
+        );
+        let policy_workflow = format!(
+            "on: {policy_event}\njobs:\n  policy:\n    uses: {release_repo}/.github/workflows/policy.yml@{workflow_pin}\n"
+        );
+        if let Some(pin) = action_pin {
+            workflow.push_str(&format!(
+                "  run:\n    steps:\n      - uses: {release_repo}/run@{pin} # {release}\n"
+            ));
+        }
+        let host_workflow =
+            format!("on: workflow_call\njobs:\n  host:\n    steps:\n      - uses: {host_uses}\n");
+        let smoke_workflow = format!(
+            "on: push\njobs:\n  build:\n    steps:\n      - uses: ./secure-host\n  wrapper-runner:\n    steps:\n      - uses: cgwalters-forge/actions/secure-host@{host}\n"
+        );
+        let mut entries = vec![];
+        for (path, suffix, text) in [
+            ("cgwalters-review.yml", '0', workflow),
+            ("cgwalters-agent.yml", '1', host_workflow),
+            ("secure-host.yml", '2', smoke_workflow),
+            ("policy.yml", '3', policy_workflow),
+        ] {
+            let blob = format!("{id}{}", suffix.to_string().repeat(39));
+            entries.push(json!({"path": path, "mode": "100644", "type": "blob", "sha": blob}));
+            r[format!("{repo}/git/blobs/{blob}")] = json!({"sha": blob, "encoding": "base64", "size": text.len(), "content": base64(&text)});
+        }
+        r[format!("{repo}/git/trees/{tree}")] = json!({"truncated": false, "tree": entries});
+        json!([{"name": "workflows", "type": "dir", "sha": tree}])
+    };
+    let host_uses = format!("cgwalters-forge/actions/secure-host@{host}");
+    let old_host_uses = format!("cgwalters-forge/actions/secure-host@{old_pin}");
+    let call = "workflow_call";
+    let merged_tree = add_workflow('c', &release, Some(&release), &host_uses, call, call);
+    let before_tree = add_workflow('d', &old_pin, Some(&old_pin), &old_host_uses, call, call);
+    let partial_tree = add_workflow('e', &release, Some(&old_pin), &host_uses, call, call);
+    let stale_host_tree = add_workflow('f', &release, Some(&release), &old_host_uses, call, call);
+    let deleted_tree = add_workflow('9', &release, None, &host_uses, call, call);
+    let local_host_tree = add_workflow('7', &release, Some(&release), "./secure-host", call, call);
+    let smoke_only_tree = add_workflow(
+        '6',
+        &release,
+        Some(&release),
+        "actions/checkout@v7",
+        call,
+        call,
+    );
+    let uncallable_wrapper = add_workflow('5', &release, Some(&release), &host_uses, "push", call);
+    let uncallable_nested = add_workflow('4', &release, Some(&release), &host_uses, call, "push");
+    let mut missing_workflow = r[format!("{repo}/git/trees/{}", "d".repeat(40))].clone();
+    missing_workflow["tree"].as_array_mut().unwrap().remove(0);
+    r[format!("{repo}/contents/.github?ref={WRAPPER_MERGE}")] = merged_tree.clone();
+    r[format!("{repo}/contents/.github?ref={before}")] = before_tree.clone();
+    r["expectedTreeContent"] = json!([format!("@{WRAPPER_MERGE}")]);
+
+    let mut wrong_branch = replacement.clone();
+    wrong_branch["base"]["ref"] = json!("next");
+    for (case, head, parent, pulls, status, expected) in [
+        (
+            "rebased",
+            &merged_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "v0.6.4: callers",
+        ),
+        (
+            "rebased with trailing unchanged pins",
+            &merged_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "v0.6.4: callers",
+        ),
+        (
+            "followed",
+            &merged_tree,
+            &before_tree,
+            json!([wrong_branch.clone(), replacement.clone()]),
+            "behind",
+            "v0.6.4: callers",
+        ),
+        (
+            "old replacement with a caller still open",
+            &merged_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "v0.6.4: callers",
+        ),
+        (
+            "ambiguous",
+            &merged_tree,
+            &before_tree,
+            json!([replacement.clone(), replacement.clone()]),
+            "behind",
+            "multiple PRs merged",
+        ),
+        (
+            "partial pins",
+            &partial_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "does not pin all release references",
+        ),
+        (
+            "reverted",
+            &before_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "does not pin all release references",
+        ),
+        (
+            "stale host",
+            &stale_host_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "does not pin secure-host at the verified image bump",
+        ),
+        (
+            "local production host despite pinned smoke runner",
+            &local_host_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "does not pin secure-host at the verified image bump",
+        ),
+        (
+            "only smoke has a secure-host pin",
+            &smoke_only_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "does not pin secure-host at the verified image bump",
+        ),
+        (
+            "head drops workflow_call from a wrapper",
+            &uncallable_wrapper,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            ".github/workflows/cgwalters-review.yml does not declare workflow_call",
+        ),
+        (
+            "replacement drops workflow_call from a local call",
+            &merged_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            ".github/workflows/policy.yml does not declare workflow_call",
+        ),
+        (
+            "missing current workflow",
+            &merged_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "workflow absent from tree",
+        ),
+        (
+            "missing predecessor workflows directory",
+            &merged_tree,
+            &json!([]),
+            json!([replacement.clone()]),
+            "behind",
+            "missing workflows tree",
+        ),
+        (
+            "missing predecessor workflow",
+            &merged_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "workflow absent from tree",
+        ),
+        (
+            "split bump",
+            &merged_tree,
+            &partial_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "did not introduce all of the release pins",
+        ),
+        (
+            "stale reference deleted",
+            &deleted_tree,
+            &partial_tree,
+            json!([replacement.clone()]),
+            "behind",
+            "did not introduce all of the release pins",
+        ),
+        (
+            "wrong base",
+            &merged_tree,
+            &before_tree,
+            json!([wrong_branch]),
+            "behind",
+            "no PR merged",
+        ),
+        (
+            "off default",
+            &merged_tree,
+            &before_tree,
+            json!([replacement.clone()]),
+            "diverged",
+            "which is not on",
+        ),
+    ] {
+        let mut f = fixture.clone();
+        let caller_open = case == "old replacement with a caller still open";
+        if caller_open {
+            let branch = "release-train/v0.6.4";
+            let caller = "cgwalters-forge/tracker";
+            let fork = "cgwalters-bot/tracker";
+            let r = &mut f["responses"];
+            let pending = step_pr(caller, fork, branch, 42, "2026-10-23T12:00:00Z");
+            r[step_list(caller, fork, branch)] = json!([pending]);
+            let mut parent = WRAPPER_AHEAD.to_owned();
+            // Advance past the old ten-step cutoff without changing the pins.
+            for i in 1..=11 {
+                let sha = format!("{i:040x}");
+                r[format!("{repo}/git/commits/{sha}")] =
+                    json!({"sha": sha, "parents": [{"sha": parent}]});
+                r[format!("{repo}/commits/{sha}/pulls?per_page={PAGE_SIZE}&page=1")] = json!([]);
+                r[format!("{repo}/contents/.github?ref={sha}")] = head.clone();
+                parent = sha;
+            }
+            r[format!("{repo}/git/ref/heads/main")] = json!({"object": {"sha": parent}});
+        }
+        f["responses"][format!("{repo}/contents/.github?ref={WRAPPER_AHEAD}")] = head.clone();
+        f["responses"][format!("{repo}/contents/.github?ref={before}")] = parent.clone();
+        f["responses"][format!("{repo}/commits/{before}/pulls?per_page={PAGE_SIZE}&page=1")] =
+            json!([]);
+        if case.starts_with("rebased") {
+            f["responses"][format!("{repo}/git/commits/{WRAPPER_MERGE}")]["parents"][0]["sha"] =
+                json!(intermediate);
+            f["responses"][format!("{repo}/git/commits/{intermediate}")] =
+                json!({"sha": intermediate, "parents": [{"sha": before}]});
+            f["responses"][&intermediate_pulls] = json!([replacement.clone()]);
+            f["responses"][format!("{repo}/contents/.github?ref={intermediate}")] =
+                if case == "rebased" {
+                    partial_tree.clone()
+                } else {
+                    merged_tree.clone()
+                };
+        }
+        if case == "missing predecessor workflow" {
+            f["responses"][format!("{repo}/git/trees/{}", "d".repeat(40))] =
+                missing_workflow.clone();
+        }
+        if case == "missing current workflow" {
+            f["responses"][format!("{repo}/git/trees/{}", "c".repeat(40))]["tree"]
+                .as_array_mut()
+                .unwrap()
+                .remove(0);
+        }
+        if case == "replacement drops workflow_call from a local call" {
+            f["responses"][format!("{repo}/contents/.github?ref={WRAPPER_MERGE}")] =
+                uncallable_nested.clone();
+        }
+        if case == "stale reference deleted" {
+            f["responses"][format!("{repo}/contents/.github?ref={WRAPPER_MERGE}")] = head.clone();
+        }
+        f["responses"][&associated] = pulls;
+        f["responses"][format!("{repo}/compare/main...{WRAPPER_MERGE}")] =
+            json!({"status": status});
+        for apply in [false, true] {
+            let out = replay(&f, apply).unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(out.contains(expected), "{case}: {expected}: {out}");
+            if expected == "v0.6.4: callers" {
+                assert!(
+                    out.contains("/pull/383 merged the v0.6.4 pins: following it"),
+                    "{out}"
+                );
+                assert_eq!(
+                    out.matches("open a PR on").count(),
+                    if caller_open { 2 } else { 3 },
+                    "{out}"
+                );
+                if caller_open {
+                    assert!(
+                        !out.contains("open a PR on cgwalters-forge/tracker"),
+                        "{out}"
+                    );
+                    if apply {
+                        let record = out
+                            .lines()
+                            .find(|line| line.starts_with("<!-- release-train replacement "))
+                            .expect("the first pass records the replacement");
+                        let mut later = f.clone();
+                        let r = &mut later["responses"];
+                        let advanced = "12".repeat(20);
+                        // No history responses are needed at the new head.
+                        r[format!("{repo}/git/ref/heads/main")] =
+                            json!({"object": {"sha": advanced}});
+                        r[format!("{repo}/contents/.github?ref={advanced}")] = merged_tree.clone();
+                        let comments = "/repos/cgwalters-forge/tracker/issues/880/comments";
+                        r[comments] =
+                            json!([{"id": 1, "user": {"login": "cgwalters-bot"}, "body": record}]);
+                        let current = discovery_fixture(true);
+                        let caller_ref = format!("?ref={CALLER_HEAD}");
+                        for (path, content) in current["responses"].as_object().unwrap() {
+                            if path.contains("/contents/") && path.ends_with(&caller_ref) {
+                                r[path] = content.clone();
+                            }
+                        }
+                        let pending = &mut r[step_list(
+                            "cgwalters-forge/tracker",
+                            "cgwalters-bot/tracker",
+                            "release-train/v0.6.4",
+                        )][0];
+                        pending["state"] = json!("closed");
+                        pending["merged_at"] = json!("2026-10-23T13:00:00Z");
+
+                        for (case, expected) in [
+                            (
+                                "retained",
+                                "close https://github.com/cgwalters-forge/tracker/issues/880",
+                            ),
+                            ("pins changed", "does not pin all release references"),
+                            ("merge removed", "which is not on"),
+                            ("untrusted comment", "/git/commits/"),
+                        ] {
+                            let mut f = later.clone();
+                            let r = &mut f["responses"];
+                            match case {
+                                "pins changed" => {
+                                    r[format!("{repo}/contents/.github?ref={advanced}")] =
+                                        before_tree.clone()
+                                }
+                                "merge removed" => {
+                                    r[format!("{repo}/compare/main...{WRAPPER_MERGE}")] =
+                                        json!({"status": "diverged"})
+                                }
+                                "untrusted comment" => {
+                                    r[comments][0]["user"]["login"] = json!("other")
+                                }
+                                _ => {}
+                            }
+                            let (out, result) = replay_all(&f, true);
+                            if case == "untrusted comment" {
+                                assert!(result.unwrap_err().contains(expected), "{case}: {out}");
+                                assert!(!out.contains("POST "), "{case}: {out}");
+                            } else {
+                                result.unwrap_or_else(|error| panic!("{case}: {error}"));
+                                assert!(out.contains(expected), "{case}: {out}");
+                            }
+                            assert_eq!(out.contains("PATCH "), case == "retained", "{case}: {out}");
+                            assert!(
+                                !out.contains("<!-- release-train replacement "),
+                                "{case}: {out}"
+                            );
+                        }
+                    }
+                }
+            } else {
+                assert!(out.contains("reopen and merge the train's PR"), "{out}");
+                assert!(out.contains("remove the `needs-human` label"), "{out}");
+                assert!(!out.contains("open a PR on"), "{out}");
+            }
+        }
+    }
+
+    let r = &mut fixture["responses"];
+    r[format!("{repo}/contents/.github?ref={WRAPPER_AHEAD}")] = merged_tree;
+    r[format!("{repo}/commits/{before}/pulls?per_page={PAGE_SIZE}&page=1")] = json!([]);
+    r[&associated] = json!([replacement]);
+    let branch = format!("{repo}/git/ref/heads/main");
+    r[&branch] = json!({SEQUENCE: [r[&branch], {"object": {"sha": before}}]});
+    let (out, result) = replay_all(&fixture, true);
+    assert!(
+        result
+            .unwrap_err()
+            .contains("moved since replacement pin verification"),
+        "{out}"
+    );
+    assert!(!out.contains("POST ") && !out.contains("PATCH "), "{out}");
+
+    for path in [
+        associated,
+        format!("{repo}/contents/.github?ref={WRAPPER_AHEAD}"),
+        format!("{repo}/contents/.github?ref={before}"),
+        format!("{repo}/git/trees/{}", "d".repeat(40)),
+    ] {
+        for status in [404, 503] {
+            let mut f = fixture.clone();
+            f["responses"][&path] = json!({STATUS: status});
+            let (out, result) = replay_all(&f, true);
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("read a replacement wrappers bump"),
+                "{path}: {error}"
+            );
+            assert!(!out.contains("POST ") && !out.contains("PATCH "), "{out}");
+        }
+    }
+}
+
+#[test]
 fn caller_free_inventory_completes_at_the_old_budget() {
     let mut f = discovery_fixture(true);
     f["config"]["callers"] = json!([]);

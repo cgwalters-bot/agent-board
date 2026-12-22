@@ -911,6 +911,13 @@ impl Pull {
     }
 }
 
+fn merged_into(pr: &Value, repo: &str, base: &str, sha: &str) -> bool {
+    pr["merged_at"].as_str().is_some_and(|m| !m.is_empty())
+        && pr["merge_commit_sha"].as_str() == Some(sha)
+        && pr["base"]["repo"]["full_name"].as_str() == Some(repo)
+        && pr["base"]["ref"].as_str() == Some(base)
+}
+
 /// The newest run of the release workflow that the train dispatched: by the
 /// bot, at the commit its dispatch comment names.
 #[derive(Clone, Debug)]
@@ -2169,15 +2176,21 @@ impl Pass<'_> {
     /// The tree of `repo`'s `.github/workflows` at commit `at`, or `None` if
     /// GitHub confirms there is none, which differs from any tree.
     fn workflows(&mut self, repo: &str, at: &str) -> Result<Option<String>> {
-        let listing = match self.get(&format!("/repos/{repo}/contents/.github?ref={at}")) {
-            Err(e) if status(&e) == Some(404) => return Ok(None),
-            listing => listing?,
-        };
-        list(&listing)?
-            .iter()
-            .find(|e| e["name"] == "workflows" && e["type"] == "dir")
-            .map(|dir| string(dir, "/sha"))
-            .transpose()
+        match self.workflow_dir(repo, at) {
+            Err(e) if status(&e) == Some(404) => Ok(None),
+            listing => listing,
+        }
+    }
+
+    /// Unlike `workflows`, require a successful listing to establish absence.
+    fn workflow_dir(&mut self, repo: &str, at: &str) -> Result<Option<String>> {
+        let listing = self.get(&format!("/repos/{repo}/contents/.github?ref={at}"))?;
+        for entry in list(&listing)? {
+            if string(entry, "/name")? == "workflows" && string(entry, "/type")? == "dir" {
+                return string(entry, "/sha").map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// Whether `repo` has the same `.github/workflows` tree at `a` and `b`,
@@ -2996,12 +3009,7 @@ impl Pass<'_> {
             let pulls = self.get(&format!("/repos/{repo}/commits/{sha}/pulls"))?;
             let merged: Vec<&Value> = list(&pulls)?
                 .iter()
-                .filter(|pr| {
-                    pr["merged_at"].as_str().is_some_and(|m| !m.is_empty())
-                        && pr["merge_commit_sha"].as_str() == Some(sha.as_str())
-                        && pr["base"]["repo"]["full_name"].as_str() == Some(repo.as_str())
-                        && pr["base"]["ref"].as_str() == Some(base.as_str())
-                })
+                .filter(|pr| merged_into(pr, repo, &base, &sha))
                 .collect();
             let [pr] = merged[..] else {
                 return stall(format!(
@@ -3019,6 +3027,191 @@ impl Pass<'_> {
         stall(format!(
             "none of the last {SUPERSEDING_COMMITS} commits changing {repo}'s Cargo.toml raised it to {version}"
         ))
+    }
+
+    fn wrappers_head(&mut self) -> Result<(String, String)> {
+        let repo = &self.config.wrappers.repository;
+        let base = self.default_branch(repo)?;
+        let sha = string(
+            &self.get(&format!("/repos/{repo}/git/ref/heads/{}", encode(&base)))?,
+            "/object/sha",
+        )?;
+        ensure!(full_sha(&sha), "invalid wrappers head SHA");
+        Ok((base, sha))
+    }
+
+    fn superseding_wrappers(
+        &mut self,
+        version: &str,
+        facts: &Facts,
+        base: &str,
+        head: &str,
+        accepted: Option<&str>,
+    ) -> Result<Pull> {
+        let repo = &self.config.wrappers.repository;
+        let release = self.reviewed(&format!("v{version}"))?;
+        ensure!(full_sha(&release), "invalid release commit SHA");
+        let require_callable = |at: &followed_pins::WrapperPins, sha: &str| {
+            if let Some(path) = &at.uncallable {
+                return stall(format!(
+                    "{repo}@{sha}: {path} does not declare workflow_call"
+                ));
+            }
+            Ok(())
+        };
+        let mut at = self.replacement_wrapper_pins(head)?;
+        require_callable(&at, head)?;
+        if !at.matches(&release, None) {
+            return stall(format!(
+                "{repo}'s {base} does not pin all release references at {release}"
+            ));
+        }
+        let host = self.verified_host_merge(version, &release, facts)?;
+        if !at.matches(&release, host) {
+            return stall(format!(
+                "{repo}'s {base} does not pin secure-host at the verified image bump"
+            ));
+        }
+        let mut sha = accepted.unwrap_or(head).to_owned();
+        if sha != head {
+            at = self.replacement_wrapper_pins(&sha)?;
+            if !at.matches(&release, host) {
+                return stall(format!(
+                    "the recorded wrappers merge {sha} has different pins"
+                ));
+            }
+        }
+        // Check the latest transition between whole PRs, so a split bump or
+        // a later revert cannot authorize an older wrappers commit on first
+        // discovery. A recorded merge skips the walk from the current head
+        // but must still prove the same transition and be on the default branch.
+        loop {
+            let (mut parent, linear) = self.wrappers_parent(&sha)?;
+            let merged = self.wrappers_merge_pr(base, &sha, &sha)?;
+            if linear && let Some(pr) = &merged {
+                // A rebase publishes a linear series. GitHub associates each
+                // commit on the default branch with the PR that introduced it.
+                // Skip only commits attributed to this same merge, not commits
+                // merely listed on the PR's original (unrebased) head.
+                while let Some(source) = self.wrappers_merge_pr(base, &parent, &sha)? {
+                    if source.html_url != pr.html_url {
+                        return stall(format!("inconsistent PR attribution for {sha} in {repo}"));
+                    }
+                    let (previous, linear) = self.wrappers_parent(&parent)?;
+                    ensure!(linear, "non-linear commit inside a rebased wrappers PR");
+                    parent = previous;
+                }
+            }
+            let before = self.replacement_wrapper_pins(&parent)?;
+            if before.matches(&release, host) {
+                if accepted.is_some() {
+                    return stall(format!(
+                        "the recorded wrappers merge {sha} did not introduce the release pins"
+                    ));
+                }
+                at = before;
+                sha = parent;
+                continue;
+            }
+            // A merge that only finishes a split bump, or drops the last
+            // stale reference, did not introduce all of the release pins.
+            if before.release.contains(&release) {
+                return stall(format!(
+                    "{sha} did not introduce all of the release pins into {repo}'s {base}"
+                ));
+            }
+            let Some(pr) = merged else {
+                return stall(format!("no PR merged as {sha} into {repo}'s {base}"));
+            };
+            require_callable(&at, &sha)?;
+            self.on_default(repo, &sha, "the replacement wrappers' pin bump")?;
+            return Ok(pr);
+        }
+    }
+
+    /// The bot's acceptance record is a lookup hint, not a substitute for
+    /// checking the merge and current default branch against the release.
+    fn accepted_wrappers(&self, comments: &[Value], marker: &str) -> Result<Option<String>> {
+        let mut accepted = None;
+        let bodies = comments
+            .iter()
+            .filter(|comment| comment["user"]["login"].as_str() == Some(self.config.bot.as_str()))
+            .filter_map(|comment| comment["body"].as_str());
+        for body in bodies {
+            if let Some(sha) = body.lines().find_map(|line| {
+                line.strip_prefix(marker)
+                    .and_then(|rest| rest.strip_suffix(" -->"))
+                    .filter(|sha| full_sha(sha))
+            }) {
+                ensure!(
+                    accepted.is_none_or(|previous| previous == sha),
+                    "conflicting accepted wrappers merges on the tracking issue"
+                );
+                accepted = Some(sha);
+            }
+        }
+        Ok(accepted.map(str::to_owned))
+    }
+
+    fn replacement_wrapper_pins(&mut self, sha: &str) -> Result<followed_pins::WrapperPins> {
+        match self.wrapper_references(sha) {
+            Err(error) if error.is::<followed_pins::MissingWorkflow>() => stall(format!(
+                "cannot verify wrappers pins at {}@{sha}: {error:#}",
+                self.config.wrappers.repository
+            )),
+            result => result,
+        }
+    }
+
+    fn wrappers_parent(&mut self, sha: &str) -> Result<(String, bool)> {
+        let repo = &self.config.wrappers.repository;
+        let commit = self.get(&format!("/repos/{repo}/git/commits/{sha}"))?;
+        ensure!(commit["sha"] == sha, "unexpected wrappers commit");
+        let parent = string(&commit, "/parents/0/sha")?;
+        ensure!(
+            full_sha(&parent) && parent != sha,
+            "invalid wrappers parent SHA"
+        );
+        Ok((parent, list(&commit["parents"])?.len() == 1))
+    }
+
+    /// Find the unique PR that GitHub attributes this branch commit to, if
+    /// it ends at `merge`. Another PR ending at this commit is a boundary.
+    fn wrappers_merge_pr(&mut self, base: &str, sha: &str, merge: &str) -> Result<Option<Pull>> {
+        let repo = &self.config.wrappers.repository;
+        let mut merged = None;
+        for page in 1.. {
+            let pulls = self.get(&format!(
+                "/repos/{repo}/commits/{sha}/pulls?per_page={PAGE_SIZE}&page={page}"
+            ))?;
+            let pulls = list(&pulls)?;
+            ensure!(
+                pulls.len() as u64 <= PAGE_SIZE,
+                "oversized pull request page"
+            );
+            for pr in pulls
+                .iter()
+                .filter(|pr| merged_into(pr, repo, base, merge) || merged_into(pr, repo, base, sha))
+            {
+                if merged.is_some() {
+                    return stall(format!(
+                        "multiple PRs merged for {sha} into {repo}'s {base}"
+                    ));
+                }
+                ensure!(pr["state"] == "closed", "merged wrappers PR is not closed");
+                merged = Some(Pull {
+                    state: "closed".into(),
+                    merged_at: pr["merged_at"].as_str().map(str::to_owned),
+                    html_url: string(pr, "/html_url")?,
+                    merge_commit_sha: Some(string(pr, "/merge_commit_sha")?),
+                    ..Pull::default()
+                });
+            }
+            if (pulls.len() as u64) < PAGE_SIZE {
+                break;
+            }
+        }
+        Ok(merged.filter(|pr| pr.merge_commit_sha.as_deref() == Some(merge)))
     }
 
     /// The bot's records on `issue` of dispatching the release workflow for
@@ -3426,13 +3619,65 @@ impl Pass<'_> {
                 None => None,
             };
         }
-        facts.wrappers = self.pull(&c.wrappers, &branch, since)?;
+        let wrappers = self.pull(&c.wrappers, &branch, since)?;
         if let Some(image) = &c.secure_host {
             facts.secure_host_enabled = true;
             // Usually the same repository as wrappers: use a separate branch
             // so each pass opens only its own producer or consumer PR.
             facts.secure_host = self.pull(image, &format!("{branch}-secure-host"), since)?;
         }
+        let mut replacement_head = None;
+        let mut replacement_record = None;
+        facts.wrappers = if next(&facts) == Step::Wrappers
+            && let Some(ours) = wrappers
+                .as_ref()
+                .filter(|pr| pr.stray.is_none() && pr.closed_unmerged())
+        {
+            let (base, head) = self.wrappers_head()?;
+            let marker = format!("<!-- release-train replacement v{version} at ");
+            let comments = self.dispatch_comments(&issue, None)?;
+            let accepted = self.accepted_wrappers(&comments, &marker)?;
+            match self.superseding_wrappers(&version, &facts, &base, &head, accepted.as_deref()) {
+                Ok(pr) => {
+                    self.log(&format!(
+                        "the wrappers' pin bump {} was closed unmerged, but {} merged the v{version} pins: following it",
+                        ours.html_url, pr.html_url
+                    ))?;
+                    if accepted.is_none() {
+                        ensure!(
+                            (comments.len() as u64) + 1 < COMMENT_CAPACITY,
+                            "no room to read back a replacement record on {}",
+                            issue.html_url
+                        );
+                        let sha = pr
+                            .merge_commit_sha
+                            .as_deref()
+                            .context("replacement merge SHA")?;
+                        replacement_record = Some(format!(
+                            "Following the replacement wrappers merge for v{version}.\n\n{marker}{sha} -->"
+                        ));
+                    }
+                    replacement_head = Some((base, head));
+                    Some(pr)
+                }
+                Err(error) if error.is::<Stall>() => {
+                    self.log(&format!(
+                        "cannot follow a replacement wrappers bump: {error:#}"
+                    ))?;
+                    if accepted.is_some() {
+                        return self.halt(&issue, &Stall(format!(
+                            "the recorded replacement wrappers bump for v{version} no longer verifies; see the pass log and restore the required pins on the wrappers' default branch, or delete the acceptance comment if intentionally switching to another merged bump"
+                        )).into());
+                    }
+                    return self.halt(&issue, &Stall(format!(
+                        "the wrappers' pin bump was closed unmerged and no unique replacement could be verified; see the pass log, then reopen and merge the train's PR with all v{version} pins, or merge a PR that introduces those pins into the wrappers' default branch"
+                    )).into());
+                }
+                Err(error) => return Err(error.context("read a replacement wrappers bump")),
+            }
+        } else {
+            wrappers
+        };
         // Earlier stages do not need discovery. But callers/done require the
         // complete inventory on every pass, including after all known PRs merge.
         let discovery = (|| -> Result<()> {
@@ -3540,6 +3785,15 @@ impl Pass<'_> {
                 );
             }
         }
+        if let Some(head) = replacement_head {
+            ensure!(
+                self.wrappers_head()? == head,
+                "the wrappers' default branch moved since replacement pin verification; the next pass retries"
+            );
+        }
+        if let Some(body) = replacement_record {
+            self.post_issue_comment(&issue, &body)?;
+        }
         self.log(&format!("{} v{version}: {step}", issue.html_url))?;
         match self.take(&step, &issue, &version, &branch, &facts, comment_count) {
             Err(e) if e.is::<Stall>() => self.halt(&issue, &e),
@@ -3561,6 +3815,40 @@ impl Pass<'_> {
             ),
         };
         Ok((sha, origin))
+    }
+
+    fn verified_host_merge<'f>(
+        &mut self,
+        version: &str,
+        release: &str,
+        facts: &'f Facts,
+    ) -> Result<Option<&'f str>> {
+        let c = self.config;
+        let Some(image) = &c.secure_host else {
+            return Ok(None);
+        };
+        let merge = facts
+            .secure_host
+            .as_ref()
+            .and_then(|p| p.merge_commit_sha.as_deref())
+            .context("the secure-host pin bump has no merge commit")?;
+        ensure!(full_sha(merge), "invalid secure-host merge SHA");
+        self.on_default(&image.repository, merge, "the secure-host pin bump")?;
+        // Do not trust PR metadata to say what image its reviewed merge contains.
+        let digest = self
+            .api
+            .secure_host_digest(version, release, &c.workflow)
+            .map_err(|e| {
+                Stall(format!(
+                    "secure-host:v{version} could not be verified: {e:#}"
+                ))
+            })?;
+        let expected = image_pin(version, &digest)?;
+        let files = self.contents(&image.repository, merge, &image.files)?;
+        if files[0].1.trim() != expected {
+            return stall("the merged secure-host pin does not match the verified release digest");
+        }
+        Ok(Some(merge))
     }
 
     fn take(
@@ -3746,34 +4034,7 @@ impl Pass<'_> {
             }
             Step::Wrappers => {
                 let (sha, origin) = self.origin(version, facts)?;
-                let host = if let Some(image) = &c.secure_host {
-                    let merge = facts
-                        .secure_host
-                        .as_ref()
-                        .and_then(|p| p.merge_commit_sha.as_deref())
-                        .context("the secure-host pin bump has no merge commit")?;
-                    self.on_default(&image.repository, merge, "the secure-host pin bump")?;
-                    // Re-resolve and verify the release digest; do not trust PR
-                    // metadata to say what image its reviewed merge contains.
-                    let digest = self
-                        .api
-                        .secure_host_digest(version, &sha, &c.workflow)
-                        .map_err(|e| {
-                            Stall(format!(
-                                "secure-host:v{version} could not be verified: {e:#}"
-                            ))
-                        })?;
-                    let expected = image_pin(version, &digest)?;
-                    let files = self.contents(&image.repository, merge, &image.files)?;
-                    if files[0].1.trim() != expected {
-                        return stall(
-                            "the merged secure-host pin does not match the verified release digest",
-                        );
-                    }
-                    Some(merge.to_owned())
-                } else {
-                    None
-                };
+                let host = self.verified_host_merge(version, &sha, facts)?;
                 let why = format!(
                     "Moves the wrappers to {project} v{version} so callers get its changes, through the release train.{origin}"
                 );
@@ -3793,7 +4054,7 @@ impl Pass<'_> {
                     let files = pass.contents(&c.wrappers.repository, sha, &c.wrappers.files)?;
                     // Keep wrapper-specific diagnostics separate from repinning.
                     pass.wrapper_pin(&files)?;
-                    match &host {
+                    match host {
                         Some(merge) => {
                             let moved = repin_release(&files, target, project, &to, false)?;
                             let moved = repin_host(&moved, merge, version)?;

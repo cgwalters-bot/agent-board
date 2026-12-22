@@ -70,6 +70,25 @@ The steps of a train, each a pass:
    The release-tag forwarder cannot name the image its release has yet to
    publish; bypassing only that forwarder breaks the cycle. All other release
    workflow/action pins remain on the reviewed release commit.
+   If the train's wrappers PR closes unmerged, the train can follow a
+   replacement. Caller-facing workflows and their local reusable calls must
+   declare `workflow_call`. The configured workflows and their local calls must
+   pin all declared release references to the reviewed release commit and, if
+   `secureHost` is configured, the production wrappers must use the verified
+   image PR's action pin. The standalone secure-host smoke workflow may also
+   test its own checkout's `./secure-host` action. Both the replacement merge
+   and the default branch head must meet those checks on every pass. The train
+   checks first-parent history within its request budget for one PR that
+   introduced all the release pins, even when GitHub rebased that PR onto the
+   default branch as several commits. The train records that merge on the
+   tracking issue, then revalidates it directly on later passes instead of
+   walking back from the branch head again. Callers pin that merge commit, not
+   the current branch head. If no replacement qualifies, reopen and merge the
+   train's PR or merge a single PR that introduces all the required pins, then
+   remove the stalled label.
+   If the release pins are already current but the host pin is stale, a host-only
+   fix won't qualify. Reopen and merge the train's PR, or revert the partial
+   bump before merging a complete replacement.
 5. **callers**: once that merges into the default branch, a PR on each caller
    moving its older commit pins of the configured wrapper workflows to that merge commit.
    A pin at the merge is already current, and so is a descendant whose
