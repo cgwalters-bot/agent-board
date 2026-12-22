@@ -41,6 +41,13 @@
   is accepted on that basis. Marking a PR ready is not approval or merge; the
   [readiness checks](docs/pass/bot-drafts.md#first-party-bot-drafts-github) and the
   separate [merge gates](docs/poll.md#one-pass) still apply.
+- **Workflow behavior in a replacement wrappers bump.** With
+  [replacement bump support](https://github.com/cgwalters-forge/agent-board/pull/1568),
+  the [release train](docs/release-train.md) (step 4) checks the release pins,
+  the secure-host pin when configured, and that caller-facing workflows remain
+  reusable. It relies on the replacement PR's review for the rest of the
+  workflows' behavior. As with any merged wrappers change, the caller bumps'
+  own checks and review are the backstop for changes that break callers.
 - **Compromise of trusted authority.** Agent-board relies on the operator and
   bot accounts, the caller's reviewed workflow and configuration, and the
   forge's identity and permission checks. It cannot restore that trust if an
